@@ -375,7 +375,7 @@ The route row shows the note name (middle C = **C3** = `60`) and a live indicato
 4. **Press Play.** Verb Room sends MIDI only while the host transport plays; the sampler on the next slot receives it.
 5. If your host or sampler ignores MIDI coming from an effect, use the **Mod Out** route described above (`Link from FX parameter`), or a small MIDI-generating script (in REAPER a JSFX) linked to `Mod Out`.
 
-**Routing in REAPER (verified on Windows):** REAPER does not let one track both take audio from a source and send the MIDI that an effect on that track generates to a sampler on *another* track, and enabling REAPER's internal-feedback option in the preferences did not change this in testing. The setup that worked uses the MIDI loopback built into Windows:
+**Routing in REAPER (verified on Windows):** If the sampler you want to control is on a separate track that does not send audio back into the Verb Room track, a normal REAPER send is enough: set the send to **Audio: None, MIDI: all**. The case that needs a workaround is a feedback loop: the sampler's audio feeds Verb Room (sampler track → Verb Room track), and Verb Room's MIDI has to go back to that same sampler (Verb Room track → sampler track). REAPER would not route this with ordinary sends, and enabling REAPER's internal-feedback option in the preferences did not change this in testing. The setup that worked uses the MIDI loopback built into Windows:
 
 1. **Preferences → Audio → MIDI Devices:** enable **Output** for *Default App Loopback (A)* and **Input** for *Default App Loopback (B)*. They work as a pair: what is sent to A comes out of B. If nothing arrives, swap them.
 2. On the Verb Room track, set **MIDI Hardware Output** to *Default App Loopback (A)*.
@@ -389,7 +389,7 @@ A third-party virtual MIDI loopback program did not work on the tester's Windows
 - MIDI is generated only in **Creative** mode and only while the **transport plays** (a host without transport information counts as playing). Physical mode, stop, seek/loop jump, bypass, project or preset load, a removed/disabled route and a changed channel/note **release every held note** with a note-off — never with "All notes off" (CC 123), so other MIDI on the track is left alone.
 - Two routes that hold the same note on the same channel share it: one note-on, the note-off when the last route lets go. CC values are sent once per change and never twice in a row for the same controller.
 - **Latency:** messages are stamped at the end of the 128-sample control step that produced them (at most **128 samples**, about 2.7 ms at 48 kHz), plus the usual one-block delay of the route.
-- Verb Room generates MIDI and does not pass incoming MIDI through. The JUCE VST3 smoke host verified the event output bus and note/CC delivery, and the route from Verb Room to a sampler on another track was tested in REAPER on Windows through the Windows MIDI loopback (see above). Other hosts and real macOS/Linux systems remain unverified for 0.4.0. The release ships VST3 builds only.
+- Verb Room generates MIDI and does not pass incoming MIDI through. The JUCE VST3 smoke host verified the event output bus and note/CC delivery, and the route from Verb Room back to the sampler that feeds it audio was tested in REAPER on Windows through the Windows MIDI loopback (see above). Other hosts and real macOS/Linux systems remain unverified for 0.4.0. The release ships VST3 builds only.
 
 
 #### Known limits

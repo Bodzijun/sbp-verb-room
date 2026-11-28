@@ -26,4 +26,4 @@ With Motion off and the other new settings unused, the 0.3.1 and 0.4.0 Windows V
 
 ## Test status
 
-A pre-release Windows build was tested in REAPER, including MIDI from Verb Room to a sampler on another track. REAPER does not let one track both take audio and send the MIDI its effect generates to another track; the setup that worked uses the Windows built-in MIDI loopback (steps in the manual, section MIDI out). A JUCE VST3 smoke host also verified the MIDI event bus and note/CC delivery. Other hosts and real macOS and Linux systems remain unverified for 0.4.0. The release ships VST3 builds only.
+A pre-release Windows build was tested in REAPER, including MIDI from Verb Room back to the sampler that feeds it audio. REAPER would not route that feedback loop with ordinary sends; the setup that worked uses the Windows built-in MIDI loopback (steps in the manual, section MIDI out). A sampler on a separate track that does not feed Verb Room needs only a normal MIDI send. A JUCE VST3 smoke host also verified the MIDI event bus and note/CC delivery. Other hosts and real macOS and Linux systems remain unverified for 0.4.0. The release ships VST3 builds only.
