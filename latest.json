@@ -1,0 +1,10 @@
+{
+  "version": "0.5.0",
+  "url": "https://bodzijun.github.io/sbp-verb-room/#download",
+  "notes": [
+    "Four output stem buses (Out 1-4) with exact sum and 32 auxiliary input buses (Sources 1-32).",
+    "Dry Fold down mode with 10 ms crossfade; older projects keep Pass-through bit-identically.",
+    "Redesigned Sources mixer with Rows/Strips views, dB scale, L/R peak meters, CLIP reset, and OUT 1-4 meters.",
+    "Built-in update notifications in About with warm amber highlight and opt-out."
+  ]
+}
