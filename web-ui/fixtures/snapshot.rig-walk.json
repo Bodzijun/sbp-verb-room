@@ -36,7 +36,7 @@
         "sceneSerial": "1",
         "capabilities": {
           "contractVersion": 1,
-          "pluginVersion": "0.4.0",
+          "pluginVersion": "0.5.0",
           "engine": {
             "erOrder": 1,
             "maxWallsForOrder": 128
@@ -1173,13 +1173,19 @@
             }
           ]
         },
+        "stemChannelPeaks": [[0.25, 0.125], [0, 0], [0, 0], [0, 0]],
+        "stemPeaks": [0.25, 0, 0, 0],
         "host": {
           "inputChannels": 4,
+          "inputBusWidth": 4,
+          "inputBuses": [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false],
           "outputChannels": 2,
           "renderedChannels": 2,
           "effectiveLayout": 1,
           "numPoints": 1,
-          "sampleRate": 48000.0
+          "sampleRate": 48000.0,
+          "stemBuses": [true, false, false, false],
+          "stemWarnings": []
         },
         "load": {
           "state": 2,

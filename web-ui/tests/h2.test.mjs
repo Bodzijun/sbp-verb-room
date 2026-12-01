@@ -16,7 +16,7 @@ import {
 
 const require = createRequire(import.meta.url);
 
-test('H2 positionedDryWarning helper stays silent in mono/stereo and fires in multichannel/Ambisonics when Positioned dry is off', async () => {
+test('H2 positionedDryWarning helper stays silent in mono/stereo and fires in multichannel/Ambisonics in Pass-through mode', async () => {
   const fixture = await readFixture('snapshot.default-physical');
   const base = JSON.parse(JSON.stringify(fixture.messages.find(m => m.kind === 'snapshot').payload));
 
@@ -50,6 +50,8 @@ test('H2 positionedDryWarning helper stays silent in mono/stereo and fires in mu
 
     const off = structuredClone(on);
     off.parameters.values.spatialDry = 0;
+    assert.equal(positionedDryWarning(off), "", "Fold down supports this layout");
+    off.document.output.dryFoldDown = false;
     assert.equal(positionedDryWarning(off), POSITIONED_DRY_MULTICHANNEL_WARNING,
       `layout ${layout} (${rendered}/${hostOut}) must warn when spatialDry OFF`);
   }
@@ -76,7 +78,7 @@ test('H2 mock bridge & schema accept 64 host outputChannels while capping render
   bridge.audit.filter(e => ['in', 'out'].includes(e.direction)).forEach(e => validator.assert(e.message));
 });
 
-test('H2 web UI: Sources hint always visible, Positioned dry warning reactive in AmbiX/surround only, Rendered / host 16/64 ch', async () => {
+test('H2 web UI: Sources controls expose routing hints, Positioned dry warning reactive in AmbiX/surround only, Rendered / host 16/64 ch', async () => {
   const candidates = [process.env.PLAYWRIGHT_MODULE, 'playwright', 'C:/Users/User/AppData/Local/ms-playwright-go/1.57.0/package'].filter(Boolean);
   let pw;
   for (const c of candidates) { try { pw = require(c); break; } catch {} }
@@ -97,33 +99,10 @@ test('H2 web UI: Sources hint always visible, Positioned dry warning reactive in
     for (const [w, h] of [[1280, 800], [1100, 560]]) {
       await page.setViewportSize({ width: w, height: h });
       await page.goto(`${url}/?fixture=default-physical#sources`);
-      await page.waitForFunction(() => window.verbRoom?.store?.ready && document.querySelector('.sources-output-hint'));
-      const hintInfo = await page.evaluate(() => {
-        const el = document.querySelector('.sources-output-hint');
-        const cs = getComputedStyle(el);
-        const r = el.getBoundingClientRect();
-        const panel = document.querySelector('.sources-panel').getBoundingClientRect();
-        const mixer = document.querySelector('.mixer').getBoundingClientRect();
-        const firstRow = document.querySelector('.mix-row:not(.mix-head)').getBoundingClientRect();
-        return {
-          text: el.textContent,
-          fontSize: parseFloat(cs.fontSize),
-          visible: r.width > 0 && r.height > 0,
-          clippedX: el.scrollWidth > el.clientWidth + 1,
-          insidePanel: r.left >= panel.left - 1 && r.right <= panel.right + 1 && r.bottom <= mixer.top + 2,
-          mixerHeight: mixer.height,
-          firstRowVisible: firstRow.height >= 20 && firstRow.bottom <= mixer.bottom + 1,
-          docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
-        };
-      });
-      assert.equal(hintInfo.text, SOURCES_OUTPUT_HINT);
-      assert.ok(hintInfo.fontSize >= 11, `hint font ${hintInfo.fontSize} >= 11`);
-      assert.equal(hintInfo.visible, true);
-      assert.equal(hintInfo.clippedX, false);
-      assert.equal(hintInfo.insidePanel, true);
-      assert.ok(hintInfo.mixerHeight >= 50, `mixer remains visible at ${w}x${h}: ${hintInfo.mixerHeight}px`);
-      assert.equal(hintInfo.firstRowVisible, true, `first mixer row unclipped at ${w}x${h}`);
-      assert.equal(hintInfo.docOverflow, 0);
+      await page.waitForFunction(() => window.verbRoom?.store?.ready && document.querySelector('.mix-row .mute'));
+      assert.equal(await page.locator('.sources-output-hint').count(), 0);
+      assert.equal(await page.locator('.mix-row .mute').first().getAttribute('aria-description'), SOURCES_OUTPUT_HINT);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     }
 
     // Mix tab: default stereo must NOT warn even with Positioned dry toggled OFF
@@ -131,21 +110,21 @@ test('H2 web UI: Sources hint always visible, Positioned dry warning reactive in
     await page.getByRole('tab', { name: 'Mix', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.mix-output'));
     assert.equal(await page.locator('.mix-dry-warning').isVisible(), false);
-    await page.getByRole('switch', { name: 'Positioned dry', exact: true }).click();
+    await page.getByRole('button', { name: 'Pass-through', exact: true }).click();
     await page.waitForFunction(() => window.verbRoom.store.state.parameters.values.spatialDry === 0);
     assert.equal(await page.locator('.mix-dry-warning').isVisible(), false, 'default stereo with Positioned dry OFF must not warn');
 
     // Switch host to 64/64 and output layout to AmbiX 3rd order -> warning appears immediately & Settings shows 16 / 64 ch
     await page.evaluate(async () => {
       window.verbRoom.bridge.setHost({ inputChannels: 64, outputChannels: 64 });
-      await window.verbRoom.store.command({ op: 'output.set', layout: 11 });
+      await window.verbRoom.store.command({ op: 'output.set', layout: 11, dryFoldDown: false });
     });
     await page.waitForFunction(() => document.querySelector('.mix-dry-warning')?.hidden === false);
-    assert.equal(await page.locator('.mix-dry-warning').textContent(), POSITIONED_DRY_MULTICHANNEL_WARNING);
+    assert.equal(await page.locator('.mix-dry-warning').getAttribute('aria-description'), POSITIONED_DRY_MULTICHANNEL_WARNING);
     assert.ok(await page.locator('.mix-dry-warning').evaluate(e => parseFloat(getComputedStyle(e).fontSize) >= 11 && e.getBoundingClientRect().height > 0));
 
     // Re-enabling Positioned dry hides the warning
-    await page.getByRole('switch', { name: 'Positioned dry', exact: true }).click();
+    await page.getByRole('button', { name: 'Positioned', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.mix-dry-warning')?.hidden === true);
 
     // Settings tab shows 16 / 64 ch and warns when Positioned dry is off
@@ -156,7 +135,7 @@ test('H2 web UI: Sources hint always visible, Positioned dry warning reactive in
     await page.getByRole('tab', { name: 'Settings', exact: true }).click();
     await page.waitForFunction(() => /16 \/ 64 ch/.test(document.body.innerText));
     assert.equal(await page.locator('.output-dry-warning').isVisible(), true);
-    assert.equal(await page.locator('.output-dry-warning').textContent(), POSITIONED_DRY_MULTICHANNEL_WARNING);
+    assert.equal(await page.locator('.output-dry-warning').getAttribute('aria-description'), POSITIONED_DRY_MULTICHANNEL_WARNING);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

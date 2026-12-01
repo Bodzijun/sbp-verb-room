@@ -381,6 +381,7 @@ static void testEveryCommandApplyUndoRedo(Rig& r) {
         {"source.setPointOffset", R"({"op":"source.setPointOffset","index":0,"channel":1,"offsetM":[0.25,0.5,0.125]})"},
         {"source.remove", R"({"op":"source.remove","index":1})"},
         {"output.set", R"({"op":"output.set","layout":2,"micPattern":7})"},
+        {"output.set (Dry routing)", R"({"op":"output.set","dryFoldDown":false})"},
         {"output.set (AmbiX 3rd order)", R"({"op":"output.set","layout":11})"},
         {"output.set (normalization and level)", R"({"op":"output.set","ambisonicsNormalization":2,"ambisonicsLevelDb":-3})"},
         {"tail.setQuality", R"({"op":"tail.setQuality","baseRays":12000,"adaptive":true})"},
@@ -597,6 +598,7 @@ static void testRejections(Rig& r) {
     expectErr("invalid: removing a source that does not exist", R"({"op":"source.remove","index":9})", "invalid");
     expectErr("invalid: only a ceiling can be opened (ref = floor)", R"({"op":"room.setOpening","ref":{"kind":"floor","index":0},"open":true})", "invalid");
     expectErr("invalid: no fields", R"({"op":"room.setAir"})", "invalid");
+    expectErr("invalid: Dry routing", R"({"op":"output.set","dryFoldDown":"false"})", "invalid");
     expectErr("invalid: Ambisonics normalization", R"({"op":"output.set","ambisonicsNormalization":3})", "invalid");
     expectErr("invalid: Ambisonics level step", R"({"op":"output.set","ambisonicsLevelDb":-4})", "invalid");
     expectErr("invalid: output layout after the last format", R"({"op":"output.set","layout":12})", "invalid");
@@ -1740,6 +1742,28 @@ static void testV04aPathEndlessAndShapes(Rig& r) {
     r.reset("V04a end");
 }
 
+static void testSourceStemCommands(Rig& r) {
+    r.reset("ST-S1 start");
+    const auto loadSerial = r.p.getLoadSerial();
+    check(r.send(R"({"op":"source.setConfig","index":0,"stem":1})").ok
+          && r.send(R"({"op":"source.setConfig","index":0,"stem":3})", nullptr, nullptr, nullptr, false).ok
+          && r.p.getSources()[0].stem == 3, "ST-S1 consecutive stem choices update the source");
+    check(r.session().undoDepth() == 1 && r.session().undo().ok && r.p.getSources()[0].stem == 0,
+          "ST-S1 coalesces consecutive choices and undo restores Stem 1");
+    check(r.session().redo().ok && r.p.getSources()[0].stem == 3,
+          "ST-S1 redo restores the last chosen stem");
+    check(r.p.getLoadSerial() == loadSerial && !r.p.isRoomLoadPending(), "ST-S1 stem edits and history skip rebuilding the engine");
+    const auto revision = r.p.getRevision();
+    r.validateCommands = false;
+    for (const auto* stem : {"-1", "4", "1.25", "null", "true", "\"2\""}) {
+        const auto result = r.send(std::string(R"({"op":"source.setConfig","index":0,"stem":)") + stem + "}");
+        check(!result.ok && result.code == "invalid" && r.p.getRevision() == revision && r.p.getSources()[0].stem == 3,
+              std::string("ST-S1 rejects invalid stem ") + stem);
+    }
+    r.validateCommands = true;
+    r.reset("ST-S1 end");
+}
+
 static void testV04bPathWanderCommands(Rig& r) {
     std::printf("  [V04b: path.setWander, path.set/setFlags wander, coalescing, undo/redo, validation]\n");
     r.reset("V04b start");
@@ -2113,6 +2137,7 @@ int main() {
         timed("MO3b Motion", testMotionCommand);
         timed("V04a path shapes & endless", testV04aPathEndlessAndShapes);
         timed("V04b path wander", testV04bPathWanderCommands);
+        timed("ST-S1 source stems", testSourceStemCommands);
         timed("V04a-2 live shape & spiral & figure8", testV04a2LiveShapeAndSpiralAndFigure8);
         timed("V04c zones", testV04cZoneCommands);
         timed("V04d link to path", testV04dLinkCommands);

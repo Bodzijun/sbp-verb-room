@@ -1,3 +1,21 @@
+    void prepareMotionSlot(TailConv& t, int index) {
+        auto& slot = t.slot[index];
+        const size_t scratch = (size_t)t.R * kBakeWinCount * t.bins;
+        if (t.motionPreRe.empty()) {
+            t.motionPreRe.resize(scratch);
+            t.motionPreIm.resize(scratch);
+        }
+        if (shared) {
+            slot.bakeEqGain.assign(1, {});
+            for (auto& window : slot.bakeEqGain.front()) window.fill(1.f);
+            slot.bakeEqLp.assign(1, {});
+            slot.bakeEqSeen.assign(1, ~0ull);
+        }
+        std::fill(t.freshPrev.begin(), t.freshPrev.end(), 0.f);
+        std::fill(t.freshIn.begin(), t.freshIn.end(), 0.f);
+        std::fill(t.freshNz.begin(), t.freshNz.end(), uint8_t(0));
+    }
+
     // Called by the same coordinator as the legacy worker. The reference is
     // the authored, wall-resolved pose, so render speed and transport do not
     // change the pose or seed of a photo that is still being prepared.
@@ -160,25 +178,12 @@
                 }
             }
             std::lock_guard<std::mutex> lock(irSnapshotMx);
-            for (int i = 0; i < count; ++i) {
+            for (int i = 0; i < (shared ? groupRows : S); ++i) {
                 auto& t = motionConv(i);
-                if (shared) t.bakeSource = i;
-                auto& slot = t.slot[photo.slots[(size_t)i]];
-                const size_t scratch = (size_t)t.R * kBakeWinCount * t.bins;
-                if (t.motionPreRe.empty()) {
-                    t.motionPreRe.resize(scratch);
-                    t.motionPreIm.resize(scratch);
-                }
-                if (shared) {
-                    slot.bakeEqGain.assign(1, {});
-                    for (auto& window : slot.bakeEqGain.front()) window.fill(1.f);
-                    slot.bakeEqLp.assign(1, {});
-                    slot.bakeEqSeen.assign(1, ~0ull);
-                }
-                std::fill(t.freshPrev.begin(), t.freshPrev.end(), 0.f);
-                std::fill(t.freshIn.begin(), t.freshIn.end(), 0.f);
-                std::fill(t.freshNz.begin(), t.freshNz.end(), uint8_t(0));
-                handoverCorrelation(t, t.slot[t.curAtomic.load(std::memory_order_acquire)], slot);
+                const int index = photo.slots[(size_t)(shared ? t.bakeSource : i)];
+                prepareMotionSlot(t, index);
+                if (t.group == 0)
+                    handoverCorrelation(t, t.slot[t.curAtomic.load(std::memory_order_acquire)], t.slot[index]);
             }
             if (cancelled()) return true;
             motionPhotos[target] = std::move(photo);

@@ -17,7 +17,7 @@ inline void pumpBlocks(VerbProcessor& p, int blocks, int blockSize = 256, int nB
     juce::MidiBuffer midi;
     for (int i = 0; i < blocks; ++i) {
         buf.clear();
-        p.processBlock(buf, midi);
+        stage2Process(p, buf, midi);
     }
 }
 
@@ -43,7 +43,7 @@ inline std::vector<std::vector<float>> captureImpulse(VerbProcessor& p, int nOut
     for (int b = 0; b < blocks; ++b) {
         buf.clear();
         if (b == 0) buf.setSample(inputCh, 0, 1.0f);
-        p.processBlock(buf, midi);
+        stage2Process(p, buf, midi);
         for (int c = 0; c < nOutCheck; ++c) {
             const float* rp = buf.getReadPointer(c);
             for (int i = 0; i < blockSize; ++i) {
@@ -70,15 +70,17 @@ inline void testBusAcceptanceMatrix() {
         juce::AudioProcessor::BusesLayout l;
         l.inputBuses.add(inCh > 0 ? juce::AudioChannelSet::discreteChannels(inCh) : juce::AudioChannelSet::disabled());
         l.outputBuses.add(outCh > 0 ? juce::AudioChannelSet::discreteChannels(outCh) : juce::AudioChannelSet::disabled());
+        while (l.inputBuses.size() < VerbProcessor::kInputBusCount) l.inputBuses.add(juce::AudioChannelSet::disabled());
+        while (l.outputBuses.size() < 4) l.outputBuses.add(juce::AudioChannelSet::disabled());
         return l;
     };
     for (const auto& [inCh, outCh] : std::vector<std::pair<int, int>>{
-             {0, 1}, {1, 1}, {2, 2}, {64, 2}, {32, 16}, {17, 17}, {32, 32}, {48, 48}, {64, 64}, {2, 64}}) {
+             {1, 1}, {2, 2}, {64, 2}, {32, 16}, {17, 17}, {32, 32}, {48, 48}, {64, 64}, {2, 64}}) {
         check(p.isBusesLayoutSupported(mk(inCh, outCh)),
               ("H2 layout accepts " + std::to_string(inCh) + " in / " + std::to_string(outCh) + " out").c_str());
     }
     for (const auto& [inCh, outCh] : std::vector<std::pair<int, int>>{
-             {65, 2}, {2, 65}, {65, 64}, {64, 65}, {2, 0}, {0, 0}}) {
+             {65, 2}, {2, 65}, {65, 64}, {64, 65}, {2, 0}, {0, 1}, {0, 0}}) {
         check(!p.isBusesLayoutSupported(mk(inCh, outCh)),
               ("H2 layout refuses " + std::to_string(inCh) + " in / " + std::to_string(outCh) + " out").c_str());
     }
@@ -86,6 +88,8 @@ inline void testBusAcceptanceMatrix() {
         juce::AudioProcessor::BusesLayout ambi64;
         ambi64.inputBuses.add(juce::AudioChannelSet::ambisonic(7));
         ambi64.outputBuses.add(juce::AudioChannelSet::ambisonic(7));
+        while (ambi64.inputBuses.size() < VerbProcessor::kInputBusCount) ambi64.inputBuses.add(juce::AudioChannelSet::disabled());
+        while (ambi64.outputBuses.size() < 4) ambi64.outputBuses.add(juce::AudioChannelSet::disabled());
         check(p.isBusesLayoutSupported(ambi64), "H2 accepts Ambisonic 7th-order 64 in / 64 out");
     }
 }
@@ -100,6 +104,7 @@ inline void testWideStereoBitIdenticalAndSilence() {
     wide.setTailSettings({4000, false});
     ref.setPlayConfigDetails(64, 2, 48000, 256);
     wide.setPlayConfigDetails(64, 64, 48000, 256);
+    check(ref.getStemBusMask() == 1 && wide.getStemBusMask() == 1, "H2 wide and narrow layouts disable all stem buses");
     ref.prepareToPlay(48000, 256);
     wide.prepareToPlay(48000, 256);
     check(waitReady(ref, 90) && waitReady(wide, 90), "H2 64/2 and 64/64 stereo instances become ready");
@@ -169,6 +174,9 @@ inline void testWideStereoBitIdenticalAndSilence() {
     const auto [muteOnPeak, muteOnFin] = runAllInputs();
     check(muteOnFin && muteOnPeak <= 1e-7, "H2 64/64 Mute-all -> all 64 output channels silent (Positioned dry ON)");
 
+    auto dryOutput = wide.getOutputCfg();
+    dryOutput.dryFoldDown = false;
+    wide.setOutputCfg(dryOutput);
     setP(wide, "spatialDry", 0.0);
     setP(wide, "mix", 0.0);
     pumpBlocks(wide, 4, 256, 64);

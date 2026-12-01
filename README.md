@@ -16,7 +16,7 @@ Verb Room is built by one person. If it is useful to you:
 
 </details>
 
-**Latest release: [0.4.0](docs/Release_0.4.0_en.md)** · [українською](docs/Release_0.4.0_uk.md). Version 0.4.0 adds real-time Motion reverb, path shapes and Endless playback, wander, linked paths, and trigger zones with modulation and MIDI output. See also [0.3.1](docs/Release_0.3.1_en.md) · [українською](docs/Release_0.3.1_uk.md) and [0.3.0](docs/Release_0.3.0_en.md) · [українською](docs/Release_0.3.0_uk.md).
+**Latest release: [0.5.0](docs/Release_0.5.0_en.md)** · [українською](docs/Release_0.5.0_uk.md). Version 0.5.0 adds four output stem buses (`Out 1–4`) with exact stem sum, 32 auxiliary input buses (`Sources`–`Sources 32`), Dry **Fold down**, the redesigned **Sources** mixer (**Rows | Strips**, dB scale, L/R peak meters, **OUT 1–4** bus meters), and built-in update notifications. See also [0.4.0](docs/Release_0.4.0_en.md) · [українською](docs/Release_0.4.0_uk.md), [0.3.1](docs/Release_0.3.1_en.md) · [українською](docs/Release_0.3.1_uk.md) and [0.3.0](docs/Release_0.3.0_en.md) · [українською](docs/Release_0.3.0_uk.md).
 
 **User manual:** [English](docs/Manual_en.md) · [українською](docs/Manual_uk.md), including a guide to baking paths and recording host automation.
 
@@ -29,7 +29,7 @@ Instead of a fixed impulse response, Verb Room traces the sound through a room y
 materials, floor/ceiling zones, lowered ceilings, doorways) and re-solves the geometry as the sources and the
 listener move. Position and orientation of every source and of the listener are **automatable parameters**.
 
-> Status: working alpha (0.4.0). Developed and tested on Windows 11 with REAPER. Only the VST3 format on
+> Status: working alpha (0.5.0). Developed and tested on Windows 11 with REAPER. Only the VST3 format on
 > Windows x64 has been tested in REAPER. Experimental macOS Universal and Linux x86_64 builds are provided by GitHub Actions and need host testing. The default Windows build requires AVX2/FMA; the portable CI builds do not. macOS test builds are ad-hoc signed, not Apple-notarized.
 
 ## What it does
@@ -48,10 +48,10 @@ listener move. Position and orientation of every source and of the listener are 
   LCR, quad, 5.0, 5.1, 7.1 or a ring of N channels, with a free position for each channel point.
 - **Listener**: output layouts Mono, Stereo (ORTF / XY), LCR, Quad, 5.1, 7.1, 7.1.4 and a ring of N channels;
   microphone patterns (omni … figure-8) and a **human-ears** pattern with head shadow (mic radius = ear spacing).
-- **Mix controls**: positioned Dry/Wet preserves direct sound location while adding room reflections; the original equal-power raw-input mode remains available. Output gain, early-reflection level, diffusion, Doppler strength,
+- **Mix controls**: **Dry** mode (**Positioned / Fold down / Pass-through**), where Positioned preserves direct sound location, Fold down mixes each source's dry signal into the active layout, and Pass-through keeps the legacy equal-power *k* → *k* dry path. Output gain, early-reflection level, diffusion, Doppler strength,
   **tail level**, and automatable, combinable **Direct / Early / Tail Solo** with smooth switching.
-- **Source mixer**: Compact / Normal channel strips with input meters, automatable gain and Solo/Mute,
-  input formats and assignments, summing, spread and directivity. Existing tails decay naturally when a source is muted.
+- **Source mixer**: **Rows** and **Strips** views with dB-scaled Gain faders, wide L/R peak meters with peak-hold and **CLIP** reset, colour-coded **OUT 1–4** routing and bus peak meters, automatable Solo/Mute,
+  input formats and assignments across up to 32 input buses, summing, spread and directivity. Existing tails decay naturally when a source is muted.
 - **Shareable presets**: Save room creates a complete `.verbroom` file, including the scene, I/O setup, mixer and
   tail quality. Keep I/O retains the current source setup and output when trying another room. Legacy `.txt` scenes still load.
 - **Tail quality**: Preview / Mix / Render profiles, manual ray budgets and bounded adaptive refinement, updated in the background without restarting the engine.

@@ -29,7 +29,7 @@ static bool loadStateXml(VerbProcessor& p, const juce::String& xmlText) {
     return waitReady(p, 90);
 }
 
-static std::vector<float> captureImpulse(VerbProcessor& p) {
+static std::vector<float> captureImpulse(VerbProcessor& p, int inputs = 2) {
     juce::AudioBuffer<float> buf(4, 128);
     juce::MidiBuffer midi;
     const auto until = juce::Time::getMillisecondCounterHiRes() + 30000;
@@ -53,8 +53,7 @@ static std::vector<float> captureImpulse(VerbProcessor& p) {
     for (int b = 0; b < 200; ++b) {
         buf.clear();
         if (!fired) {
-            buf.setSample(0, 0, 1.f);
-            buf.setSample(1, 0, 1.f);
+            for (int input = 0; input < inputs; ++input) buf.setSample(input, 0, 1.f);
             fired = true;
         }
         p.processBlock(buf, midi);

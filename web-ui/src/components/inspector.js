@@ -7,7 +7,7 @@ import { directivityShape } from '../viewport/marker.js';
 import { element, button, select, check, row, note, unavailable, accordionSection } from './dom.js';
 import { linkButton, linkPicker, followedNote, followerPathControls, isFollower } from './path-link.js';
 import { slider, numericField } from './slider.js';
-import { FORMATS, LAYOUTS, MICS, channels, budget, surface, motionEnabled } from '../state/selectors.js';
+import { sourceInputRouting, SOURCES_OUTPUT_HINT, FORMATS, LAYOUTS, MICS, channels, budget, surface, motionEnabled } from '../state/selectors.js';
 import { bandEditor } from './band-editor.js';
 import { materialPicker, materialCatalogue, MATERIAL_CLASSES } from './material-picker.js';
 import { materialColour, surfaceRole } from '../viewport/colour.js';
@@ -24,8 +24,9 @@ export function parameterToggle(ctx, id, label) {
 // DAW-style square M / S button bound to a host parameter.
 export function parameterSwitch(ctx, id, label, kind, name) {
   const { store, bridge } = ctx, on = () => store.state.parameters.values[id] >= 0.5;
-  const root = element('button', { type: 'button', className: `ms ${kind}${on() ? ' on' : ''}`, 'aria-pressed': String(on()), 'aria-label': name, title: name, text: label, onclick: () => { const next = on() ? 0 : 1; bridge.parameters.begin(id); bridge.parameters.change(id, next); bridge.parameters.end(id); } });
-  const update = () => { const v = on(); root.classList.toggle('on', v); root.setAttribute('aria-pressed', String(v)); root.title = `${name} · ${store.state.parameters.texts?.[id] ?? (v ? 'On' : 'Off')}`; };
+  const hint = /^s\d+(mute|solo)$/.test(id) ? SOURCES_OUTPUT_HINT : '';
+  const root = element('button', { type: 'button', className: `ms ${kind}${on() ? ' on' : ''}`, 'aria-pressed': String(on()), 'aria-label': name, 'aria-description': hint, title: name, text: label, onclick: () => { const next = on() ? 0 : 1; bridge.parameters.begin(id); bridge.parameters.change(id, next); bridge.parameters.end(id); } });
+  const update = () => { const v = on(); root.classList.toggle('on', v); root.setAttribute('aria-pressed', String(v)); root.title = `${name} · ${store.state.parameters.texts?.[id] ?? (v ? 'On' : 'Off')}${hint ? ` · ${hint}` : ''}`; };
   root.dispose = store.subscribe(({reason}) => { if (['parameters','snapshot','patch'].includes(reason)) update(); }); update();
   return root;
 }
@@ -44,7 +45,10 @@ export function outputParts(ctx) {
   const radiusReason = effLayout === 0 ? 'Mono: single point' : ambiOrder ? 'AmbiX: coincident'  : o.micPattern !== 7 && effLayout === 1 ? 'ORTF: fixed 17 cm' : o.micPattern !== 7 && effLayout === 2 ? 'XY: coincident pair' : '';
   const micControl = ambiOrder
     ? select('Microphone pattern', [[o.micPattern, ambiOrder === 1 ? 'Fixed by layout (W omni, Y/Z/X figure-8)' : 'Fixed by layout (spherical harmonics)']], o.micPattern, () => {}, { disabled: true, title: 'Fixed by layout for AmbiX (' + ['1st', '2nd', '3rd'][ambiOrder - 1] + ' order)' })
-    : select('Microphone pattern', MICS, o.micPattern, n => command({ micPattern: Number(n) }));
+    : select('Microphone pattern', MICS, o.micPattern, n => command({ micPattern: Number(n) }), {
+      title: 'Human ears models the microphone array; binaural rendering is unavailable.',
+      'aria-description': 'Human ears models the microphone array; binaural rendering is unavailable.'
+    });
   return {
     main: [row('Layout', select('Output layout', LAYOUTS.map((v, i) => [i - 1, v]), o.layout, n => command({ layout: Number(n) }))),
       ...(ambiOrder ? [
@@ -57,11 +61,13 @@ export function outputParts(ctx) {
       check('Show microphone array to scale', !!store.view.showMic, value => store.setView({ showMic: value })),
       slider('Radius', o.radiusM, 0, 1, 0.001, radiusM => command({ radiusM }), 'm', { locked: !!radiusReason, reason: radiusReason }),
       ...(ambiOrder && o.ambisonicsNormalization === 2 && state.host.outputChannels < (ambiOrder + 1) ** 2
-        ? [note(`FuMa needs ${(ambiOrder + 1) ** 2} host channels for the complete signal. Missing components are silent.`)] : []),
+        ? [element('small', { className: 'warning', text: 'FuMa output is incomplete.',
+          title: `FuMa needs ${(ambiOrder + 1) ** 2} host channels. Missing components are silent.`,
+          'aria-description': `FuMa needs ${(ambiOrder + 1) ** 2} host channels. Missing components are silent.` })] : []),
       row('Rendered / host', `${state.host.renderedChannels} / ${state.host.outputChannels} ch`),
       row('Ring channels', `${Math.min(state.host.outputChannels, 16)} · follows host`)],
-    extra: [note('Human ears is a microphone model; binaural rendering is unavailable.'), element('div', { className: 'inline' }, [unavailable(state, 'binaural', 'Binaural')]),
-      check('Keep processing during silence', !!state.document.editorFlags?.keepProcessing, keepProcessing => store.flags({ keepProcessing }), { title: KEEP_PROCESSING_HINT })]
+    extra: [element('div', { className: 'inline' }, [unavailable(state, 'binaural', 'Binaural')]),
+      check('Keep processing during silence', !!state.document.editorFlags?.keepProcessing, keepProcessing => store.flags({ keepProcessing }), { title: KEEP_PROCESSING_HINT, 'aria-description': KEEP_PROCESSING_HINT })]
   };
 }
 const KEEP_PROCESSING_HINT = 'Position automation also works before the first sound. Uses more CPU. REAPER: or enable Compatibility settings > Ignore plug-in reported tail size.';
@@ -219,7 +225,10 @@ export function sourceParts(ctx, index, opts = {}) {
   }
   directivityControls.push(preview);
   if (selectedProfile) {
-    directivityControls.push(element('p', { className: 'note directivity-attr', text: `${selectedProfile.license} · ${selectedProfile.attribution}`, title: selectedProfile.attribution }));
+    const attribution = `${selectedProfile.license} · ${selectedProfile.attribution}`;
+    preview.title = attribution;
+    preview.setAttribute('aria-description', attribution);
+    preview.tabIndex = 0;
   }
   if (source.directivityWarning) {
     directivityControls.push(element('p', { className: 'note warning directivity-warning', text: source.directivityWarning }));
@@ -227,13 +236,16 @@ export function sourceParts(ctx, index, opts = {}) {
   const pose = [param(`${prefix}x`, { label: 'X' }), param(`${prefix}y`, { label: 'Y' }), param(`${prefix}z`, { label: 'Z' }), param(`${prefix}az`, { label: 'Azimuth' })];
   const orientation = orientationControls(ctx, index);
   const path = pathControls(ctx, index, { collapsible });
+  const input = sourceInputRouting(state.host, source);
   const routingOnly = [element('div', { className: 'check-pair' }, [check('Sum', source.sum, sum => config({ sum }), { title: 'Sum channels to one point' }), check('Free pts', source.freePoints, freePoints => config({ freePoints }), { disabled: source.sum, title: 'Free channel points' })]),
     slider('Spread', source.spreadM, 0, 20, 0.001, spreadM => store.command({ op: 'source.setSpread', index, spreadM }), 'm')];
   return {
     source,
     identity: [row('Name', name), row('Format', select('Source format', FORMATS, source.format, n => config({ format: Number(n) }))),
       slider('First input', source.firstIn + 1, 1, state.limits.maxInputs, 1, n => config({ firstIn: n - 1 })),
-      source.format === 7 ? slider('Channels', source.channels, 2, state.limits.maxSourceChannels, 1, n => config({ channels: n })) : row('Channels', `${channels(source)} · In ${source.firstIn + 1}–${source.firstIn + channels(source)}`)],
+      row('Input bus', input.label),
+      ...(input.warning && (store.view.page === 'edit' || store.view.tab !== 'sources') ? [element('p', { className: 'warning', text: 'Input bus is off in the host.', title: input.warning, 'aria-description': input.warning })] : []),
+      source.format === 7 ? slider('Channels', source.channels, 2, state.limits.maxSourceChannels, 1, n => config({ channels: n })) : row('Channels', String(channels(source)))],
     routingOnly,
     directivity: directivityControls,
     directivityHint: instId === 'none' ? 'Analytic' : (selectedProfile?.name || 'Custom'),
@@ -243,7 +255,9 @@ export function sourceParts(ctx, index, opts = {}) {
     path,
     pathHint,
     position: [...pose, ...orientation, ...path],
-    level: [element('div', { className: 'gain-ms-row' }, [param(`${prefix}g`, { label: 'Gain' }), ms])],
+    level: [
+      element('div', { className: 'gain-ms-row' }, [param(`${prefix}g`, { label: 'Gain', description: SOURCES_OUTPUT_HINT }), ms])
+    ],
     points, ms
   };
 }
@@ -500,7 +514,9 @@ export function orientationControls(ctx, object) {
     if (mode !== 'manual') {
       rows.push(element('small', {
         className: 'note az-keys-dim-hint',
-        text: mode === 'along' ? 'Angle is driven by Along path (keys kept)' : 'Angle is driven by Look at (keys kept)'
+        text: 'Keys paused.',
+        title: mode === 'along' ? 'Along path drives the angle. Azimuth keys are preserved.' : 'Look at drives the angle. Azimuth keys are preserved.',
+        'aria-description': 'Azimuth keys are preserved while another mode drives the angle.'
       }));
     }
   }
@@ -1041,7 +1057,8 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
   const lfoEnableChk = check('Path LFO', lfo.enabled, enabled => store.command(lfoCmd({ enabled })), {
     disabled: !creativeMode,
     'aria-label': 'Enable path LFO',
-    title: wrapTooltip
+    title: driver === object ? wrapTooltip : `${wrapTooltip} The group follows ${objLabel(driver)}'s LFO.`,
+    'aria-description': driver === object ? wrapTooltip : `${wrapTooltip} The group follows ${objLabel(driver)}'s LFO.`
   });
   const lfoShapeSel = select('LFO shape', LFO_SHAPES.map(s => [s.id, s.label]), lfo.shape, shape => store.command(lfoCmd({ shape })), {
     disabled: !creativeMode,
@@ -1066,7 +1083,9 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
   const swingValEl = element('span', { className: 'path-lfo-swing' });
   const warnEl = element('small', {
     className: 'note path-lfo-warn',
-    text: 'Clipped at the path end: open path clamps, closed path wraps'
+    text: 'LFO crosses the path boundary.',
+    title: 'Open paths clamp at the ends. Closed paths wrap.',
+    'aria-description': 'Open paths clamp at the ends. Closed paths wrap.'
   });
   let keepBtn = null;
   const refreshSwingUi = (depthPct = previewDepthPct) => {
@@ -1139,8 +1158,7 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
     element('div', { className: 'path-lfo-top' }, [lfoEnableChk, lfoShapeSel]),
     element('div', { className: 'path-lfo-sliders' }, [rateSlider, depthSlider, phaseSlider]),
     element('div', { className: 'path-lfo-swing-row' }, [swingValEl, keepBtn]),
-    warnEl,
-    ...(driver !== object ? [element('small', { className: 'note path-lfo-note', text: `Coupled group drives motion using ${objLabel(driver)}'s LFO.` })] : [])
+    warnEl
   ]);
   lfoBlock.dispose = () => lfoDisposers.forEach(fn => fn?.());
 
@@ -1445,19 +1463,21 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
         } else {
           store.command({ op: 'path.setPointTiming', object, index: selectedPt, easing });
         }
-      }, { 'data-path-easing': String(selectedPt) })));
-      if (isAuto) {
-        timingBox.append(element('small', { className: 'note path-pt-ease-note', text: 'Setting an easing makes this point a key at its current time.' }));
-      }
+      }, { 'data-path-easing': String(selectedPt), ...(isAuto ? {
+        title: 'Setting an easing makes this point a key at its current time.',
+        'aria-description': 'Setting an easing makes this point a key at its current time.'
+      } : {}) })));
     } else {
       timingBox.append(element('small', { className: 'note path-pt-ease-note', text: 'End of path: no easing' }));
     }
     selectionPanel = timingBox;
   } else {
-    selectionPanel = element('small', { className: 'note path-pt-hint', text: 'Click a point row above or in the viewport to edit Time % & easing' });
+    selectionPanel = null;
   }
 
-  const ptsList = element('div', { className: 'path-points' });
+  const pointHint = 'Select a point here or in the viewport to edit its time and easing.';
+  const ptsList = element('div', { className: 'path-points', role: 'group', 'aria-label': 'Path points',
+    title: pointHint, 'aria-description': pointHint });
   const arPts = sceneAutomationRange(store.state.document.scene);
   p.points.forEach((point, index) => {
     const latestPt = () => store.state.document.paths?.[object]?.points?.[index] || point;

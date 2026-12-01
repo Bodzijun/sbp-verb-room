@@ -203,6 +203,8 @@ static int testV04cZones() {
         juce::AudioProcessor::BusesLayout layout;
         layout.inputBuses.add(numSources == 2 ? juce::AudioChannelSet::stereo() : juce::AudioChannelSet::discreteChannels(numSources));
         layout.outputBuses.add(juce::AudioChannelSet::stereo());
+        while (layout.inputBuses.size() < VerbProcessor::kInputBusCount) layout.inputBuses.add(juce::AudioChannelSet::disabled());
+        while (layout.outputBuses.size() < 4) layout.outputBuses.add(juce::AudioChannelSet::disabled());
         p.setBusesLayout(layout);
         p.prepareToPlay(48000, 128);
         if (!waitReady(p, 90)) return false;
@@ -592,6 +594,8 @@ static int testV04cZones() {
             juce::AudioProcessor::BusesLayout vl;
             vl.inputBuses.add(juce::AudioChannelSet::discreteChannels(64));
             vl.outputBuses.add(juce::AudioChannelSet::stereo());
+            while (vl.inputBuses.size() < VerbProcessor::kInputBusCount) vl.inputBuses.add(juce::AudioChannelSet::disabled());
+            while (vl.outputBuses.size() < 4) vl.outputBuses.add(juce::AudioChannelSet::disabled());
             vp->setBusesLayout(vl);
             vp->prepareToPlay(48000, 128);
             juce::String vErr;

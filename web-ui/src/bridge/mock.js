@@ -1,12 +1,13 @@
 import { clone, loadContract } from './contract.js';
 import { canonical } from './parameters.js';
-import { applyMutation, validateModel, updateEffective, updateHost, reject, isDefaultAutomationRange, syncDescriptorsWithRange, expandRangeWithPoint, sanitiseAutomationRange } from './mock-model.js';
+import { applyMutation, validateModel, updateEffective, updateHost, updateStemWarnings, reject, isDefaultAutomationRange, syncDescriptorsWithRange, expandRangeWithPoint, sanitiseAutomationRange } from './mock-model.js';
 import { computeModulationTelemetry, resolveModulatedPoseState, simulateMidiOut } from '../components/modulation-model.js';
 import { computeZoneOccupancy } from '../state/trigger-zones.js';
 import { makeSyntheticEnergy } from '../viewport/energy-layer.js';
 import { mockClutterEvent, mockClutterSignature } from './mock-clutter.js';
 export const FIXTURES = ['default-physical', 'legacy-creative', 'small-room', 'large-hall', 'energy-result', 'error-resync', 'zones-creative', 'zones-midi-creative', 'rig-walk'];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const SOURCES_LAYOUT_KEY = 'verbroom.sourcesLayout';
 export async function createMockBridge(options = {}) {
   const read = options.read || (async name => {
     const response = await fetch(new URL(`../../fixtures/${name}.json`, import.meta.url));
@@ -16,7 +17,7 @@ export async function createMockBridge(options = {}) {
   const data = new Map(await Promise.all(['parameters.default', ...FIXTURES.map(n => n.startsWith('energy') || n.startsWith('error') ? n : `snapshot.${n}`)].map(async n => [n, await read(n)])));
   data.forEach((value, key) => validator.assert(value, key === 'parameters.default' ? 'fixture-parameters' : 'fixture'));
   const descriptors = data.get('parameters.default').descriptors, listeners = new Set(), parameterListeners = new Set();
-  const audit = [], resources = new Map(), history = [], motionRedo = [], seen = new Map(), timers = new Set(), gestures = new Set();
+  const audit = [], resources = new Map(), history = [], redo = [], seen = new Map(), timers = new Set(), gestures = new Set();
   let state, selected = 'default-physical', sessionId = 'editor-mock', generation = 0, job = null, tx = null, closed = false, seq = 0, meterToken = 0, targetToken = 0, tailSubscribed = false, tailTimer = null;
   const latency = options.delayMs ?? 35;
   const emptyBake=()=>({state:'notBaked',object:-1,name:'',percent:0,reason:'',done:0,total:0,workers:0,paths:[]});
@@ -145,12 +146,39 @@ export async function createMockBridge(options = {}) {
     tailTimer = id; timers.add(id);
   }
   function stopJobs() { timers.forEach(clearTimeout); timers.clear(); tailTimer = null; modTickTimer = null; modEpochMs = Date.now(); lastModSig = ''; job = null; meterToken++; }
-  function historyEvent() { event({event:'history.changed',canUndo:history.length>0,undoDepth:history.length,canRedo:motionRedo.length>0,undoLabel:history.length ? (history.at(-1).undoLabel || 'Scene edit') : '',redoLabel:motionRedo.length?'Toggle Motion':''}); }
+  function historyEvent() { event({event:'history.changed',canUndo:history.length>0,undoDepth:history.length,canRedo:redo.length>0,undoLabel:history.length ? (history.at(-1).undoLabel || 'Scene edit') : '',redoLabel:redo.at(-1)?.undoLabel || ''}); }
   let clutterSignature = null;
+  let mockUpdate = null;
+  function buildMockUpdateEvent(override) {
+    const currentVersion = String(state?.capabilities?.pluginVersion || '0.5.0');
+    if (!override) {
+      return {
+        event: 'status.update',
+        state: 'upToDate',
+        currentVersion,
+        latestVersion: currentVersion,
+        checkedAtEpochS: Math.floor(Date.now() / 1000),
+      };
+    }
+    const payload = {
+      event: 'status.update',
+      state: override.state || 'idle',
+      currentVersion,
+    };
+    if (override.latestVersion) payload.latestVersion = String(override.latestVersion);
+    if (override.url) payload.url = String(override.url);
+    if (Array.isArray(override.notes)) {
+      const cleanNotes = override.notes.map(s => String(s || '').trim()).filter(Boolean).slice(0, 6);
+      if (cleanNotes.length) payload.notes = cleanNotes;
+    }
+    if (Number.isInteger(override.checkedAtEpochS) && override.checkedAtEpochS >= 0) payload.checkedAtEpochS = override.checkedAtEpochS;
+    if (override.error) payload.error = String(override.error);
+    return payload;
+  }
   function clutterEvent(force = false) { const signature = mockClutterSignature(state); if (force || signature !== clutterSignature) { clutterSignature = signature; event(mockClutterEvent(state)); } }
   function snapshot() { const mf = modFields(); lastModSig = mf.modulation ? JSON.stringify(mf.modulation) : ''; const result = emit('snapshot', state); historyEvent(); clutterEvent(); bakeEvent(); scheduleModTick(); return result; }
   function fresh(name, keepPreferences = false) {
-    const old = state; generation++; stopJobs(); bakeToken++;bakeStatus=emptyBake();bakeOrigin='none';tx = null; gestures.clear(); history.length = 0; motionRedo.length = 0; seen.clear(); resources.clear(); selected = name;
+    const old = state; generation++; stopJobs(); bakeToken++;bakeStatus=emptyBake();bakeOrigin='none';tx = null; gestures.clear(); history.length = 0; redo.length = 0; seen.clear(); resources.clear(); selected = name;
     clutterSignature = null;
     const fixture = data.get(name === 'error-resync' ? name : `snapshot.${name === 'energy-result' ? 'default-physical' : name}`);
     state = clone(fixture.messages.find(m => m.kind === 'snapshot').payload); state.parameters.descriptors = clone(descriptors);for(const d of descriptors.parameters)state.parameters.values[d.id] ??= d.default;syncDescriptorsWithRange(state);
@@ -159,14 +187,19 @@ export async function createMockBridge(options = {}) {
     state.capabilities.features['colours.source'] = { available: true, status: 'available' };
     state.capabilities.features['tail.motion'] = { available: true, status: 'available' };
     if (keepPreferences && old) state.preferences = clone(old.preferences || {});
+    try {
+      const layout = globalThis.localStorage?.getItem(SOURCES_LAYOUT_KEY);
+      if (layout === 'rows' || layout === 'strips') (state.preferences ??= {}).sourcesLayout = layout;
+    } catch { /* storage unavailable */ }
     if (name === 'error-resync') state.revision = '43';
+    updateStemWarnings(state);
     validateModel(state, validator);
   }
   function change(next, requestId, paths = ['document', 'host', 'parameters', 'preferences'], editedPathObject = null) {
     // Compare the acoustic document without the format choices. This also keeps
     // a bake current when output-only changes are undone.
     const acousticDocument = ({ output, scene, modulation, paths, motionTail, ...document }) => {
-      const { ambisonicsNormalization, ambisonicsLevelDb, ...receivers } = output;
+      const { ambisonicsNormalization, ambisonicsLevelDb, dryFoldDown, ...receivers } = output;
       const { automationRange, ...sceneRest } = scene || {};
       const acousticPaths = Array.isArray(paths)
         ? paths.map(p => { if (!p || typeof p !== 'object' || (!('lfo' in p) && !('wander' in p))) return p; const { lfo, wander, ...rest } = p; return rest; })
@@ -251,7 +284,7 @@ export async function createMockBridge(options = {}) {
       if (!(message.transactionId && message.payload?.op === 'path.set')) await delay(latency);
       else await delay(0);
       if (gen !== generation) return null;
-      if (message.kind === 'hello') { if (!state) fresh(selected); const result = snapshot(); if (selected === 'energy-result') replayEnergy(); return result; }
+      if (message.kind === 'hello') { if (!state) fresh(selected); const result = snapshot(); if (mockUpdate) event(buildMockUpdateEvent(mockUpdate)); if (selected === 'energy-result') replayEnergy(); return result; }
       if (message.kind !== 'command') throw new Error('Only hello / command messages may be sent');
       if (seen.has(message.requestId)) return clone(seen.get(message.requestId));
       const p = message.payload, op = p.op;
@@ -322,7 +355,25 @@ export async function createMockBridge(options = {}) {
           const token = ++meterToken;
           result = ack();
           if (p.topics.includes('meters')) {
-            const tick = () => { if (token !== meterToken) return; event({ event: 'meters.input', seq: seq++, hostInputChannels: state.host.inputChannels, peaks: Array.from({ length: state.host.inputChannels }, (_, i) => 0.03 + 0.05 * (1 + Math.sin(seq / 8 + i))) }); later(tick, 40); };
+            const tick = () => {
+              if (token !== meterToken) return;
+              const { inputChannels, inputBuses, inputBusWidth } = state.host;
+              const peaks = Array.from({ length: inputChannels }, (_, i) =>
+                inputBuses[Math.floor(i / inputBusWidth)] ? 0.03 + 0.05 * (1 + Math.sin(seq / 8 + i)) : 0);
+              event({ event: 'meters.input', seq: seq++, hostInputChannels: inputChannels, peaks });
+              const outputChannels = Math.min(state.host.outputChannels, state.limits.maxOutputs);
+              const outputs = Array.from({ length: outputChannels }, (_, ch) => 0.08 + 0.13 * (1 + Math.sin(seq / 9 + ch)));
+              const busPeaks = state.host.stemBuses.map((enabled, bus) => {
+                if (!enabled) return [];
+                return bus === 0 ? outputs : outputs.map((_, ch) => 0.04 + 0.12 * (1 + Math.sin(seq / 10 + bus + ch)));
+              });
+              state.stemPeaks = busPeaks.map(peaks => Math.max(0, ...peaks));
+              state.stemChannelPeaks = busPeaks.map(peaks =>
+                state.host.outputChannels <= 2 ? [peaks[0] ?? 0, peaks[1] ?? 0] : [0, 0]);
+              event({ event: 'meters.output', seq: seq++, outputChannels, peaks: outputs,
+                rms: outputs.map(peak => peak * 0.65), clips: outputs.map(() => false), stemPeaks: state.stemPeaks, stemChannelPeaks: state.stemChannelPeaks });
+              later(tick, 40);
+            };
             later(tick, 40);
           }
           if (p.topics.includes('tail')) { tailSubscribed = true; later(() => bridge.emitSyntheticTail(), 70); }
@@ -333,6 +384,9 @@ export async function createMockBridge(options = {}) {
             next.preferences.sessionViewState = p.viewState;
           } else {
             const { editorFlags, ...preferences } = p.patch;
+            if (preferences.sourcesLayout) {
+              try { globalThis.localStorage?.setItem(SOURCES_LAYOUT_KEY, preferences.sourcesLayout); } catch { /* storage unavailable */ }
+            }
             Object.assign(next.preferences, preferences); if (editorFlags) Object.assign(next.document.editorFlags, editorFlags);
           }
           change(next, message.requestId, ['preferences', 'document']); result = ack();
@@ -365,6 +419,7 @@ export async function createMockBridge(options = {}) {
         else if (op === 'preset.load') {
           if (p.source !== 'builtin' || !/^\d$/.test(p.id || '') || Number(p.id) > 3) reject('ioError', 'Mock has only four fixture rooms; native FileChooser is not connected');
           const old = clone(state), name = FIXTURES[Number(p.id)]; fresh(name, true);
+          state.document.output.dryFoldDown = true;
           delete state.preferences.sessionViewState;
           state.host = old.host;
           if (old.document.motionTail) {
@@ -414,15 +469,22 @@ export async function createMockBridge(options = {}) {
           } else {
             result = ack();
           }
+        } else if (op === 'app.checkUpdates') {
+          result = ack();
+          event(buildMockUpdateEvent(mockUpdate));
         }
         else if (['preset.list', 'preset.save', 'ir.export', 'source.loadDirectivityFile'].includes(op)) reject('ioError', 'Mock only: native library / dialogs / file export are not connected');
         else if (op.startsWith('comparison.')) reject('unsupported', 'Capability unavailable in frozen v1');
         else if (op === 'history.redo') {
-          if (!motionRedo.length) reject('unsupported', 'No Motion edit to redo');
-          const next = clone(state);
-          const enabled = motionRedo.pop();
-          history.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
-          applyMutation(next, { op: 'tail.setMotion', enabled });
+          if (!redo.length) reject('unsupported', 'No edit to redo');
+          const next = clone(state), edit = redo.pop();
+          if ('motionBefore' in edit) {
+            history.push({ motionBefore: !!state.document.motionTail, undoLabel: edit.undoLabel });
+            applyMutation(next, { op: 'tail.setMotion', enabled: edit.motionBefore });
+          } else {
+            history.push({ dryBefore: state.document.output.dryFoldDown, undoLabel: edit.undoLabel });
+            applyMutation(next, { op: 'output.set', dryFoldDown: edit.dryBefore });
+          }
           change(next, message.requestId);
           result = ack();
         }
@@ -430,12 +492,19 @@ export async function createMockBridge(options = {}) {
           if (!history.length) result = ack({ status: 'noChange' });
           else if ('motionBefore' in history.at(-1)) {
             const next = clone(state);
-            motionRedo.push(!!state.document.motionTail);
+            redo.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
             applyMutation(next, { op: 'tail.setMotion', enabled: history.pop().motionBefore });
             change(next, message.requestId);
             result = ack();
           }
-          else { motionRedo.length = 0; const next = clone(state); const previous=history.pop(); if('makeupBefore' in previous) next.parameters.values.makeup=previous.makeupBefore; else if('pathObject' in previous) {next.document.paths[previous.pathObject]=previous.pathBefore;} else if(previous.transactionDocument) { next.document=previous.transactionDocument; if(previous.transactionParams) next.parameters.values=previous.transactionParams; syncDescriptorsWithRange(next); } else next.document.scene=previous; change(next, message.requestId); event({ event: 'resync.required', reason: 'undo', currentRevision: state.revision }); snapshot(); scheduleTail(35); result = ack(); }
+          else if ('dryBefore' in history.at(-1)) {
+            const next = clone(state), edit = history.pop();
+            redo.push({ dryBefore: state.document.output.dryFoldDown, undoLabel: edit.undoLabel });
+            applyMutation(next, { op: 'output.set', dryFoldDown: edit.dryBefore });
+            change(next, message.requestId);
+            result = ack();
+          }
+          else { redo.length = 0; const next = clone(state); const previous=history.pop(); if('makeupBefore' in previous) next.parameters.values.makeup=previous.makeupBefore; else if('pathObject' in previous) {next.document.paths[previous.pathObject]=previous.pathBefore;} else if(previous.transactionDocument) { next.document=previous.transactionDocument; if(previous.transactionParams) next.parameters.values=previous.transactionParams; syncDescriptorsWithRange(next); } else next.document.scene=previous; change(next, message.requestId); event({ event: 'resync.required', reason: 'undo', currentRevision: state.revision }); snapshot(); scheduleTail(35); result = ack(); }
         } else {
           if (message.transactionId && tx?.id !== message.transactionId) reject('invalid', 'Unknown transaction');
           const next = clone(state), materials = [...data.values()].flatMap(f => f.messages?.find(m => m.kind === 'snapshot')?.payload.document.scene.materials || []);
@@ -463,13 +532,17 @@ export async function createMockBridge(options = {}) {
           const extra = op === 'scene.joinCorners' || (op === 'zone.create' && details) ? { details } : {};
           if (JSON.stringify(next) === JSON.stringify(state)) result = ack({ status: 'noChange', ...extra });
           else {
-            motionRedo.length = 0;
+            redo.length = 0;
             if (!tx && op === 'tail.setMotion') history.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
             const rigOp=op==='path.link'||op==='path.setFollow'||op==='path.unlink'||(op==='path.clear'&&(state.document.paths||[]).some((q,i)=>i!==p.object&&q?.follow?.target===p.object));  // V04d: several paths change -> one document undo step
             if(!tx&&rigOp)history.push({transactionDocument:clone(state.document),transactionParams:clone(state.parameters.values),undoLabel:op==='path.link'?(Array.isArray(p.objects)&&p.objects.length>1?`Link ${p.objects.length} sources to path`:'Link to path'):op==='path.setFollow'?('offset'in p?'Edit link offset':'target'in p?'Change link target':'Follow wander'):op==='path.unlink'?'Unlink path':'Clear path'});
             else if(!tx&&op.startsWith('path.'))history.push({pathObject:p.object,pathBefore:clone(state.document.paths?.[p.object]||{points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1})});
             if (!tx && op === 'output.autoMakeup') history.push({makeupBefore:state.parameters.values.makeup});
-            if (!tx && op === 'output.set') history.push({ transactionDocument: clone(state.document), undoLabel: 'Output settings' });
+            if (!tx && op === 'output.set') {
+              history.push(Object.keys(p).length === 2 && 'dryFoldDown' in p
+                ? { dryBefore: state.document.output.dryFoldDown, undoLabel: 'Output settings' }
+                : { transactionDocument: clone(state.document), undoLabel: 'Output settings' });
+            }
             if (!tx && op === 'source.setConfig') history.push({ transactionDocument: clone(state.document), undoLabel: 'color' in p ? 'Source colour' : 'Edit source' });
             if (!tx && (op === 'room.scale' || op === 'room.fitAutomationRange' || op === 'room.setAutomationRange' || op === 'source.setDirectivity' || op === 'source.setInstrument' || op === 'source.remove' || op.startsWith('modulation.') || op.startsWith('zone.'))) history.push({ transactionDocument: clone(state.document), transactionParams: clone(state.parameters.values), undoLabel: op === 'room.fitAutomationRange' ? 'Fit automation range' : op === 'room.setAutomationRange' ? (p.reset ? 'Reset automation range' : 'Set automation range') : op.startsWith('modulation.') ? 'Edit modulation' : op === 'zone.create' ? 'Add zone' : op === 'zone.delete' ? 'Delete zone' : op === 'zone.move' ? 'Reorder zones' : op === 'zone.set' ? ('points' in p && !('name' in p) ? 'Edit zone shape' : 'Edit zone') : undefined });
             else if (!tx && (op.startsWith('surface.') || ['room.setHeight', 'room.setOpening', 'room.clear', 'scene.joinCorners'].includes(op))) history.push(clone(state.document.scene));
@@ -494,7 +567,15 @@ export async function createMockBridge(options = {}) {
     async readResource(url) { await delay(latency); if (!resources.has(url)) throw new Error('Mock binary resource not available'); return resources.get(url).slice(0); },
     async selectFixture(name) { if (!FIXTURES.includes(name)) throw new Error('Unknown fixture'); fresh(name); snapshot(); if (name === 'energy-result') replayEnergy(); if (name === 'error-resync') later(() => bridge.injectResync(), 100); scheduleTail(35); },
     // Test hook: simulate a host channel-count / layout change; the next snapshot carries the new host block.
-    setHost(patch) { Object.assign(state.host, patch); updateEffective(state); snapshot(); },
+    setHost(patch) {
+      const { inputChannels, ...layout } = patch;
+      if (inputChannels !== undefined && layout.inputBusWidth === undefined)
+        layout.inputBusWidth = inputChannels;
+      Object.assign(state.host, layout);
+      updateStemWarnings(state);
+      updateEffective(state);
+      snapshot();
+    },
     injectResync() {
       const error = clone(data.get('error-resync').messages.find(m => m.kind === 'error').payload); error.currentRevision = state.revision;
       emit('error', error, error.requestId); event({ event: 'resync.required', reason: 'staleRevision', currentRevision: state.revision }); snapshot();
@@ -538,6 +619,10 @@ export async function createMockBridge(options = {}) {
       bakeStatus={...emptyBake(),...status};
       bakeOrigin=bakeSource??bakeFields(bakeInput()).bakeSource;
       bakeEvent({...(bakeSource?{bakeSource}:{}),...(bakeSourceGroup?{bakeSourceGroup}:{}),...(recordingNote?{recordingNote}:{})});
+    },
+    setMockUpdate(payload) {
+      mockUpdate = payload ? clone(payload) : null;
+      event(buildMockUpdateEvent(mockUpdate || { state: 'idle' }));
     },
     dispose() { closed = true; stopJobs(); gestures.clear(); listeners.clear(); parameterListeners.clear(); },
     get openGestures() { return [...gestures]; }

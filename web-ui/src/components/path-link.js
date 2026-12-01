@@ -74,16 +74,16 @@ export function linkPicker(ctx, object) {
       setPick({ extra: [...next] });
     }, { 'data-link-extra': String(o), title: `Also link ${objName(state, o)} to the same path (offset 0, 0, 0; set it afterwards)` }))) : null;
   const all = [object, ...[...extraSel].sort((a, b) => a - b)];
+  const linkHint = 'Linking replaces the source path and its Position, Laps, Endless, LFO, wander and Coupling. Unlink keeps the resulting motion as an independent path.';
   const doLink = button(all.length > 1 ? `Link ${all.length} sources` : 'Link', () => {
     store.setView({ pathLinkPicker: null }, false);
     store.command(all.length > 1 ? { op: 'path.link', objects: all, target } : { op: 'path.link', object, target });
-  }, { className: 'primary path-link-apply', 'data-link-apply': String(object), title: 'Replace the own path with a link: one undo step' });
+  }, { className: 'primary path-link-apply', 'data-link-apply': String(object), title: linkHint, 'aria-description': linkHint });
   const cancel = button('Cancel', () => { store.setView({ pathLinkPicker: null }, false); }, { className: 'path-link-cancel' });
   return element('div', { className: 'path-link-picker', 'data-link-picker': String(object) }, [
     element('small', { className: 'path-link-caption', text: 'Follow the path of' }),
     targetList,
     ...(extraList ? [element('small', { className: 'path-link-caption', text: 'Link several sources' }), extraList] : []),
-    element('small', { className: 'note', text: 'The own path, Position, Laps, Endless, LFO, wander and Coupling of the linked sources are replaced by the link (Unlink keeps the motion as an own path).' }),
     element('div', { className: 'path-link-actions' }, [doLink, cancel])
   ]);
 }
@@ -150,7 +150,7 @@ export function followerPathControls(ctx, object, { collapsible = false } = {}) 
   });
   const lockedTip = `Linked: comes from ${objName(state, t)}'s path. Unlink to edit.`;
   const locked = ['Position', 'Laps', 'Endless', 'Path LFO', 'Path wander', 'Coupling'].map(name => element('span', {
-    className: 'path-link-locked locked', title: lockedTip, 'data-link-locked': name
+    className: 'path-link-locked locked', title: lockedTip, 'aria-description': lockedTip, 'data-link-locked': name
   }, [element('i', { className: 'lock-glyph', 'aria-hidden': 'true', text: '🔒' }), element('span', { text: name })]));
   const unlink = button('Unlink (keep as own path)', () => store.command({ op: 'path.unlink', object }), {
     className: 'path-link-unlink', 'data-link-unlink': String(object),
@@ -164,8 +164,11 @@ export function followerPathControls(ctx, object, { collapsible = false } = {}) 
     element('div', { className: 'path-flags path-link-flags' }, [wanderChk, element('small', { className: `path-link-hint${creative ? '' : ' warning'}`, text: targetWander ? (creative ? 'Target wander active' : 'Wander: Creative mode only') : 'Target has no wander' })]),
     element('div', { className: 'path-link-locks', title: lockedTip }, locked),
     element('div', { className: 'path-actions' }, [unlink, clear]),
-    ...(usable ? [] : [element('small', { className: 'note warning', text: `${objName(state, t)} has no usable path: this source stays at its XYZ until the target path is enabled.` })]),
-    element('small', { className: 'note path-link-bake-note', text: 'Followers are not baked: they render live (like Endless / wander). Motion needs no Bake.' })
+    ...(usable ? [] : [element('small', { className: 'warning', text: 'The target path is unavailable.',
+      title: `${objName(state, t)} has no usable path. This source stays at its XYZ until the target path is enabled.`,
+      'aria-description': 'This source stays at its XYZ until the target path is enabled.' })]),
+    element('small', { className: 'path-link-bake-note', text: 'Live path', tabIndex: 0,
+      title: 'Linked followers render live without baking.', 'aria-description': 'Linked followers render live without baking.' })
   ]);
   block.dispose = () => disposers.forEach(fn => fn?.());
   return [block];

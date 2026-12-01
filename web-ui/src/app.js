@@ -26,7 +26,7 @@ import { createAboutDialog } from './components/about.js';
 const app = document.getElementById('app'), notification = document.getElementById('notification');
 app.addEventListener('scroll', e => {
   const el = e.target;
-  if (el instanceof HTMLElement && !/^(INPUT|TEXTAREA)$/.test(el.tagName) && el.scrollLeft) el.scrollLeft = 0;
+  if (el instanceof HTMLElement && !el.matches('input, textarea, .source-strips-scroll') && el.scrollLeft) el.scrollLeft = 0;
 }, { capture: true, passive: true });
 const params = new URLSearchParams(location.search), requestedBridge = params.get('bridge') || 'mock';
 let bridge, store, viewport, aboutDialog = null, rendered = null, pendingRender = false, closed = false, lastSelection = '';
@@ -47,7 +47,9 @@ function leaveEdit() { viewport?.cancelGesture?.();store.setView({ page: 'main',
 function themePanel() {
   const state = store.state, preferences = state.preferences || {};
   const set = patch => store.command({ op: 'preferences.set', patch });
-  const panel = element('details', { className: 'theme-menu', open: !!store.view.themeOpen }, [element('summary', { text: '◇ Theme' })]);
+  const themeHint = bridge.mode === 'mock' ? 'The mock bridge manages theme preferences.' : 'Theme preferences are saved for this user.';
+  const panel = element('details', { className: 'theme-menu', open: !!store.view.themeOpen },
+    [element('summary', { text: '◇ Theme', title: themeHint, 'aria-description': themeHint })]);
   const content = element('div', { className: 'theme-content panel' }, [element('div',{className:'theme-heading'},[element('h3', { text: 'Theme' }),button('×',()=>{panel.open=false;store.view.themeOpen=false;},{'aria-label':'Close theme'})]),
     // Window: the plugin chrome (panels, buttons, tabs). Viewport: the room preview / editor canvas.
     element('h3', { className: 'theme-section', text: 'Window' }),
@@ -59,12 +61,32 @@ function themePanel() {
     row('Energy palette', select('Energy palette', ['Classic', 'Inferno', 'Viridis', 'Ice', 'Grayscale'].map(v => [v, v]), preferences.energyPalette || 'Inferno', energyPalette => set({ energyPalette })))]);
   for (const [role, colour] of Object.entries(viewportPalette(preferences))) content.append(row(({background:'Canvas background',grid:'Grid',wall:'Walls',floor:'Floors / floor zones',ceiling:'Ceilings / ceiling zones',plate:'Plates (raised zones)',opening:'Openings (open sky)',selection:'Selection',reflection:'Reflection rays (hue steps per order)',direct:'Direct path',source:'Sources',listener:'Listener',clutter:'Clutter objects',labels:'Text labels',pathLine:'Path line',pathNode:'Path nodes',pathArrow:'Path arrows',pathMarker:'Path current marker',pathDimmed:'Path (unselected)'})[role], element('input', { type: 'color', value: colour, 'aria-label': `${role} colour`, onchange: e => set({ viewportTheme:'Custom', roles: { ...preferences.roles, [role]: e.target.value } }) })));
   content.append(check('Mouse wheel changes values (Alt+wheel always does)', preferences.wheelChangesValues === true, wheelChangesValues => set({ wheelChangesValues })));
-  content.append(check('Material-class colours instead of theme roles', !!preferences.classColours, classColours => set({ classColours })), button('Reset theme', () => set({ viewportTheme: 'Amber', accent: '#15d5a5', chromeTint: '', chromeTintAmount: 0, energyPalette: 'Inferno', roles: {}, materialColours: {}, classColours: false })), note(bridge.mode === 'mock' ? 'Preferences are owned by the bridge. Mock keeps them in memory only.' : 'Preferences are saved for this user.'), ...(bridge.mode === 'juce' ? [button('Diagnostics', async () => { try { const line=await bridge.readDiagnostics(); content.querySelector('[data-ui-diagnostics]')?.remove();const box=element('pre',{'data-ui-diagnostics':'true',className:'note',text:String(line)});box.style.whiteSpace='pre-wrap';content.append(box); } catch(e){errorMessage(e);} },{'data-action':'diagnostics'}), button('Classic UI', () => bridge.useNativeUi().catch(errorMessage), { 'data-action': 'classic-ui' })] : []));
+  content.append(check('Material-class colours instead of theme roles', !!preferences.classColours, classColours => set({ classColours })), button('Reset theme', () => set({ viewportTheme: 'Amber', accent: '#15d5a5', chromeTint: '', chromeTintAmount: 0, energyPalette: 'Inferno', roles: {}, materialColours: {}, classColours: false })), ...(bridge.mode === 'juce' ? [button('Diagnostics', async () => { try { const line=await bridge.readDiagnostics(); content.querySelector('[data-ui-diagnostics]')?.remove();const box=element('pre',{'data-ui-diagnostics':'true',className:'note',text:String(line)});box.style.whiteSpace='pre-wrap';content.append(box); } catch(e){errorMessage(e);} },{'data-action':'diagnostics'}), button('Classic UI', () => bridge.useNativeUi().catch(errorMessage), { 'data-action': 'classic-ui' })] : []));
   const heading = content.firstElementChild, rest = [...content.children].slice(1); content.replaceChildren(heading, scrollArea(rest, { className: 'theme-scroll' }));
   panel.append(content); panel.addEventListener('toggle', () => { store.view.themeOpen = panel.open; }); return panel;
 }
+function hasActiveUpdate(state, update) {
+  if (!update || update.state !== 'available' || !update.latestVersion) return false;
+  const dismissed = String(state?.preferences?.updateDismissedVersion || '').trim();
+  return dismissed !== String(update.latestVersion).trim();
+}
+function applyAboutUpdateBadge(btn, state, update) {
+  if (!btn) return;
+  const active = hasActiveUpdate(state, update);
+  btn.classList.toggle('has-update', active);
+  if (active) {
+    const tip = `About Verb Room \u00b7 Update v${update.latestVersion} available`;
+    btn.setAttribute('data-update-available', 'true');
+    btn.title = tip;
+    btn.setAttribute('aria-description', `Update v${update.latestVersion} available`);
+  } else {
+    btn.removeAttribute('data-update-available');
+    btn.title = 'About Verb Room';
+    btn.removeAttribute('aria-description');
+  }
+}
 function aboutButton() {
-  return button('About', e => aboutDialog?.open(e.currentTarget), {
+  const btn = button('About', e => aboutDialog?.open(e.currentTarget), {
     className: 'about-header-btn',
     'data-about-btn': 'true',
     'data-focus-key': 'header-about',
@@ -72,6 +94,8 @@ function aboutButton() {
     'aria-label': 'About',
     title: 'About Verb Room',
   });
+  applyAboutUpdateBadge(btn, store.state, store.telemetry['status.update']);
+  return btn;
 }
 // T11 item 2: the viewport takes the remaining width; the control rack has a sensible width range.
 // `mainSplit` (preferences) is the rack's share of the workspace width; absent = default proportion. Double-click restores it.
@@ -211,7 +235,8 @@ function render() {
   lastSelection = selectionKey;
   const active = document.activeElement, key = active?.getAttribute('data-focus-key'), restoreFocus = !!key && (active.tagName === 'INPUT' || active.matches?.(':focus-visible')), selection = restoreFocus && typeof active.setSelectionRange === 'function' && active.selectionStart !== null ? [active.selectionStart, active.selectionEnd] : null;
   const oldScrollNodes = [...app.querySelectorAll('.scroll')], oldScrollKeys = scrollKeys(oldScrollNodes);
-  const scrolls = new Map(oldScrollNodes.map((n, i) => [oldScrollKeys[i], pendingScroll?.get(oldScrollKeys[i]) ?? n.scrollTop]));
+  const scrolls = new Map(oldScrollNodes.map((n, i) => [oldScrollKeys[i], pendingScroll?.get(oldScrollKeys[i]) ??
+    { top: n.scrollTop, left: n.classList.contains('source-strips-scroll') ? n.scrollLeft : 0 }]));
   disposeControls();
   const ctx = { store, bridge, param: (id, opts) => parameterControl(store, bridge, id, opts), snapStep: () => viewport?.currentSnapStep?.() ?? 0.1 };
   const state = store.state;
@@ -242,7 +267,15 @@ function render() {
   } else { workspace.append(centre, mainSplitter(workspace), controlRack(ctx)); applyMainSplit(workspace, state.preferences?.mainSplit); }
   const dev = bridge.mode === 'mock' && params.get('dev') !== '0' ? element('details', { className: 'mock-dev' }, [element('summary', { text: 'MOCK', title: 'Development fixtures' }), element('div', { className: 'mock-bar panel' }, [element('strong', { text: 'MOCK BRIDGE · offline fixtures · no audio' }), select('Mock fixture', FIXTURES.map(v => [v, v]), bridge.selectedFixture, name => store.fixture(name)), button('Error / resync', () => bridge.injectResync()), button('Host automation demo', () => bridge.automate('mix', state.parameters.values.mix === 100 ? 37.5 : 100)), element('span', { text: 'Energy / curves / meters are synthetic test data' })])]) : null;
   app.replaceChildren(...[header(), dev, workspace, footer()].filter(Boolean)); app.setAttribute('aria-busy', String(!store.ready));
-  const restoreScrolls = () => { const nodes = [...app.querySelectorAll('.scroll')], keys = scrollKeys(nodes); nodes.forEach((n, i) => { const want = scrolls.get(keys[i]); if (want != null && Math.abs(n.scrollTop - want) > 1) n.scrollTop = want; }); };
+  const restoreScrolls = () => {
+    const nodes = [...app.querySelectorAll('.scroll')], keys = scrollKeys(nodes);
+    nodes.forEach((n, i) => {
+      const want = scrolls.get(keys[i]);
+      if (!want) return;
+      if (Math.abs(n.scrollTop - want.top) > 1) n.scrollTop = want.top;
+      if (Math.abs(n.scrollLeft - want.left) > 1) n.scrollLeft = want.left;
+    });
+  };
   restoreScrolls(); pendingScroll = scrolls;
   const stamp = ++renderSeq, again = () => { if (renderSeq === stamp && pendingScroll === scrolls) restoreScrolls(); };
   requestAnimationFrame(() => { again(); requestAnimationFrame(again); }); setTimeout(() => { again(); if (pendingScroll === scrolls) pendingScroll = null; }, 250);
@@ -254,6 +287,7 @@ function render() {
 }
 function refreshSnapFace() { const text = document.querySelector('.snap-dd .dd-text'); if (text && viewport) text.textContent = snapFace(store.view, viewport.currentSnapStep()); }
 function updateStatus() {
+  for (const btn of app.querySelectorAll('[data-about-btn]')) applyAboutUpdateBadge(btn, store.state, store.telemetry['status.update']);
   const load = store.telemetry['status.load'];
   const motionText = motionStatusText(store.state, load);
   const tailStatus = app.querySelector('.rebuild-indicator');
@@ -291,16 +325,18 @@ function updateStatus() {
     }
     if (cpuWarningLevel === 'none') {
       cpuNode.hidden = true; cpuNode.className = 'cpu-warning'; cpuNode.textContent = '';
-      cpuNode.removeAttribute('title'); cpuNode.removeAttribute('data-level');
+      cpuNode.removeAttribute('title'); cpuNode.removeAttribute('aria-description'); cpuNode.removeAttribute('data-level');
     } else {
       const worstPct = Math.round(Number(cpu.worstPercent) || 0), meanPct = Math.round(Number(cpu.meanPercent) || 0);
       const block = cpu.blockSize || 256, sr = cpu.sampleRate || store.state?.host?.sampleRate || 48000;
       const srKhz = `${Number((sr / 1000).toFixed(1))} kHz`;
       cpuNode.hidden = false; cpuNode.className = `cpu-warning ${cpuWarningLevel}`; cpuNode.dataset.level = cpuWarningLevel;
       cpuNode.textContent = cpuWarningLevel === 'red'
-        ? `Audio overload — increase the audio buffer (now ${block} samples @ ${srKhz}) or reduce sources / tail quality`
+        ? 'Audio buffer overloaded.'
         : `High CPU: ${worstPct} % of the audio buffer`;
-      cpuNode.title = `Average ${meanPct} % · worst ${worstPct} % · ${block} samples @ ${srKhz} · overruns ${cpu.overruns ?? 0}`;
+      const remedy = cpuWarningLevel === 'red' ? 'Increase the audio buffer or reduce sources / tail quality. ' : '';
+      cpuNode.title = `${remedy}Average ${meanPct} % · worst ${worstPct} % · ${block} samples @ ${srKhz} · overruns ${cpu.overruns ?? 0}`;
+      cpuNode.setAttribute('aria-description', cpuNode.title);
     }
   }
   const node = app.querySelector('.footer-status'); if (!node) return;
@@ -382,7 +418,7 @@ async function init() {
     if (reason === 'error') errorMessage(store.error);
     if (reason === 'dismiss') { notification.replaceChildren(); notification.classList.remove('visible'); }
     if (!store.state) return;
-    aboutDialog?.sync(store.state);
+    aboutDialog?.sync(store.state, store.telemetry['status.update']);
     // Only state/view changes may rebuild chrome. Meter/status events never scan the document.
     if (['snapshot','patch','parameters','view','resync','catalogs.list'].includes(reason)) {
       const state = store.state;
@@ -397,7 +433,7 @@ async function init() {
         render();
       }
     }
-    if (['snapshot','patch','status.load','status.file','status.export','analysis.progress','analysis.result','analysis.cleared'].includes(reason)) updateStatus();
+    if (['snapshot','patch','status.load','status.file','status.export','status.update','analysis.progress','analysis.result','analysis.cleared'].includes(reason)) updateStatus();
   });
   await store.start();
   if (hash === 'theme' && bridge.mode === 'mock') await store.command({op:'preferences.set',patch:{viewportTheme:'Ice blue',energyPalette:'Viridis'}});

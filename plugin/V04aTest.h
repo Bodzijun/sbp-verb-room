@@ -589,6 +589,8 @@ static int testV04aPathShapes() {
                 juce::AudioProcessor::BusesLayout vslLayout;
                 vslLayout.inputBuses.add(juce::AudioChannelSet::discreteChannels(64));
                 vslLayout.outputBuses.add(juce::AudioChannelSet::stereo());
+                while (vslLayout.inputBuses.size() < VerbProcessor::kInputBusCount) vslLayout.inputBuses.add(juce::AudioChannelSet::disabled());
+                while (vslLayout.outputBuses.size() < 4) vslLayout.outputBuses.add(juce::AudioChannelSet::disabled());
                 vslP.setBusesLayout(vslLayout);
                 vslP.prepareToPlay(48000, 128);
                 juce::String vslErr;

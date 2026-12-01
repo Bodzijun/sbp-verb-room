@@ -166,6 +166,9 @@ static juce::File repoFile(const juce::String& relative) {
 #include "P8Test.h"
 #include "P9Test.h"
 #include "C1Test.h"
+#include "SourceStemsTest.h"
+#include "StemBusesTest.h"
+#include "DryFoldDownTest.h"
 #include "E23Test.h"
 #include "E21Test.h"
 #include "E11Test.h"
@@ -450,6 +453,14 @@ int main() {
     juce::ScopedJuceInitialiser_GUI init;
     struct EnvSuite { const char* name; int (*fn)(); };
     static const EnvSuite suites[] = {
+        {"VERB_ONLY_ST_S1", testSourceStems},
+        {"VERB_ONLY_ST_S4", testStemBuses},
+        {"VERB_ONLY_ST_S6B_METERS", +[]() {
+            stembustest::testStemPeaks(2);
+            stembustest::testStemPeaks(4);
+            return fails ? 1 : 0;
+        }},
+        {"VERB_ONLY_ST_S5", testDryFoldDown},
         {"VERB_ONLY_R040", testR040Stems},
         {"VERB_ONLY_V04B", testV04bPathWander},
         {"VERB_ONLY_V04C", testV04cZones},
@@ -649,6 +660,7 @@ static int testSpatialEditorSuite() {
         setP(p, "mix", 100); const auto full = render(0);
         check(difference(positioned, halfway) < 1e-4 && difference(positioned, full) < 1e-4,
             "direct field stays at unity across positioned Dry/Wet without a correlated level bump");
+        dryfoldtest::mode(p, false);
         setP(p, "spatialDry", 0); setP(p, "mix", 0); const auto raw = render(0);
         check(energy(raw, 0) > 0.99 && energy(raw, 1) < 1e-10, "original input-channel dry bypass remains available");
         auto cfg = p.getSources(); cfg[0].format = 1; cfg[0].channels = 2; cfg[0].firstIn = 62; cfg[0].sum = true;
@@ -988,6 +1000,7 @@ static int testSpatialEditorSuite() {
         payload->removeChildElement(payload->getChildByAttribute("id", "spatialDry"), true);
         check(!p.loadRoomPresetText(presetXml->toString(), error), "format 2 requires the positioned-dry parameter");
         presetXml->setAttribute("formatVersion", 1);
+        payload->getChildByName("Output")->removeAttribute("dryFoldDown");
         check(p.loadRoomPresetText(presetXml->toString(), error) && waitReady(p, 90)
             && p.apvts.getRawParameterValue("spatialDry")->load() == 0, "format 1 presets load with their original dry bypass");
         juce::MemoryBlock state; p.getStateInformation(state);
@@ -1333,6 +1346,7 @@ static int runRemainingSuites() {
         check(energy(1) > baseline * 0.5, "multiple source solos combine");
         setP(p, verbp::sourceSwitchId(1, false), 1);
         check(energy(1) < baseline * 1e-8, "Mute takes priority over Solo");
+        dryfoldtest::mode(p, false);
         setP(p, "soloDirect", 0); setP(p, "spatialDry", 0); setP(p, "mix", 0);
         check(energy(1) < 1e-8 && energy(0) > 0.9, "source switches also gate the mapped dry bypass");
         p.setMixerCompactEnabled(false);
@@ -1502,7 +1516,8 @@ static int runRemainingSuites() {
         p.prepareToPlay(48000, 256);
         check(waitReady(p, 60), "built-in scene loads in the background");
         std::printf("  status: %s\n", p.getStatus().toRawUTF8());
-        check(p.getTotalNumOutputChannels() == 2, "default output is stereo");
+        check(p.getMainBusNumOutputChannels() == 2 && p.getTotalNumOutputChannels() == 2
+            && p.getStemBusMask() == 1, "default output is stereo with every stem disabled");
 
         // impulse on source 1 -> check arrival time (direct path to the listener centroid) and finiteness
         const int N = 48000, blk = 256;
@@ -2665,6 +2680,7 @@ receiver R 0 0 1.5 0 0
         p.setPlayConfigDetails(2, 2, 48000, 256);
         p.prepareToPlay(48000, 256);
         check(waitReady(p, 60), "scene loads");
+        dryfoldtest::mode(p, false);
         setP(p, "spatialDry", 0.); // explicitly test the original raw/equal-power bypass
         juce::AudioBuffer<float> buf(2, 256);
         juce::MidiBuffer midi;
@@ -2827,6 +2843,7 @@ receiver R 0 0 1.5 0 0
     testV04eMidiOut();
     testV04dLinkToPath();
     testR040Stems();
+    testSourceStems();
     std::printf(fails ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fails);
     return fails ? 1 : 0;
 }

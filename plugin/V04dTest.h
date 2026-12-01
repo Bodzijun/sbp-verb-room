@@ -33,6 +33,8 @@ inline std::unique_ptr<VerbProcessor> makeProc(int ns, int block = 128) {
     juce::AudioProcessor::BusesLayout layout;
     layout.inputBuses.add(ns == 2 ? juce::AudioChannelSet::stereo() : juce::AudioChannelSet::discreteChannels(std::max(ns, 1)));
     layout.outputBuses.add(juce::AudioChannelSet::stereo());
+    while (layout.inputBuses.size() < VerbProcessor::kInputBusCount) layout.inputBuses.add(juce::AudioChannelSet::disabled());
+    while (layout.outputBuses.size() < 4) layout.outputBuses.add(juce::AudioChannelSet::disabled());
     p->setBusesLayout(layout);
     p->prepareToPlay(48000, block);
     if (!waitReady(*p, 90)) return nullptr;
@@ -645,6 +647,8 @@ static int testV04dLinkToPath() {
             if (vslFile.existsAsFile()) {
                 VerbProcessor v; v.setPlayConfigDetails(64, 2, 48000, 128);
                 juce::AudioProcessor::BusesLayout lay; lay.inputBuses.add(juce::AudioChannelSet::discreteChannels(64)); lay.outputBuses.add(juce::AudioChannelSet::stereo());
+                while (lay.inputBuses.size() < VerbProcessor::kInputBusCount) lay.inputBuses.add(juce::AudioChannelSet::disabled());
+                while (lay.outputBuses.size() < 4) lay.outputBuses.add(juce::AudioChannelSet::disabled());
                 v.setBusesLayout(lay); v.prepareToPlay(48000, 128);
                 juce::String ve;
                 check(v.loadRoomPresetText(vslFile.loadFileAsString(), ve) && waitReady(v, 120), "V04d VSL preset loads");

@@ -1,4 +1,4 @@
-set(VERB_PLUGIN_SOURCES PluginProcessor.cpp PluginEditor.cpp EnergyMapView.cpp EditorSession.cpp SceneCommands.cpp WebParameterBindings.cpp EditorBridge.cpp)
+set(VERB_PLUGIN_SOURCES PluginProcessor.cpp PluginEditor.cpp EnergyMapView.cpp EditorSession.cpp SceneCommands.cpp WebParameterBindings.cpp EditorBridge.cpp UpdateChecker.cpp)
 
 # ---- Opt-in WebView2 editor shell (task T1, docs/WebView_build_uk.md) -------------------------------------------------
 # VERB_WEB_UI=ON builds the WebView editor code into the VST3 (Windows only). The native editor stays the default; the
@@ -69,7 +69,8 @@ juce_add_plugin(VerbPlugin
 
 target_sources(VerbPlugin PRIVATE ${VERB_PLUGIN_SOURCES} ${VERB_WEB_SOURCES})
 target_compile_definitions(VerbPlugin PUBLIC
-    JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+    JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0
+    VERB_ROOM_VST3_STEM_LAYOUTS=1)
 if(VERB_WEB_UI_ACTIVE)
   target_compile_definitions(VerbPlugin PUBLIC ${VERB_WEB_DEFINITIONS})
   target_include_directories(VerbPlugin PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -103,6 +104,15 @@ if(MSVC)
   target_link_options(VerbPluginTest PRIVATE /STACK:4194304)
 endif()
 
+add_test(NAME source_stems COMMAND VerbPluginTest)
+set_tests_properties(source_stems PROPERTIES
+    ENVIRONMENT "VERB_ONLY_ST_S1=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
+add_test(NAME stem_buses COMMAND VerbPluginTest)
+set_tests_properties(stem_buses PROPERTIES
+    ENVIRONMENT "VERB_ONLY_ST_S4=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 900)
+add_test(NAME dry_fold_down COMMAND VerbPluginTest)
+set_tests_properties(dry_fold_down PROPERTIES
+    ENVIRONMENT "VERB_ONLY_ST_S5=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
 add_test(NAME portable_presets COMMAND VerbPluginTest)
 add_test(NAME spatial_editor COMMAND VerbPluginTest)
 add_test(NAME energy_editor COMMAND VerbPluginTest)

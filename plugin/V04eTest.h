@@ -183,6 +183,8 @@ static int testV04eMidiOut() {
         juce::AudioProcessor::BusesLayout layout;
         layout.inputBuses.add(numSources == 2 ? juce::AudioChannelSet::stereo() : juce::AudioChannelSet::discreteChannels(numSources));
         layout.outputBuses.add(juce::AudioChannelSet::stereo());
+        while (layout.inputBuses.size() < VerbProcessor::kInputBusCount) layout.inputBuses.add(juce::AudioChannelSet::disabled());
+        while (layout.outputBuses.size() < 4) layout.outputBuses.add(juce::AudioChannelSet::disabled());
         p.setBusesLayout(layout);
         p.prepareToPlay(48000, 128);
         if (!waitReady(p, 90)) return false;
@@ -226,7 +228,7 @@ static int testV04eMidiOut() {
         check(setup(pp, {gateRoute(), indexRoute(), trigRoute(), ccRoute()}), "V04e processor with 4 MIDI routes (gate, index, trigger, CC) ready");
         auto& p = *pp;
         check(p.producesMidi() && !p.acceptsMidi() && !p.isMidiEffect() && p.getParameters().size() == 299
-              && p.getBusCount(true) == 1 && p.getBusCount(false) == 1 && p.getTotalNumInputChannels() == 2 && p.getTotalNumOutputChannels() == 2,
+              && p.getBusCount(true) == VerbProcessor::kInputBusCount && p.getBusCount(false) == 4 && p.getTotalNumInputChannels() == 2 && p.getTotalNumOutputChannels() == 2,
               "V04e producesMidi=true, acceptsMidi=false, not a MIDI effect; 299 host parameters; audio buses unchanged");
         E12PlayHead head; head.playing = true; head.samples = 0;
         p.setPlayHead(&head);
@@ -514,6 +516,8 @@ static int testV04eMidiOut() {
             juce::AudioProcessor::BusesLayout vl;
             vl.inputBuses.add(juce::AudioChannelSet::discreteChannels(64));
             vl.outputBuses.add(juce::AudioChannelSet::stereo());
+            while (vl.inputBuses.size() < VerbProcessor::kInputBusCount) vl.inputBuses.add(juce::AudioChannelSet::disabled());
+            while (vl.outputBuses.size() < 4) vl.outputBuses.add(juce::AudioChannelSet::disabled());
             auto vp = std::make_unique<VerbProcessor>();
             vp->setPlayConfigDetails(64, 2, 48000, 128); vp->setBusesLayout(vl); vp->prepareToPlay(48000, 128);
             juce::String vErr;

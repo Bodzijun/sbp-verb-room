@@ -270,7 +270,8 @@ test('G7 Modulation UI: docked editor in tab, no auto-open, Mod toolbar toggle, 
 
     await pickScopedOption(tab, 'Modulation target', 'Host output only');
     await page.waitForFunction(() => window.verbRoom.store.state.document.modulation.routes[0].target === 'none');
-    await tab.locator('.mod-dock-editor-col .mod-hostout-note', { hasText: 'Host out' }).waitFor();
+    assert.match(await tab.locator('.mod-dock-editor-col [data-focus-key="dock-mod-hostout"]').getAttribute('aria-description'), /curve \(0–1\)/);
+    assert.equal(await tab.locator('.mod-dock-editor-col .mod-hostout-note').count(), 0);
     await page.screenshot({ path: resolve(shotsDir, 'g8_host_out_docked.png') });
     await pickScopedOption(tab, 'Host output slot', '—');
     await page.waitForFunction(() => !window.verbRoom.store.state.document.modulation.routes[0].hostOut);
@@ -520,7 +521,8 @@ test('G7 Path LFO swing readout, end warning, Keep inside path button, 1-step un
     assert.equal(await page.evaluate(() => window.verbRoom.store.telemetry['history.changed']?.undoDepth ?? 0), undoBefore + 1);
 
     await lfoBox.locator('.path-lfo-warn').waitFor({ state: 'visible' });
-    assert.match(await lfoBox.locator('.path-lfo-warn').textContent(), /Clipped at the path end: open path clamps, closed path wraps/);
+    assert.equal(await lfoBox.locator('.path-lfo-warn').textContent(), 'LFO crosses the path boundary.');
+    assert.equal(await lfoBox.locator('.path-lfo-warn').getAttribute('aria-description'), 'Open paths clamp at the ends. Closed paths wrap.');
     assert.match(await lfoBox.locator('.path-lfo-swing').textContent(), /100 %/);
 
     // Closed path switches live swing indicator to "(wraps)"

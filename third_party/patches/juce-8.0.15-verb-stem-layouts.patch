@@ -1,0 +1,228 @@
+diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
+index 40d8a747328b09dfea5b032de27774c0a5f5af2a..f4ccc434ed9fea3e6aea06a716e1458be87d1aa1 100644
+--- a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
++++ b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
+@@ -3231,6 +3231,11 @@ public:
+             // input buses, and ignore the contents of output buses.
+             // Note that some hosts (old bitwig and cakewalk) may incorrectly call this function
+             // when the plugin is in an activated state.
++           #if defined (VERB_ROOM_VST3_STEM_LAYOUTS)
++            const auto& busMap = dir == Vst::kInput ? bufferMapper.getInputMap() : bufferMapper.getOutputMap();
++            const bool wasActive = isPositiveAndBelow ((size_t) index, busMap.size()) && busMap[(size_t) index].isHostActive();
++           #endif
++
+             if (dir == Vst::kInput)
+                 bufferMapper.setInputBusHostActive ((size_t) index, state != 0);
+             else
+@@ -3253,7 +3258,22 @@ public:
+                     layoutBuses.add (AudioChannelSet::disabled());
+             }
+ 
+-            const auto prev = pluginInstance->getBusesLayout();
++           #if defined (VERB_ROOM_VST3_STEM_LAYOUTS)
++            // Keep both main buses enabled in the processor. The buffer mapper supplies
++            // silence on muted inputs and discards output from a muted Room bus.
++            for (auto isInput : { true, false })
++                desiredLayout.getBuses (isInput).set (0, pluginInstance->getChannelLayoutOfBus (isInput, 0));
++
++            if (! pluginInstance->setBusesLayout (desiredLayout))
++            {
++                if (dir == Vst::kInput)
++                    bufferMapper.setInputBusHostActive ((size_t) index, wasActive);
++                else
++                    bufferMapper.setOutputBusHostActive ((size_t) index, wasActive);
++
++                return kResultFalse;
++            }
++           #else
+ 
+             const auto busesLayoutSupported = [&]
+             {
+@@ -3293,6 +3313,7 @@ public:
+                 pluginInstance->setBusesLayout (desiredLayout);
+             else
+                 pluginInstance->enableAllBuses();
++           #endif
+ 
+             bufferMapper.updateActiveClientBuses (pluginInstance->getBusesLayout());
+ 
+@@ -3383,6 +3404,33 @@ public:
+ 
+         const auto& requestedLayout = *optionalRequestedLayout;
+ 
++       #if defined (VERB_ROOM_VST3_STEM_LAYOUTS)
++        // A host may negotiate only the main buses, then activate auxiliaries with
++        // activateBus alone. Give omitted or empty auxiliaries the matching main layout.
++        if (requestedLayout.outputBuses.isEmpty() || requestedLayout.getMainOutputChannels() == 0)
++            return kResultFalse;
++
++        auto candidate = pluginInstance->getBusesLayout();
++
++        for (auto isInput : { true, false })
++        {
++            const auto& requested = requestedLayout.getBuses (isInput);
++            auto& buses = candidate.getBuses (isInput);
++            if (! requested.isEmpty() && ! requested.getReference (0).isDisabled())
++                buses.set (0, requested.getReference (0));
++
++            const auto main = buses.getReference (0);
++            for (int i = 1; i < buses.size(); ++i)
++                buses.set (i, i < requested.size() && ! requested.getReference (i).isDisabled()
++                                  ? requested.getReference (i) : main);
++        }
++
++        if (! pluginInstance->setBusesLayoutWithoutEnabling (candidate))
++            return kResultFalse;
++
++        bufferMapper.updateFromProcessor (*pluginInstance);
++        return kResultTrue;
++       #else
+        #ifdef JucePlugin_PreferredChannelConfigurations
+         short configs[][2] = { JucePlugin_PreferredChannelConfigurations };
+         if (! AudioProcessor::containsLayout (requestedLayout, configs))
+@@ -3415,6 +3463,7 @@ public:
+             bufferMapper.updateFromProcessor (*pluginInstance);
+ 
+         return kResultFalse;
++       #endif
+     }
+ 
+     tresult PLUGIN_API getBusArrangement (Vst::BusDirection dir, Steinberg::int32 index, Vst::SpeakerArrangement& arr) override
+@@ -3778,7 +3827,13 @@ private:
+         midiBuffer.clear();
+ 
+         bufferMapper.updateFromProcessor (p);
++       #if defined (VERB_ROOM_VST3_STEM_LAYOUTS)
++        // Verb Room bounds the enabled inputs and outputs independently at 64.
++        // Inactive advertised layouts can add up to much more than either budget.
++        bufferMapper.prepare (bufferSize, 64);
++       #else
+         bufferMapper.prepare (bufferSize);
++       #endif
+     }
+ 
+     //==============================================================================
+diff --git a/modules/juce_audio_processors_headless/format_types/juce_VST3Common.h b/modules/juce_audio_processors_headless/format_types/juce_VST3Common.h
+index f6d23b6ed40ca0c2ecd636eed62c712d65b9a17d..6a5f2797a82c44c22fe23446b142affc9599e512 100644
+--- a/modules/juce_audio_processors_headless/format_types/juce_VST3Common.h
++++ b/modules/juce_audio_processors_headless/format_types/juce_VST3Common.h
+@@ -582,12 +582,26 @@ private:
+ };
+ 
+ template <typename FloatType>
+-static int countValidBuses (Steinberg::Vst::AudioBusBuffers* buffers, int32 num)
++static int countValidBuses (Steinberg::Vst::AudioBusBuffers* buffers, int32 num,
++                          const std::vector<DynamicChannelMapping>& map)
+ {
++   #if defined (VERB_ROOM_VST3_STEM_LAYOUTS)
++    // An inactive bus may have no buffer before a later active bus.
++    for (int32 i = 0; i < num; ++i)
++    {
++        auto& bus = buffers[i];
++        const bool inactive = isPositiveAndBelow ((size_t) i, map.size()) && ! map[(size_t) i].isHostActive();
++        if (! inactive && getAudioBusPointer (detail::Tag<FloatType>{}, bus) == nullptr && bus.numChannels > 0)
++            return i;
++    }
++    return num;
++   #else
++    ignoreUnused (map);
+     return (int) std::distance (buffers, std::find_if (buffers, buffers + num, [] (auto& buf)
+     {
+         return getAudioBusPointer (detail::Tag<FloatType>{}, buf) == nullptr && buf.numChannels > 0;
+     }));
++   #endif
+ }
+ 
+ enum class Direction { input, output };
+@@ -602,12 +616,16 @@ static bool validateLayouts (Iterator first, Iterator last, const std::vector<Dy
+ 
+     for (auto it = first; it != last; ++it, ++mapIterator)
+     {
++       #if defined (VERB_ROOM_VST3_STEM_LAYOUTS)
++        if (! mapIterator->isHostActive())
++            continue;
++       #endif
+         auto& bus = *it;
+         auto** busPtr = getAudioBusPointer (detail::Tag<FloatType>{}, bus);
+         const auto expectedJuceChannels = (int) mapIterator->size();
+         const auto actualVstChannels = (int) bus.numChannels;
+         const auto limit = jmin (expectedJuceChannels, actualVstChannels);
+-        const auto anyChannelIsNull = std::any_of (busPtr, busPtr + limit, [] (auto* ptr) { return ptr == nullptr; });
++        const auto anyChannelIsNull = limit > 0 && (busPtr == nullptr || std::any_of (busPtr, busPtr + limit, [] (auto* ptr) { return ptr == nullptr; }));
+         constexpr auto isInput = direction == Direction::input;
+ 
+         const auto channelCountIsUsable = isInput ? expectedJuceChannels <= actualVstChannels
+@@ -659,7 +677,7 @@ public:
+ 
+         // WaveLab workaround: This host may report the wrong number of inputs/outputs so re-count here
+         const auto numVstInputs = data.inputs == nullptr ? 0
+-                                                         : countValidBuses<FloatType> (data.inputs, data.numInputs);
++                                                         : countValidBuses<FloatType> (data.inputs, data.numInputs, inputMap);
+ 
+         if (! validateLayouts<Direction::input, FloatType> (data.inputs, data.inputs + numVstInputs, inputMap))
+             return getBlankBuffer (usedChannels, (int) data.numSamples);
+@@ -808,7 +826,7 @@ public:
+         }
+     }
+ 
+-    void prepare (int blockSize)
++    void prepare (int blockSize, int maxChannels = std::numeric_limits<int>::max())
+     {
+         const auto findNumChannelsWhenAllBusesEnabled = [] (const auto& map)
+         {
+@@ -821,8 +839,8 @@ public:
+         const auto numChannels = jmax (findNumChannelsWhenAllBusesEnabled (inputMap),
+                                        findNumChannelsWhenAllBusesEnabled (outputMap));
+ 
+-        floatData .prepare (numChannels, blockSize);
+-        doubleData.prepare (numChannels, blockSize);
++        floatData .prepare (jmin (numChannels, maxChannels), blockSize);
++        doubleData.prepare (jmin (numChannels, maxChannels), blockSize);
+     }
+ 
+     void updateActiveClientBuses (const AudioProcessor::BusesLayout& clientBuses)
+@@ -916,7 +934,8 @@ public:
+     ~ClientRemappedBuffer()
+     {
+         // WaveLab workaround: This host may report the wrong number of inputs/outputs so re-count here
+-        const auto vstOutputs = (size_t) countValidBuses<FloatType> (data.outputs, data.numOutputs);
++        const auto vstOutputs = data.outputs == nullptr ? size_t{}
++                                                       : (size_t) countValidBuses<FloatType> (data.outputs, data.numOutputs, *outputMap);
+ 
+         if (validateLayouts<Direction::output, FloatType> (data.outputs, data.outputs + vstOutputs, *outputMap))
+             copyToHostOutputBuses (vstOutputs);
+@@ -972,6 +991,9 @@ private:
+         std::for_each (data.outputs, data.outputs + vstOutputs, [this] (auto& bus)
+         {
+             auto** busPtr = getAudioBusPointer (detail::Tag<FloatType>{}, bus);
++            if (busPtr == nullptr)
++                return;
++
+             std::for_each (busPtr, busPtr + bus.numChannels, [this] (auto* ptr)
+             {
+                 if (ptr != nullptr)
+diff --git a/modules/juce_audio_processors_headless/processors/juce_AudioProcessor.cpp b/modules/juce_audio_processors_headless/processors/juce_AudioProcessor.cpp
+index 54c4374d95b33dd9104333446cc645bc4b873e63..ed65023f372b9b119a34598a4b480d87c83d4125 100644
+--- a/modules/juce_audio_processors_headless/processors/juce_AudioProcessor.cpp
++++ b/modules/juce_audio_processors_headless/processors/juce_AudioProcessor.cpp
+@@ -150,7 +150,20 @@ bool AudioProcessor::setBusesLayoutWithoutEnabling (const BusesLayout& arr)
+         if (request.getNumChannels (false, i) == 0)
+             request.getChannelSet (false, i) = current.getChannelSet (false, i);
+ 
++   #if defined (VERB_ROOM_VST3_STEM_LAYOUTS)
++    // VST3 can describe an arrangement for every bus before activating any aux bus.
++    // The channel budget and matching-layout rule apply only to the enabled buses.
++    auto enabledLayout = request;
++
++    for (auto isInput : { true, false })
++        for (int i = 0; i < getBusCount (isInput); ++i)
++            if (! getBus (isInput, i)->isEnabled())
++                enabledLayout.getChannelSet (isInput, i) = AudioChannelSet::disabled();
++
++    if (! checkBusesLayoutSupported (enabledLayout))
++   #else
+     if (! checkBusesLayoutSupported (request))
++   #endif
+         return false;
+ 
+     for (int dir = 0; dir < 2; ++dir)

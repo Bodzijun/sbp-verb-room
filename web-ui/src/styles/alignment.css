@@ -68,7 +68,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,canvas:focus-visib
 .decay-effective .row { min-height:24px; }
 .octave-legend { gap:9px; flex-wrap:nowrap; margin:0 0 3px; }
 .octave-legend .check { border:0; padding:0; min-height:22px; background:none!important; }
-.decay-graph>.note { margin:2px 0 0; line-height:14px; }
 .mix-knobs { max-width:none; gap:0; }
 .mix-knobs>.parameter { border-right:1px solid var(--border); padding:3px; }
 .mix-knobs>.parameter:last-child { border:0; }
@@ -80,9 +79,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,canvas:focus-visib
 .output-panel .row>span:first-child { flex-shrink:1; }
 .output-panel h3 { text-transform:uppercase; margin:0 0 5px; padding:0; border:0; }
 .output-panel .numeric input[type=range] { max-width:100%; }
-.source-actions { gap:7px; }
-.source-actions>.note { margin-left:auto; }
-.source-actions .check { padding:2px 6px; }
 td .slider-row { min-width:140px; }
 .footer { height:28px; font-size:11px; padding-right:180px; }
 .footer>span:last-child { display:none; }

@@ -538,6 +538,10 @@ static int testG4Modulation() {
             std::printf("  [G4 TailLevel -12dB] measured=%.2f dB\n", tailDiffDb);
             check(std::abs(tailDiffDb - (-12.0)) < 1.0, "G4 tailLevel live modulation scales late tail");
 
+            const auto originalOutput = p.getOutputCfg();
+            auto legacyOutput = originalOutput;
+            legacyOutput.dryFoldDown = false;
+            p.setOutputCfg(legacyOutput);
             setP(p, "soloTail", 0); setP(p, "spatialDry", 0); setP(p, "mix", 100.0);
             p.setModulationRoutes({});
             p.prepareToPlay(48000, 128);
@@ -548,6 +552,7 @@ static int testG4Modulation() {
             g4test::drainTail(p, 16);
             const float dryMod = g4test::captureImpulseCh0(p, 1, 0)[0];
             check(std::abs(dry0) < 1e-4f && std::abs(dryMod - 1.0f) < 0.02f, "G4 mix modulation -100% passes pure unspatialized dry");
+            p.setOutputCfg(originalOutput);
             setP(p, "spatialDry", 1); setP(p, "soloDirect", 1);
 
             // Stereo source Sum and Free-points

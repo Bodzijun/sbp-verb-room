@@ -66,6 +66,7 @@ struct SourceCfg {
     int format = 0;       // index into sourceFormats()
     int channels = 1;     // number of input channels (fixed by the format, free for the ring)
     int firstIn = 0;      // first input channel (0-based)
+    int stem = 0;         // stem group (0-based); scene metadata
     bool sum = false;     // multichannel only: average all channels into one point at the centre
     double spread = 0.5;  // radius of the circle the channels are placed on, metres
     double pattern = 0.0;  // directivity: 0 omni, 0.5 cardioid, 1 figure-8 (faces the source azimuth)

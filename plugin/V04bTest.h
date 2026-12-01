@@ -381,6 +381,8 @@ static int testV04bPathWander() {
             layout.inputBuses.add(numSources == 2 ? juce::AudioChannelSet::stereo()
                                                   : juce::AudioChannelSet::discreteChannels(numSources));
             layout.outputBuses.add(juce::AudioChannelSet::stereo());
+            while (layout.inputBuses.size() < VerbProcessor::kInputBusCount) layout.inputBuses.add(juce::AudioChannelSet::disabled());
+            while (layout.outputBuses.size() < 4) layout.outputBuses.add(juce::AudioChannelSet::disabled());
             p.setBusesLayout(layout);
             p.prepareToPlay(48000, 128);
             if (!waitReady(p, 90)) return false;
@@ -832,6 +834,8 @@ static int testV04bPathWander() {
                 juce::AudioProcessor::BusesLayout vslLayout;
                 vslLayout.inputBuses.add(juce::AudioChannelSet::discreteChannels(64));
                 vslLayout.outputBuses.add(juce::AudioChannelSet::stereo());
+                while (vslLayout.inputBuses.size() < VerbProcessor::kInputBusCount) vslLayout.inputBuses.add(juce::AudioChannelSet::disabled());
+                while (vslLayout.outputBuses.size() < 4) vslLayout.outputBuses.add(juce::AudioChannelSet::disabled());
                 vslP.setBusesLayout(vslLayout);
                 vslP.prepareToPlay(48000, 128);
                 juce::String vslErr;

@@ -584,3 +584,15 @@ Project state and .verbroom format 2 store the optional record as a `Follow` chi
 ## Verb Room 0.4.0
 
 `capabilities.pluginVersion` is `0.4.0`. The release keeps `contractVersion: 1` and `contractMinor: 2`. The code and schemas expose the additions above as optional fields, commands and telemetry, with `tail.motion` advertised by the bridge. There is no new WebView handshake or preset format. The compact MIDI selector edits the same `modulation.setRoute` payload in place.
+
+## Verb Room 0.5.0
+
+- `capabilities.pluginVersion` is `0.5.0` (`contractVersion: 1`, `contractMinor: 2` kept).
+- **Stem output buses & 32 aux input buses:**
+  - `SourceCfg.stem?: integer (0..3)` (`state.schema.json`, `source.setConfig { stem }` in `command.schema.json`, omitted in project XML/`.verbroom` when `0` so legacy files stay bit-identical).
+  - `Host.inputBusWidth?: integer (1..64)`, `Host.inputBuses?: boolean[32]`, `Host.stemBuses?: boolean[4]`, `Host.stemWarnings?: string[]` (`state.schema.json` and `host.changed`).
+  - Telemetry: `stemPeaks?: number[4]` and `stemChannelPeaks?: number[8]` (L/R linear peaks for `Out 1–4`) in `SnapshotPayload` and `meters.output` (`event.schema.json`).
+- **Dry Fold down:** `OutputCfg.dryFoldDown?: boolean` (`state.schema.json`, `output.set` in `command.schema.json`, saved as `Output@dryFoldDown="1"` only when enabled; old projects default to `false` / Pass-through, new instances start with `true` / Fold down).
+- **Preferences:** `preferences.sourcesLayout?: "rows" | "strips"`, `preferences.updateCheckAuto?: boolean`, `preferences.updateDismissedVersion?: string` (`state.schema.json` and `preferences.set`).
+- **Update notifications:** `app.checkUpdates { force?: boolean }` command (`command.schema.json`) and `status.update` event (`state: "idle" | "checking" | "upToDate" | "available" | "error"`, `currentVersion`, `latestVersion?`, `url?`, `notes?`, `checkedAtEpochS?`, `error?` in `event.schema.json`). External URLs are allow-listed to HTTPS on `ko-fi.com`, `send.monobank.ua`, `github.com`, and `bodzijun.github.io`, with `kDefaultReleasesUrl = "https://bodzijun.github.io/sbp-verb-room/#download"`.
+

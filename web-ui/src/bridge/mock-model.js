@@ -171,12 +171,28 @@ export function updateEffective(state) {
 export function updateHost(state) {
   const output = state.document.output;
   output.ambisonicsNormalization ??= 0;
+  output.dryFoldDown ??= false;
   output.ambisonicsLevelDb ??= 0;
   state.host.numPoints = budget(state.document).points;
   const byChannels = { 1: 0, 2: 1, 3: 3, 4: 4, 6: 5, 8: 6, 12: 7 };
   state.host.effectiveLayout = output.layout === -1 ? byChannels[state.host.outputChannels] ?? 8 : output.layout;
   const configured = [1, 2, 2, 3, 4, 6, 8, 12, Math.min(state.host.outputChannels, 16), 4, 9, 16][state.host.effectiveLayout];
   state.host.renderedChannels = Math.min(configured, state.host.outputChannels, 16);
+  updateStemWarnings(state);
+}
+export function updateStemWarnings(state) {
+  const host = state.host;
+  host.inputBusWidth ??= host.inputChannels || 2;
+  host.inputBuses ??= Array.from({ length: 32 }, (_, i) => i === 0);
+  host.inputChannels = Math.min(state.limits.maxInputs, (host.inputBuses.lastIndexOf(true) + 1) * host.inputBusWidth);
+  host.stemBuses ??= [true, false, false, false];
+  state.stemPeaks = host.stemBuses.map((enabled, bus) => enabled ? state.stemPeaks?.[bus] ?? 0 : 0);
+  state.stemChannelPeaks = host.stemBuses.map((enabled, bus) =>
+    enabled && host.outputChannels <= 2 ? state.stemChannelPeaks?.[bus] ?? [state.stemPeaks[bus], 0] : [0, 0]);
+  const wide = host.outputChannels >= 12 || host.effectiveLayout === 11;
+  const aux = host.stemBuses.slice(1).filter(Boolean).length;
+  host.stemWarnings = wide && aux >= 2 && state.document.sources.length >= 8
+    ? ['Multiple outputs may increase CPU load.'] : [];
 }
 export function expandedRefs(scene, refs, includeGroups = true) {
   const groups = includeGroups ? refs.map(r => surface(scene, r)?.editor.group).filter(Boolean) : [];
@@ -400,6 +416,11 @@ export function applyMutation(state, command, original = state, presetMaterials 
     if (op === 'source.setConfig') {
       const freeze = command.freePoints === true && !source.freePoints;
       ['name', 'format', 'channels', 'firstIn', 'sum', 'freePoints'].forEach(k => { if (k in command) source[k] = command[k]; }); source.channels = channels(source);
+      if ('stem' in command) {
+        const stem = command.stem;
+        if (!Number.isInteger(stem) || stem < 0 || stem > 3) reject('invalid', 'stem must be an integer from 0 to 3');
+        source.stem = stem;
+      }
       if ('color' in command) {
         const norm = normalizeSourceColor(command.color);
         if (norm === null) reject('invalid', 'color must be empty, null, or #rrggbb');
@@ -473,7 +494,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
       while (source.offsetsM.length < channels(source)) source.offsetsM.push([0, 0, 0]);
       source.offsetsM[command.channel] = command.offsetM;
     }
-  } else if (op === 'output.set') { ['layout', 'radiusM', 'micPattern', 'ambisonicsNormalization', 'ambisonicsLevelDb'].forEach(k => { if (k in command) d.output[k] = command[k]; }); if (command.micPattern === 7) d.output.radiusM = 0.0875; }
+  } else if (op === 'output.set') { ['layout', 'radiusM', 'micPattern', 'ambisonicsNormalization', 'ambisonicsLevelDb', 'dryFoldDown'].forEach(k => { if (k in command) d.output[k] = command[k]; }); if (command.micPattern === 7) d.output.radiusM = 0.0875; }
   else if(op.startsWith('path.')) {
     const emptyPath=()=>({points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1});
     const validEasings=new Set(['linear','easeIn','easeOut','easeInOut']);

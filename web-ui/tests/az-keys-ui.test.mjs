@@ -350,7 +350,7 @@ test('G2 browser E2E: azimuth strip, editor, RMB rotate, modes, slider lock, ins
     await settle();
     assert.equal(await page.locator('.tl-az-row[data-az-object="0"].dim.az-inactive').count(), 1);
     assert.equal(await page.locator('.tl-az-row[data-az-object="0"] .tl-az-hint').textContent(), 'Angle is driven by Along path');
-    assert.equal(await page.locator('.az-keys-dim-hint').textContent(), 'Angle is driven by Along path (keys kept)');
+    assert.equal(await page.locator('.az-keys-dim-hint').getAttribute('title'), 'Along path drives the angle. Azimuth keys are preserved.');
     assert.equal(await page.evaluate(() => window.verbRoom.store.state.document.paths[0].azKeys.length), 3);
     await page.screenshot({ path: path.join(SHOTS_DIR, '05_dimmed_along_look.png') });
 
@@ -358,7 +358,7 @@ test('G2 browser E2E: azimuth strip, editor, RMB rotate, modes, slider lock, ins
     await page.waitForFunction(() => document.querySelector('.tl-az-row[data-az-object="0"] .tl-az-hint')?.textContent === 'Angle is driven by Look at');
     await settle();
     assert.equal(await page.locator('.tl-az-row[data-az-object="0"] .tl-az-hint').textContent(), 'Angle is driven by Look at');
-    assert.equal(await page.locator('.az-keys-dim-hint').textContent(), 'Angle is driven by Look at (keys kept)');
+    assert.equal(await page.locator('.az-keys-dim-hint').getAttribute('title'), 'Look at drives the angle. Azimuth keys are preserved.');
     await page.evaluate(() => window.verbRoom.store.command({ op: 'path.setFlags', object: 0, orientMode: 'manual' }));
     await page.waitForFunction(() => !document.querySelector('.tl-az-row[data-az-object="0"]')?.classList.contains('az-inactive'));
     await settle();

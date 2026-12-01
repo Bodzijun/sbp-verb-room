@@ -89,8 +89,7 @@ struct ImpulseResult {
 inline void settleSteadyForImpulse(VerbProcessor& p, double timeoutMs = 15000.0) {
     // Allow motionSettleSec (0.4 s) + motionFadeSec (0.75 s) to complete deterministically on both pre-save and reloaded engines.
     const int nIn = std::max(2, p.getTotalNumInputChannels());
-    const int nOut = std::max(2, p.getTotalNumOutputChannels());
-    const int bufCh = std::max(nIn, nOut);
+    const int bufCh = std::max(nIn, p.getTotalNumOutputChannels());
     juce::AudioBuffer<float> buf(bufCh, 128);
     juce::MidiBuffer midi;
     for (int i = 0; i < 12; ++i) {
@@ -127,8 +126,7 @@ inline void settleSteadyForImpulse(VerbProcessor& p, double timeoutMs = 15000.0)
 inline ImpulseResult renderImpulse(VerbProcessor& p, int blocks = 64, int blockSize = 128) {
     settleSteadyForImpulse(p);
     const int nIn = std::max(2, p.getTotalNumInputChannels());
-    const int nOut = std::max(2, p.getTotalNumOutputChannels());
-    const int bufCh = std::max(nIn, nOut);
+    const int bufCh = std::max(nIn, p.getTotalNumOutputChannels());
     juce::AudioBuffer<float> buf(bufCh, blockSize);
     juce::MidiBuffer midi;
     ImpulseResult res;
@@ -501,6 +499,9 @@ static void runDryMute32SourcesCheck() {
     p.setSources(sources);
     check(waitReady(p, 90), "H1 T4 32 stereo sources ready (64 in -> 2 out)");
 
+    auto output = p.getOutputCfg();
+    output.dryFoldDown = false;
+    p.setOutputCfg(output);
     setP(p, "spatialDry", 0.0);
     setP(p, "mix", 0.0);
 

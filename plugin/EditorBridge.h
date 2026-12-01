@@ -1,6 +1,7 @@
 #pragma once
 #include "WebParameterBindings.h"
 #include "EditorSession.h"
+#include "UpdateChecker.h"
 #include "energy.hpp"
 #include <mutex>
 #include <thread>
@@ -24,6 +25,10 @@ public:
     using ExternalUrlLauncher = std::function<bool(const juce::String&)>;
     static bool isAllowedExternalUrl(const juce::String& url);
     void setExternalUrlLauncher(ExternalUrlLauncher fn) { externalUrlLauncher = std::move(fn); }
+    void setUpdateFetcher(UpdateFetcher fn);
+    void setUpdateClock(UpdateClock fn);
+    void setUpdateManifestUrl(const juce::String& url);
+    bool isUpdateCheckInFlight() const;
     void windowSize(int w, int h);
     std::pair<int, int> preferredSize() const;
     juce::File directivityInitialDir(bool createDefault = true) const;
@@ -73,6 +78,8 @@ private:
     std::vector<juce::String> topics;
     juce::var preferences = obj();
     juce::File preferenceLocation;
+    bool windowSizeChanged = false;
+    bool savePreferences(const juce::var& patch);
     std::function<void(bool)> uiSwitch;
     std::unique_ptr<juce::FileChooser> chooser;
     std::shared_ptr<int> lifetime = std::make_shared<int>(0);
@@ -94,6 +101,15 @@ private:
     juce::var pathsRequest;
     bool pathsDirty = true;
     ExternalUrlLauncher externalUrlLauncher;
+    UpdateCheckerEngine& updater();
+    const UpdateCheckerEngine& updater() const;
+    static juce::String currentPluginVersion();
+    void pollUpdateStatus(double nowMs);
+    juce::SharedResourcePointer<SharedUpdateCoordinator> sharedUpdater;
+    std::unique_ptr<UpdateCheckerEngine> customUpdater;
+    double visibleSinceMs = -1.0;
+    bool autoUpdateChecked = false;
+    uint64_t lastUpdateGenSeen = 0;
 };
 juce::var sceneJson(const verb::Scene&, const double* home = nullptr);
 juce::var materialJson(const verb::Material&);

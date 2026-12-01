@@ -13,6 +13,7 @@ on:
       - 'src/**'
       - 'web-ui/**'
       - 'third_party/JUCE'
+      - 'third_party/patches/**'
       - '.gitmodules'
   pull_request:
     paths:
@@ -23,6 +24,7 @@ on:
       - 'src/**'
       - 'web-ui/**'
       - 'third_party/JUCE'
+      - 'third_party/patches/**'
       - '.gitmodules'
 
 permissions:
@@ -135,9 +137,9 @@ jobs:
         continue-on-error: true
         run: |
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            xvfb-run -a ctest --test-dir build --output-on-failure --timeout 600 -R '^(C1|P4|E16|E17|E18|E21|E23)_suite$'
+            xvfb-run -a ctest --test-dir build --output-on-failure --timeout 600 -R '^((C1|P4|E16|E17|E18|E21|E23)_suite|source_stems|stem_buses|dry_fold_down)$'
           else
-            ctest --test-dir build --output-on-failure --timeout 600 -R '^(C1|P4|E16|E17|E18|E21|E23)_suite$'
+            ctest --test-dir build --output-on-failure --timeout 600 -R '^((C1|P4|E16|E17|E18|E21|E23)_suite|source_stems|stem_buses|dry_fold_down)$'
           fi
 
       - name: Upload test report

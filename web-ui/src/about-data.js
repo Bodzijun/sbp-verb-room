@@ -12,15 +12,15 @@ export const PLUGIN_INFO = {
   license: 'AGPLv3 \u00b7 Built with JUCE',
 };
 
-export const WHATS_NEW_VERSION = '0.4.0';
+export const WHATS_NEW_VERSION = '0.5.0';
 
 export const WHATS_NEW = [
-  'Motion updates the room response in real time as sources move.',
-  'Draw paths with eight shapes, play them in Endless mode, and add wander.',
-  'Link sources to a path so they follow it with their own offsets.',
-  'Use trigger zones to drive Mod Out.',
-  'Send notes or CC from modulation routes in Creative mode.',
-  'The manual explains how to render stems with Source Solo.',
+  'Four output stem buses (Out 1\u20134) with matching layout, exact stem sum (shared Duck, Motion-EQ, and Freeze), and automatic fallback to Out 1 when an auxiliary output is off in the host.',
+  'Up to 32 auxiliary input buses (Sources\u2013Sources 32) within the 64-channel input budget for flexible stereo and multichannel routing.',
+  'Dry Fold down mode mixes each source\u2019s dry signal into the active output layout with a 10 ms crossfade; older projects keep Pass-through bit-identically.',
+  'Redesigned Sources mixer with Rows and Strips views, dB-scaled Gain faders, wide stereo L/R peak meters with peak-hold and CLIP reset, colour-coded OUT 1\u20134 selectors (with batch assign), and always-visible OUT 1\u20134 bus meters.',
+  'Unified Positioned / Fold down / Pass-through Dry control synced between Sources and Mix \u2192 Output, with long descriptions moved to tooltips.',
+  'Built-in update notifications: warm amber About indicator and an Updates section inside About with manual check and automatic opt-out.',
 ];
 
 export const TIPS = [
@@ -78,3 +78,5 @@ export const ALLOWED_EXTERNAL_HOSTS = new Set([
   'github.com',
   'bodzijun.github.io',
 ]);
+
+export const DEFAULT_RELEASES_URL = 'https://bodzijun.github.io/sbp-verb-room/#download';

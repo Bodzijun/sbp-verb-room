@@ -1,5 +1,5 @@
 // Shared instrument readout: vertical drag, Shift fine, double-click precise entry.
-export function valueField(input, { get, min, max, step=0.001, display=String, edit=String, start=()=>{}, preview=()=>{}, commit, end=()=>{} }) {
+export function valueField(input, { get, min, max, step=0.001, display=String, edit=String, start=()=>{}, preview=()=>{}, commit, end=()=>{}, keepHorizontalScroll=false }) {
   let grab=null;
   const minVal=()=>typeof min==='function'?min():min, maxVal=()=>typeof max==='function'?max():max, stepVal=()=>typeof step==='function'?step():step;
   input.readOnly=true;
@@ -34,7 +34,7 @@ export function valueField(input, { get, min, max, step=0.001, display=String, e
   input.addEventListener('pointerup',()=>finish(false));
   input.addEventListener('pointercancel',()=>finish(true));
   input.addEventListener('lostpointercapture',()=>finish(true));
-  const resetAncestors=()=>{for(let p=input.parentElement;p&&p!==document.documentElement;p=p.parentElement){if(p.scrollLeft)p.scrollLeft=0;}};
+  const resetAncestors=()=>{for(let p=input.parentElement;p&&p!==document.documentElement;p=p.parentElement){if(p.scrollLeft && !(keepHorizontalScroll && p.classList.contains('source-strips-scroll')))p.scrollLeft=0;}};
   input.addEventListener('dblclick',()=>{ if(input.disabled) return; input.readOnly=false; input.value=edit(get()); input.focus({preventScroll:true}); input.select(); resetAncestors(); });
   input.addEventListener('focus',resetAncestors);
   input.addEventListener('input',resetAncestors);

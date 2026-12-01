@@ -63,8 +63,10 @@ export function decayPanel(ctx) {
   const root = element('div', { className: 'decay-panel' });
   const graph = element('div', { className: 'decay-graph' });
   const legend = element('div', { className: 'inline octave-legend' }, BANDS.map((b, i) => { const item = check(b >= 1000 ? `${b / 1000}k` : `${b}`, store.view.bands[i], visible => { const bands = store.view.bands.slice(); bands[i] = visible; store.setView({ bands }); }); item.style.setProperty('--band-colour', colours[i]); item.title = `${b} Hz`; return item; }));
-  const canvas = element('canvas', { 'aria-label': `Seven octave tail decay curves${ctx.bridge.mode === 'mock' ? '; synthetic mock telemetry' : '; engine model'}` });
-  graph.append(legend, canvas, element('span', { className: 'updating-label', text: 'Updating…' }), note(`${ctx.bridge.mode === 'mock' ? 'SYNTHETIC · ' : ''}solid reliable / dashed extrapolated / faint physical`));
+  const curveHint = 'Solid curves are reliable; dashed portions are extrapolated; faint curves show physical decay.';
+  const canvas = element('canvas', { tabIndex: 0, title: curveHint, 'aria-description': curveHint,
+    'aria-label': `Seven octave tail decay curves${ctx.bridge.mode === 'mock' ? '; synthetic mock telemetry' : '; engine model'}` });
+  graph.append(legend, canvas, element('span', { className: 'updating-label', text: 'Updating…' }));
   const side = scrollArea([element('h3', { text: 'Decay by band' }), ...['decayLow', 'decayMid', 'decayHigh'].map((id, i) => param(id, { label: ['Low 125–250 Hz', 'Mid 500–2k Hz', 'High 4k–8k Hz'][i] })), element('details', { className: 'decay-effective' }, [element('summary', { text: 'Effective / diagnostics' }), element('div', { className: 'decay-diagnostics' })])], { rootClass: 'decay-side', className: 'decay-side-view' });
   root.append(graph, side);
   function draw() {

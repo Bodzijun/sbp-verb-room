@@ -949,6 +949,9 @@
         },
         {
           "$ref": "https://verbroom.invalid/web-ui/schema/event.schema.json#/$defs/AnalysisCleared"
+        },
+        {
+          "$ref": "https://verbroom.invalid/web-ui/schema/event.schema.json#/$defs/StatusUpdate"
         }
       ]
     },
@@ -1503,6 +1506,12 @@
         "event": {
           "const": "meters.output"
         },
+        "stemChannelPeaks": {
+          "$ref": "https://verbroom.invalid/web-ui/schema/common.schema.json#/$defs/StemChannelPeaks"
+        },
+        "stemPeaks": {
+          "$ref": "https://verbroom.invalid/web-ui/schema/common.schema.json#/$defs/StemPeaks"
+        },
         "seq": {
           "type": "integer",
           "minimum": 0
@@ -1557,6 +1566,61 @@
       },
       "required": [
         "event"
+      ],
+      "additionalProperties": false
+    },
+    "StatusUpdate": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "status.update"
+        },
+        "state": {
+          "enum": [
+            "idle",
+            "checking",
+            "upToDate",
+            "available",
+            "error"
+          ]
+        },
+        "currentVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "latestVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^https://(ko-fi\\.com|send\\.monobank\\.ua|github\\.com|bodzijun\\.github\\.io)([/?#][^\\s\\\\\"<>'`]*)?$"
+        },
+        "notes": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180
+          }
+        },
+        "checkedAtEpochS": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "event",
+        "state",
+        "currentVersion"
       ],
       "additionalProperties": false
     }

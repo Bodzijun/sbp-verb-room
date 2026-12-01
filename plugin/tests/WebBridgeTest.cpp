@@ -100,6 +100,22 @@ int main() {
     command(R"({"op":"telemetry.subscribe","topics":["meters"]})");captured.clear();bridge.tick(true,980);bool outputEvent=false;
     for(const auto& message:captured){const auto event=prop(message,"payload");if(prop(event,"event").toString()=="meters.output")outputEvent=prop(event,"peaks").isArray()&&prop(event,"rms").isArray()&&prop(event,"clips").isArray()&&(int)prop(event,"outputChannels")==p.numOutputChannels();}
     check(outputEvent,"E12 schema validated output telemetry includes all channels peak/RMS/clip");
+    const auto snapshotStems = prop(snap, "stemPeaks");
+    check(snapshotStems.size() == 4 && (double)snapshotStems[1] == 0.
+        && (double)snapshotStems[2] == 0. && (double)snapshotStems[3] == 0.,
+        "ST-S6 snapshot exposes four ordered peaks with zeros for disabled buses");
+    const auto snapshotLr = prop(snap, "stemChannelPeaks");
+    check(snapshotLr.size() == 4 && snapshotLr[3].size() == 2
+        && (double)snapshotLr[3][0] == 0. && (double)snapshotLr[3][1] == 0.,
+        "ST-S6b snapshot exposes L/R pairs with zeros for disabled outputs");
+    bool stemEvent = false;
+    for (const auto& message : captured) {
+        const auto payload = prop(message, "payload");
+        if (prop(payload, "event").toString() == "meters.output")
+            stemEvent = prop(payload, "stemPeaks").size() == 4
+                && prop(payload, "stemChannelPeaks").size() == 4 && prop(payload, "stemChannelPeaks")[0].size() == 2;
+    }
+    check(stemEvent, "ST-S6 live output telemetry carries stem peaks alongside Room channel meters");
     const auto clearClip=command(R"({"op":"output.resetClip","channel":0})");check(prop((*clearClip.getArray())[0],"kind").toString()=="ack","E12 clip reset command accepted");
     check((bool)prop(prop(prop(prop(snap, "capabilities"), "features"), "tail.motion"), "available")
           && prop(prop(snap, "document"), "motionTail").isVoid(), "MO3b capability is optional and default document is Off");
@@ -165,6 +181,7 @@ int main() {
         {"room.setRoughness", R"({"op":"room.setRoughness","roughness":0.25,"seed":5})"},
         {"room.setDiffraction", R"({"op":"room.setDiffraction","enabled":false})"},
         {"source.add", R"({"op":"source.add"})"},
+        {"source.setConfig (stem)", R"({"op":"source.setConfig","index":0,"stem":2})"},
         {"source.setConfig (stereo)", R"({"op":"source.setConfig","index":0,"format":1,"name":"Stereo pair"})"},
         {"source.setPattern", R"({"op":"source.setPattern","index":1,"pattern":0.5})"},
         {"source.setSpread", R"({"op":"source.setSpread","index":0,"spreadM":1.25})"},
@@ -172,6 +189,7 @@ int main() {
         {"source.setPointOffset", R"({"op":"source.setPointOffset","index":0,"channel":1,"offsetM":[0.25,0.5,0.125]})"},
         {"source.remove", R"({"op":"source.remove","index":1})"},
         {"output.set", R"({"op":"output.set","layout":2,"micPattern":7})"},
+        {"output.set (Dry routing)", R"({"op":"output.set","dryFoldDown":false})"},
         {"output.set (Ambisonics format)", R"({"op":"output.set","ambisonicsNormalization":2,"ambisonicsLevelDb":-6})"},
         {"tail.setQuality", R"({"op":"tail.setQuality","baseRays":12000,"adaptive":true})"},
         {"listener.set", R"({"op":"listener.set","xM":2,"yM":2.5,"yawDeg":45})"},
@@ -629,6 +647,22 @@ int main() {
         const auto clickText = [&](const juce::String& text) {
             eval("[...document.querySelectorAll('button')].find(e=>e.textContent === " + juce::JSON::toString(text) + ")?.click();'ok'");
         };
+        const auto mixerTabBefore = eval("document.querySelector('.bottom [role=tab][aria-selected=true]')?.textContent || ''");
+        clickText("Sources");
+        check(waitJs("!!document.querySelector('.sources-rows')"), "ST-S6 embedded mixer defaults to Rows");
+        clickText("Strips");
+        check(waitJs("document.querySelectorAll('.sources-strips .stem-meter-channel').length === 4"),
+            "ST-S6 embedded mixer applies the Strips preference and shows all buses");
+        const auto preference = settings().prefFileOverride.getSiblingFile("web-preferences.json");
+        {
+            EditorBridge reopened(p, {});
+            reopened.setPreferenceLocation(preference);
+            check(prop(prop(prop(reopened.snapshot(), "payload"), "preferences"), "sourcesLayout").toString() == "strips",
+                "ST-S6 a new native bridge reads the saved mixer layout from the user preference file");
+        }
+        clickText("Rows");
+        check(waitJs("!!document.querySelector('.sources-rows')"), "ST-S6 native preference switches back to Rows");
+        if (mixerTabBefore.isNotEmpty()) clickText(mixerTabBefore);
         const auto noMock = [&] {
             return eval(R"JS(String(!/mock|synthetic|no audio/i.test(document.body.innerText + [...document.querySelectorAll('[title],[aria-label]')].map(e=>e.title+' '+e.getAttribute('aria-label')).join(' '))))JS") == "true";
         };
@@ -906,6 +940,18 @@ int main() {
         command(R"({"op":"source.setConfig","index":0,"color":null})");
         const auto srcsCleared = prop(prop(prop(bridge.snapshot(), "payload"), "document"), "sources");
         check(!srcsCleared[0].getDynamicObject()->hasProperty("color"), "C1 bridge color:null restores automatic");
+    }
+    {
+        auto snapshotStem = [&] {
+            const auto sources = prop(prop(prop(bridge.snapshot(), "payload"), "document"), "sources");
+            return sources[0].getProperty("stem", {});
+        };
+        check(snapshotStem().isInt() && (int)snapshotStem() == p.getSources()[0].stem,
+              "ST-S1 snapshot includes the zero-based stem field");
+        const auto response = command(R"({"op":"source.setConfig","index":0,"stem":3})");
+        check(prop((*response.getArray())[0], "kind").toString() == "ack" && (int)snapshotStem() == 3,
+              "ST-S1 bridge applies a stem command and returns the value in the next snapshot");
+        command(R"({"op":"history.undo"})");
     }
     {   // G4: modulation commands, path.setLfo, snapshot omission when empty, schema/error checks, undo/redo
         const auto doc0 = prop(prop(bridge.snapshot(), "payload"), "document");
@@ -1254,6 +1300,198 @@ int main() {
         command(R"({"op":"path.clear","object":2})");
         const auto pc = prop(prop(prop(bridge.snapshot(), "payload"), "document"), "paths");
         check(!pc[1].getDynamicObject()->hasProperty("follow"), "V04d cleared rig leaves no follow records");
+    }
+    {
+        check(ready(p), "Update: processor ready before update suite");
+        // Update notification: SemVer parsing, manifest sanitization, HTTP/fetcher lifecycle, 24h disk cache, opt-out & dismissal
+        check(!parseSemVer("development").has_value() && parseSemVer("v0.5.0-rc.1").has_value(),
+              "Update: SemVer rejects dev string and parses v-prefixed prerelease");
+        check(isNewerVersion("0.4.1", "0.4.0")
+              && isNewerVersion("v0.5.0", "0.4.0")
+              && isNewerVersion("0.4.0", "0.4.0-rc.1")
+              && isNewerVersion("0.4.0-beta.2", "0.4.0-beta.1")
+              && !isNewerVersion("0.4.0", "0.4.0")
+              && !isNewerVersion("0.3.9", "0.4.0")
+              && !isNewerVersion("development", "0.4.0"),
+              "Update: SemVer precedence rules match release vs prerelease and equal/older versions");
+
+        UpdateManifest badMan;
+        juce::String manErr;
+        check(!parseUpdateManifest("{not json", badMan, manErr)
+              && !parseUpdateManifest(R"({"version":"dev"})", badMan, manErr),
+              "Update: manifest parser rejects malformed JSON and non-SemVer versions");
+
+        UpdateManifest cleanMan;
+        const juce::String longNote = juce::String::repeatedString("a", 220);
+        const auto rawManifest = juce::JSON::toString(obj({
+            {"version", "v0.6.0"},
+            {"url", "https://evil.example/download"},
+            {"notes", array({" Note 1 ", longNote, "3", "4", "5", "6", "7", "8"})}
+        }));
+        check(parseUpdateManifest(rawManifest, cleanMan, manErr)
+              && cleanMan.version == "0.6.0"
+              && cleanMan.url == kDefaultReleasesUrl
+              && cleanMan.notes.size() == 6
+              && cleanMan.notes[1].length() == 180,
+              "Update: manifest parser sanitizes disallowed URLs and clamps notes to 6x180");
+
+        const auto updateDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("verb_update_bridge_test_" + juce::String(juce::Time::currentTimeMillis()));
+        updateDir.createDirectory();
+        const auto prefFile = updateDir.getChildFile("web-preferences.json");
+        int64_t mockNowEpochS = 1700000000;
+
+        auto waitUpdater = [](EditorBridge& b) {
+            const auto until = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+            while (b.isUpdateCheckInFlight() && juce::Time::getMillisecondCounterHiRes() < until)
+                juce::Thread::sleep(5);
+            return !b.isUpdateCheckInFlight();
+        };
+
+        {
+            juce::Array<juce::var> uMsgs;
+            EditorBridge b1(p, [&](const juce::String& ch, const juce::var& val) {
+                if (ch == "verb.message") { record(val); uMsgs.add(val.clone()); }
+            });
+            int fetchCount = 0;
+            b1.setPreferenceLocation(prefFile);
+            b1.setUpdateClock([&] { return mockNowEpochS; });
+            b1.setUpdateManifestUrl("https://bodzijun.github.io/sbp-verb-room/latest.json");
+            b1.setUpdateFetcher([&](const juce::String& url, const std::atomic<bool>&) -> UpdateFetchResult {
+                ++fetchCount;
+                if (url != "https://bodzijun.github.io/sbp-verb-room/latest.json")
+                    return {false, {}, "unexpected url"};
+                return {true, R"({"version":"0.99.0","url":"https://github.com/Bodzijun/sbp-verb-room/releases/tag/v0.99.0","notes":["Fast path","Clean UI"]})", {}};
+            });
+
+            const auto h1 = b1.handle(obj({{"schemaVersion",1},{"sessionId","upd-1"},{"kind","hello"},{"payload",obj({{"supportedVersions",array({1})},{"ready",true}})}}));
+            bool helloIdle = false;
+            if (auto* a = h1.getArray()) {
+                for (const auto& m : *a) {
+                    record(m);
+                    const auto pl = prop(m, "payload");
+                    if (prop(pl, "event").toString() == "status.update")
+                        helloIdle = prop(pl, "state").toString() == "idle";
+                }
+            }
+            check(helloIdle, "Update: initial hello includes schema-valid idle status.update");
+
+            uMsgs.clear();
+            const auto chk = b1.handle(obj({{"schemaVersion",1},{"sessionId","upd-1"},{"kind","command"},{"requestId","upd-cmd-1"},{"payload",obj({{"op","app.checkUpdates"},{"force",true}})}}));
+            check(chk.isArray() && prop((*chk.getArray())[0], "kind").toString() == "ack", "Update: app.checkUpdates accepted without requiring stale revision");
+            if (auto* a = chk.getArray()) for (const auto& m : *a) { record(m); uMsgs.add(m.clone()); }
+            check(waitUpdater(b1), "Update: background update worker finishes promptly");
+            b1.tick(true, 1000.0);
+            bool sawAvail = false;
+            for (const auto& m : uMsgs) {
+                const auto pl = prop(m, "payload");
+                if (prop(pl, "event").toString() == "status.update" && prop(pl, "state").toString() == "available") {
+                    sawAvail = prop(pl, "latestVersion").toString() == "0.99.0"
+                            && prop(pl, "url").toString() == "https://github.com/Bodzijun/sbp-verb-room/releases/tag/v0.99.0"
+                            && prop(pl, "notes").size() == 2
+                            && (juce::int64)prop(pl, "checkedAtEpochS") == mockNowEpochS;
+                }
+            }
+            check(sawAvail && fetchCount == 1 && updateDir.getChildFile("update-cache.json").existsAsFile(),
+                  "Update: app.checkUpdates emits available status.update and writes update-cache.json");
+        }
+
+        {
+            mockNowEpochS += 120; // well within 24h TTL
+            juce::Array<juce::var> uMsgs;
+            EditorBridge b2(p, [&](const juce::String& ch, const juce::var& val) {
+                if (ch == "verb.message") { record(val); uMsgs.add(val.clone()); }
+            });
+            int fetchCount = 0;
+            b2.setPreferenceLocation(prefFile);
+            b2.setUpdateClock([&] { return mockNowEpochS; });
+            b2.setUpdateFetcher([&](const juce::String&, const std::atomic<bool>&) -> UpdateFetchResult {
+                ++fetchCount;
+                return {false, {}, "should not hit network while cache is fresh"};
+            });
+            const auto h2 = b2.handle(obj({{"schemaVersion",1},{"sessionId","upd-2"},{"kind","hello"},{"payload",obj({{"supportedVersions",array({1})},{"ready",true}})}}));
+            bool helloCached = false;
+            if (auto* a = h2.getArray()) {
+                for (const auto& m : *a) {
+                    record(m);
+                    const auto pl = prop(m, "payload");
+                    if (prop(pl, "event").toString() == "status.update")
+                        helloCached = prop(pl, "state").toString() == "available" && prop(pl, "latestVersion").toString() == "0.99.0";
+                }
+            }
+            b2.tick(true, 1000.0);
+            check(helloCached && fetchCount == 0, "Update: fresh 24h disk cache restores available state without hitting fetcher");
+        }
+
+        {
+            mockNowEpochS = 1700000000 + 86405; // expired (> 24h)
+            juce::Array<juce::var> uMsgs;
+            EditorBridge b3(p, [&](const juce::String& ch, const juce::var& val) {
+                if (ch == "verb.message") { record(val); uMsgs.add(val.clone()); }
+            });
+            int fetchCount = 0;
+            b3.setPreferenceLocation(prefFile);
+            b3.setUpdateClock([&] { return mockNowEpochS; });
+            b3.setUpdateFetcher([&](const juce::String&, const std::atomic<bool>&) -> UpdateFetchResult {
+                ++fetchCount;
+                return {false, {}, "offline"};
+            });
+            const auto h3 = b3.handle(obj({{"schemaVersion",1},{"sessionId","upd-3"},{"kind","hello"},{"payload",obj({{"supportedVersions",array({1})},{"ready",true}})}}));
+            if (auto* a = h3.getArray()) for (const auto& m : *a) record(m);
+            b3.tick(true, 1000.0); // triggers expired auto-check
+            check(waitUpdater(b3) && fetchCount == 1, "Update: expired 24h TTL triggers automatic check");
+            b3.tick(true, 1010.0);
+            const auto afterAutoErr = prop((*b3.handle(obj({{"schemaVersion",1},{"sessionId","upd-3"},{"kind","command"},{"requestId","upd-auto-check-none"},{"payload",obj({{"op","app.checkUpdates"},{"force",false}})}})).getArray())[1], "payload");
+            check(prop(afterAutoErr, "state").toString() == "available" && prop(afterAutoErr, "latestVersion").toString() == "0.99.0",
+                  "Update: offline auto-check preserves cached available status silently");
+
+            uMsgs.clear();
+            const auto manualFail = b3.handle(obj({{"schemaVersion",1},{"sessionId","upd-3"},{"kind","command"},{"requestId","upd-manual-fail"},{"payload",obj({{"op","app.checkUpdates"},{"force",true}})}}));
+            if (auto* a = manualFail.getArray()) for (const auto& m : *a) { record(m); uMsgs.add(m.clone()); }
+            check(waitUpdater(b3), "Update: manual failing check completes cleanly");
+            b3.tick(true, 1020.0);
+            bool sawManualError = false;
+            for (const auto& m : uMsgs) {
+                const auto pl = prop(m, "payload");
+                if (prop(pl, "event").toString() == "status.update" && prop(pl, "state").toString() == "error")
+                    sawManualError = prop(pl, "error").toString() == "offline";
+            }
+            check(sawManualError, "Update: manual app.checkUpdates reports error state and message on failure");
+
+            const auto badPref1 = b3.handle(obj({{"schemaVersion",1},{"sessionId","upd-3"},{"kind","command"},{"requestId","upd-bad-1"},{"baseRevision",decimal(p.getRevision())},{"payload",obj({{"op","preferences.set"},{"patch",obj({{"updateCheckAuto","yes"}})}})}}));
+            const auto badPref2 = b3.handle(obj({{"schemaVersion",1},{"sessionId","upd-3"},{"kind","command"},{"requestId","upd-bad-2"},{"baseRevision",decimal(p.getRevision())},{"payload",obj({{"op","preferences.set"},{"patch",obj({{"updateDismissedVersion",juce::String::repeatedString("x", 33)}})}})}}));
+            check(prop((*badPref1.getArray())[0], "kind").toString() == "error"
+                  && prop((*badPref2.getArray())[0], "kind").toString() == "error",
+                  "Update: preferences.set rejects non-bool updateCheckAuto and >32-char updateDismissedVersion");
+
+            const auto goodPref = b3.handle(obj({{"schemaVersion",1},{"sessionId","upd-3"},{"kind","command"},{"requestId","upd-good-1"},{"baseRevision",decimal(p.getRevision())},{"payload",obj({{"op","preferences.set"},{"patch",obj({{"updateCheckAuto",false},{"updateDismissedVersion","0.99.0"}})}})}}));
+            if (auto* a = goodPref.getArray()) for (const auto& m : *a) record(m);
+            check(prop((*goodPref.getArray())[0], "kind").toString() == "ack",
+                  "Update: preferences.set accepts and validates updateCheckAuto & updateDismissedVersion");
+        }
+
+        {
+            mockNowEpochS += 100000;
+            EditorBridge b4(p, [&](const juce::String& ch, const juce::var& val) {
+                if (ch == "verb.message") record(val);
+            });
+            int fetchCount = 0;
+            b4.setPreferenceLocation(prefFile);
+            b4.setUpdateClock([&] { return mockNowEpochS; });
+            b4.setUpdateFetcher([&](const juce::String&, const std::atomic<bool>&) -> UpdateFetchResult {
+                ++fetchCount;
+                return {true, R"({"version":"0.99.0"})", {}};
+            });
+            const auto h4 = b4.handle(obj({{"schemaVersion",1},{"sessionId","upd-4"},{"kind","hello"},{"payload",obj({{"supportedVersions",array({1})},{"ready",true}})}}));
+            const auto prefs4 = prop(prop((*h4.getArray())[0], "payload"), "preferences");
+            b4.tick(true, 1000.0);
+            check(!(bool)prop(prefs4, "updateCheckAuto")
+                  && prop(prefs4, "updateDismissedVersion").toString() == "0.99.0"
+                  && fetchCount == 0,
+                  "Update: updateCheckAuto=false persists across instances and suppresses auto-checks");
+        }
+
+        updateDir.deleteRecursively();
     }
     std::printf("FINAL web_bridge: %d pass, %d fail\n", passes, fails);
     return fails ? 1 : 0;

@@ -27,7 +27,7 @@ bool eqSurf(const SurfaceSnap& a, const SurfaceSnap& b, bool ignoreTag) {
 }
 bool eqSource(const SourceCfg& a, const SourceCfg& b) {
     return a.name == b.name && a.color == b.color && a.format == b.format && a.channels == b.channels && a.firstIn == b.firstIn && a.sum == b.sum && a.spread == b.spread
-           && a.pattern == b.pattern && a.instrument == b.instrument && a.instrumentAmount == b.instrumentAmount
+           && a.stem == b.stem && a.pattern == b.pattern && a.instrument == b.instrument && a.instrumentAmount == b.instrumentAmount
            && a.aimAzDeg == b.aimAzDeg && a.aimElDeg == b.aimElDeg && a.aimRollDeg == b.aimRollDeg
            && a.customDirectivityData == b.customDirectivityData && a.customDirectivityName == b.customDirectivityName
            && a.customDirectivityPath == b.customDirectivityPath && a.directivityWarning == b.directivityWarning
@@ -222,6 +222,7 @@ void applySources(VerbProcessor& proc, const std::vector<SourceCfg>& cur, const 
                && cur[i].oz.size() == tgt[i].oz.size();
     if (!live) { proc.setSources(tgt); return; }  // a structural change: the engine is rebuilt in the background
     for (size_t i = 0; i < cur.size(); ++i) {
+        if (cur[i].stem != tgt[i].stem) proc.setSourceStem((int)i, tgt[i].stem);
         if (cur[i].color != tgt[i].color) proc.setSourceColor((int)i, tgt[i].color);
         if (cur[i].pattern != tgt[i].pattern) proc.setSourcePattern((int)i, tgt[i].pattern);
         if (cur[i].instrument != tgt[i].instrument || cur[i].instrumentAmount != tgt[i].instrumentAmount
@@ -1585,6 +1586,7 @@ Fail opSourceSetConfig(const juce::var& p, Model& m, const Ctx&) {
     auto format = a.optInt("format", 0, 7);
     auto channels = a.optInt("channels", 1, 16);
     auto firstIn = a.optInt("firstIn", 0, 63);
+    auto stem = a.optInt("stem", 0, 3);
     auto sum = a.optBool("sum"), freePoints = a.optBool("freePoints");
     std::optional<std::string> color;
     if (a.has("color")) {
@@ -1596,7 +1598,7 @@ Fail opSourceSetConfig(const juce::var& p, Model& m, const Ctx&) {
             else a.err("invalid", "color must be empty, null, or #rrggbb", "color");
         }
     }
-    if (!a.bad() && !name && !format && !channels && !firstIn && !sum && !freePoints && !color)
+    if (!a.bad() && !name && !format && !channels && !firstIn && !sum && !freePoints && !color && !stem)
         a.err("invalid", "give at least one source field", "index");
     if (a.bad()) return a.f;
     if (index >= (int)m.sources.size()) return {"invalid", "that source does not exist", "index"};
@@ -1604,6 +1606,7 @@ Fail opSourceSetConfig(const juce::var& p, Model& m, const Ctx&) {
     const bool wasFree = c.freePoints;
     if (name) c.name = cleanText(*name);
     if (color) c.color = *color;
+    if (stem) c.stem = *stem;
     if (format) c.format = *format;
     const int fixedCh = sourceFormats()[(size_t)c.format].channels;  // 0 = the ring: free channel count
     if (fixedCh > 0) {
@@ -1732,12 +1735,14 @@ Fail opOutputSet(const juce::var& p, Model& m, const Ctx&) {
     auto mic = a.optInt("micPattern", 0, 7);
     auto normalization = a.optInt("ambisonicsNormalization", 0, 2);
     auto levelDb = a.optInt("ambisonicsLevelDb", -6, 0);
+    auto foldDown = a.optBool("dryFoldDown");
     if (levelDb && *levelDb % 3 != 0) a.err("invalid", "choose 0, -3 or -6 dB", "ambisonicsLevelDb");
-    if (!a.bad() && !layout && !radius && !mic && !normalization && !levelDb) a.err("invalid", "give at least one output setting", "layout");
+    if (!a.bad() && !layout && !radius && !mic && !normalization && !levelDb && !foldDown) a.err("invalid", "give at least one output setting", "layout");
     if (a.bad()) return a.f;
     if (layout) m.output.layout = *layout;
     if (normalization) m.output.ambisonicsNormalization = *normalization;
     if (levelDb) m.output.ambisonicsLevelDb = *levelDb;
+    if (foldDown) m.output.dryFoldDown = *foldDown;
     if (mic) m.output.micPattern = *mic;
     if (radius) m.output.radius = *radius;
     else if (mic && *mic == (int)verb::MicPattern::HumanEars) m.output.radius = 0.0875;  // ears at the head half-width, as the native editor
@@ -2477,7 +2482,7 @@ std::string labelOpening(const juce::var& p) { return (bool)p.getProperty("open"
 std::string labelRemoveSource(const juce::var& p) { return "Remove source " + std::to_string((int)p.getProperty("index", 0) + 1); }
 std::string labelSourceConfig(const juce::var& p) {
     if (p.hasProperty("color") && !p.hasProperty("name") && !p.hasProperty("format") && !p.hasProperty("channels")
-        && !p.hasProperty("firstIn") && !p.hasProperty("sum") && !p.hasProperty("freePoints"))
+        && !p.hasProperty("firstIn") && !p.hasProperty("sum") && !p.hasProperty("freePoints") && !p.hasProperty("stem"))
         return "Source colour";
     return "Edit source";
 }

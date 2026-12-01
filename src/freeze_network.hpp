@@ -242,7 +242,8 @@ public:
 private:
     DiffusingNetwork net;
     double sr = 48000;
-    int channels = 0, maxBlock = 128, histLen = 0, seedCap = 0, head = 0, filled = 0, seedLen = 0, elapsed = 0, xfade = 1, phase = 0;
+    int channels = 0, groupCount = 1, receivers = 0, packsPerGroup = 0;
+    int maxBlock = 128, histLen = 0, seedCap = 0, head = 0, filled = 0, seedLen = 0, elapsed = 0, xfade = 1, phase = 0;
     int64_t countdown = 0;
     std::vector<float> hist, seed, newOut, oldOut, gConv, gOld, gNew, zb;
     static constexpr int G = 4, Z = 6 * G;   // channels per analysis group; lanes = 6 cut-offs x G
@@ -260,6 +261,12 @@ private:
     State state = State::Idle;
     float lastDelta = 0;
     double calibrationDb = 0;
+    float summedSeedSample(int receiver, int sample) const {
+        double sum = 0;
+        for (int group = 0; group < groupCount; ++group)
+            sum += seed[(size_t)(group * receivers + receiver) * seedCap + sample];
+        return (float)sum;
+    }
     void record(const float* x, int stride, int n) {
         for (int ch = 0; ch < channels; ++ch) {
             float* h = &hist[(size_t)ch * histLen]; const float* s = x + (size_t)ch * stride; int w = head;
@@ -303,9 +310,21 @@ private:
         // sum (or channel 0 if the sum cancels), relative to the room.
         float* mono = zb.data();           // L samples (the lanes below are filled from it in place)
         std::fill(mono, mono + L, 0.f); double chE = 0;
-        for (int ch = 0; ch < C; ++ch) { const float* sd = &seed[(size_t)ch * S]; for (int k = 0; k < L; ++k) { mono[k] += sd[k]; chE += (double)sd[k] * sd[k]; } }
+        if (groupCount == 1) {
+            for (int ch = 0; ch < C; ++ch) { const float* sd = &seed[(size_t)ch * S]; for (int k = 0; k < L; ++k) { mono[k] += sd[k]; chE += (double)sd[k] * sd[k]; } }
+        } else {
+            for (int r = 0; r < receivers; ++r)
+                for (int k = 0; k < L; ++k) {
+                    const float sample = summedSeedSample(r, k);
+                    mono[k] += sample;
+                    chE += (double)sample * sample;
+                }
+        }
         double sumE = 0; for (int k = 0; k < L; ++k) sumE += (double)mono[k] * mono[k];
-        if (!(sumE > 1e-3 * chE)) std::copy(seed.begin(), seed.begin() + L, mono);
+        if (!(sumE > 1e-3 * chE)) {
+            if (groupCount == 1) std::copy(seed.begin(), seed.begin() + L, mono);
+            else for (int k = 0; k < L; ++k) mono[k] = summedSeedSample(0, k);
+        }
         for (int k = L - 1; k >= 0; --k) { const float m = mono[k]; float* y = zb.data() + (size_t)k * 4; y[0] = y[1] = y[2] = y[3] = m; }
         {   // lanes: cut-offs 2..5 (707 Hz .. 5.7 kHz)
             float z1[4], z2[4];
@@ -327,7 +346,7 @@ private:
         // y = g6 x + sum_b (g_b - g_{b+1}) ZLP_b, g_b(age) = exp(-delta beta_b (age + D) / 2): per-band
         // un-decay to the level the tail will have when the hold starts, D samples after the capture
         // (D > 0 when the job is spread over several blocks; the natural tail keeps playing meanwhile).
-        const int64_t rows = (int64_t)((C + G - 1) / G) * 4 * L, budget = rowBudget(n);
+        const int64_t rows = (int64_t)packsPerGroup * 4 * L, budget = rowBudget(n);
         const int64_t D = (int64_t)((rows + budget - 1) / budget - 1) * n;
         for (int b = 0; b < 7; ++b) { const double beta = delta * 6 * std::log(10.) / std::max(.05, rt[(size_t)b]);
             job.g0[(size_t)b] = std::exp(-beta * ((double)L - 1 + (double)D) / (2 * sr)); job.step[(size_t)b] = std::exp(beta / (2 * sr)); }
@@ -338,9 +357,10 @@ private:
     int64_t rowBudget(int n) const { return std::max<int64_t>(1024, (int64_t)((double)n * 2.0e7 / sr)); }
     // Advances the un-decay job by up to `budget` rows; true when the seed is ready.
     bool advanceJob(int64_t budget) {
-        const int C = channels, S = seedCap, L = seedLen;
+        const int S = seedCap, L = seedLen;
         while (job.active && budget > 0) {
-            const int c0 = job.group * G, gc = std::min(G, C - c0);
+            const int group = job.group / packsPerGroup, receiver = (job.group % packsPerGroup) * G;
+            const int c0 = group * receivers + receiver, gc = std::min(G, receivers - receiver);
             const int k0 = job.row, k1 = (int)std::min<int64_t>(L, k0 + budget);
             if (job.phase == 0) {          // gather the group into lanes (cut-off b, channel c)
                 for (int k = k0; k < k1; ++k) { float* y = zb.data() + (size_t)k * Z;
@@ -360,12 +380,18 @@ private:
                 }
             }
             budget -= k1 - k0; job.row = k1;
-            if (job.row >= L) { job.row = 0; if (++job.phase == 4) { job.phase = 0; if (++job.group * G >= C) job.active = false; } }
+            if (job.row >= L) { job.row = 0; if (++job.phase == 4) { job.phase = 0; if (++job.group >= groupCount * packsPerGroup) job.active = false; } }
         }
         return !job.active;
     }
 public:
-    void prepare(double rate, int count, int block) {
+    void prepare(double rate, int count, int block, int groups = 1) {
+        // The FDN has independent state per channel. Stems share its coefficients
+        // and capture controller, with consecutive receiver rows for each group.
+        groupCount = groups;
+        receivers = count;
+        packsPerGroup = (receivers + G - 1) / G;
+        count *= groupCount;
         sr = rate; channels = count; maxBlock = std::max(1, block);
         net.prepare(sr, count); calibrationDb = net.calibrate();
         seedCap = net.maxDelay() + net.seam();
@@ -398,7 +424,9 @@ public:
         if (frozen && state != State::Holding && !pending) { captureStart(n); pending = true; }
         if (pending) {
             if (!frozen) { pending = false; job.active = false; }      // released before the hold began
-            else if (advanceJob(rowBudget(n))) {
+            // Each group adds the same number of SIMD packs, so scaling the
+            // budget preserves the single-group capture latency at any block size.
+            else if (advanceJob(rowBudget(n) * groupCount)) {
                 pending = false;
                 oldValid = state == State::Releasing && elapsed >= net.maxDelay() + net.seam();
                 elapsed = 0; phase = 0; convFrom = convGain; state = State::Holding;

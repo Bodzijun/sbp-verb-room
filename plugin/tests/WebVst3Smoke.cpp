@@ -387,6 +387,91 @@ static int runWideHostTest(juce::AudioPluginInstance& inst, const juce::String& 
                     tryArr(0xFFFFFFFFull, 0xFFFFFFFFull, "32ch bitmask in/out accepted", true);
                     tryArr(Steinberg::Vst::SpeakerArr::kAmbi5thOrderACN, Steinberg::Vst::SpeakerArr::kAmbi5thOrderACN, "36ch kAmbi5thOrderACN in/out accepted", true);
                     tryArr(Steinberg::Vst::SpeakerArr::kAmbi7thOrderACN, Steinberg::Vst::SpeakerArr::kEmpty, "64ch in / 0 out refused", false);
+                    using namespace Steinberg::Vst;
+                    check(comp->getBusCount(kAudio, kOutput) == 4, "Raw VST3 exposes Room and three auxiliaries");
+                    SpeakerArrangement in[] = {SpeakerArr::kStereo};
+                    SpeakerArrangement out[] = {SpeakerArr::k51, SpeakerArr::k51, SpeakerArr::k51, SpeakerArr::k51};
+                    check(ap->setBusArrangements(in, 1, out, 4) == Steinberg::kResultOk, "Raw VST3 negotiates all four 5.1 layouts before activation");
+                    check(comp->activateBus(kAudio, kInput, 0, true) == Steinberg::kResultOk, "Raw VST3 activates input");
+                    for (int bus = 0; bus < 4; ++bus)
+                        check(comp->activateBus(kAudio, kOutput, bus, true) == Steinberg::kResultOk, "Raw VST3 activates a 5.1 output");
+                    out[2] = SpeakerArr::kStereo;
+                    check(ap->setBusArrangements(in, 1, out, 4) != Steinberg::kResultOk, "Raw VST3 rejects a mismatched active stem layout");
+                    for (int bus = 1; bus < 4; ++bus)
+                        check(comp->activateBus(kAudio, kOutput, bus, false) == Steinberg::kResultOk, "Raw VST3 deactivates an auxiliary");
+                    std::fill(std::begin(out), std::end(out), SpeakerArr::kAmbi7thOrderACN);
+                    check(ap->setBusArrangements(in, 1, out, 4) == Steinberg::kResultOk, "Raw VST3 negotiates 64 channels with auxiliaries inactive");
+                    check(comp->activateBus(kAudio, kOutput, 1, true) != Steinberg::kResultOk,
+                          "Raw VST3 refuses to activate an auxiliary when Room already uses 64 channels");
+                    check(comp->getBusCount(kAudio, kInput) == 32, "Raw VST3 exposes Sources and 31 auxiliaries");
+                    tryArr(SpeakerArr::k51, SpeakerArr::kStereo, "Legacy one-in/one-out negotiates a 5.1 input", true);
+                    BusInfo busInfo{};
+                    check(comp->getBusInfo(kAudio, kInput, 1, busInfo) == Steinberg::kResultOk
+                          && busInfo.channelCount == 6 && busInfo.busType == kAux
+                          && !(busInfo.flags & BusInfo::kDefaultActive),
+                          "Omitted input inherits the main arrangement and is disabled by default");
+                    check(comp->activateBus(kAudio, kInput, 2, true) == Steinberg::kResultOk
+                          && comp->activateBus(kAudio, kOutput, 1, true) == Steinberg::kResultOk,
+                          "Raw VST3 independently activates a sparse 5.1 input and stereo stem");
+                    SpeakerArrangement stem = 0;
+                    check(ap->getBusArrangement(kOutput, 1, stem) == Steinberg::kResultOk && stem == SpeakerArr::kStereo,
+                          "Aux input activation preserves the stem arrangement");
+                    check(comp->activateBus(kAudio, kInput, 0, false) == Steinberg::kResultOk
+                          && comp->activateBus(kAudio, kInput, 0, true) == Steinberg::kResultOk,
+                          "Host can mute the main input while the aux stays active");
+                    SpeakerArrangement extInputs[] = {SpeakerArr::kStereo, SpeakerArr::kEmpty, SpeakerArr::k51};
+                    SpeakerArrangement extOutputs[] = {SpeakerArr::kStereo};
+                    check(ap->setBusArrangements(extInputs, 3, extOutputs, 1) != Steinberg::kResultOk,
+                          "Raw VST3 rejects a mismatched active input layout");
+                    check(comp->activateBus(kAudio, kInput, 2, false) == Steinberg::kResultOk
+                          && comp->activateBus(kAudio, kOutput, 1, false) == Steinberg::kResultOk,
+                          "Raw VST3 deactivates sparse input and output");
+                    tryArr(SpeakerArr::kAmbi7thOrderACN, SpeakerArr::kStereo, "64 input channels fit the budget by themselves", true);
+                    check(comp->activateBus(kAudio, kInput, 1, true) != Steinberg::kResultOk
+                          && comp->activateBus(kAudio, kOutput, 1, true) == Steinberg::kResultOk,
+                          "Rejected input activation rolls back without preventing a stem activation");
+                    comp->activateBus(kAudio, kOutput, 1, false);
+                    tryArr(SpeakerArr::kStereo, SpeakerArr::kStereo, "Raw VST3 switches to stereo for processing", true);
+                    const bool sparseActive = comp->activateBus(kAudio, kInput, 2, true) == Steinberg::kResultOk;
+                    ProcessSetup settings{};
+                    settings.processMode = kRealtime;
+                    settings.symbolicSampleSize = kSample32;
+                    settings.maxSamplesPerBlock = 256;
+                    settings.sampleRate = 48000.;
+                    bool heard = false;
+                    if (sparseActive && ap->setupProcessing(settings) == Steinberg::kResultOk
+                        && comp->setActive(true) == Steinberg::kResultOk) {
+                        ap->setProcessing(true);
+                        float left[256]{}, right[256]{}, silent[256]{}, outL[256]{}, outR[256]{};
+                        float* mainChannels[] = {left, right};
+                        float* auxChannels[] = {silent, silent};
+                        float* roomChannels[] = {outL, outR};
+                        AudioBusBuffers inputBuffers[3]{}, outputBuffers[1]{};
+                        for (auto& bus : inputBuffers) bus.numChannels = 2;
+                        inputBuffers[0].channelBuffers32 = mainChannels;
+                        inputBuffers[1].channelBuffers32 = nullptr; // host provides no buffers for inactive Sources 2
+                        inputBuffers[2].channelBuffers32 = auxChannels;
+                        outputBuffers[0].numChannels = 2;
+                        outputBuffers[0].channelBuffers32 = roomChannels;
+                        ProcessData data;
+                        data.processMode = kRealtime;
+                        data.symbolicSampleSize = kSample32;
+                        data.numSamples = 256;
+                        data.numInputs = 3;
+                        data.numOutputs = 1;
+                        data.inputs = inputBuffers;
+                        data.outputs = outputBuffers;
+                        left[0] = .125f;
+                        const double deadline = juce::Time::getMillisecondCounterHiRes() + 5000.;
+                        while (!heard && juce::Time::getMillisecondCounterHiRes() < deadline) {
+                            if (ap->process(data) != Steinberg::kResultOk) break;
+                            heard = std::any_of(std::begin(outL), std::end(outL), [](float x) { return std::abs(x) > 1.e-6f; });
+                            if (!heard) juce::MessageManager::getInstance()->runDispatchLoopUntil(2);
+                        }
+                        ap->setProcessing(false);
+                        comp->setActive(false);
+                    }
+                    check(heard, "Raw VST3 processes audio across an inactive input with no buffer");
                     ap->release();
                 }
                 comp->terminate();
@@ -404,6 +489,8 @@ static int runWideHostTest(juce::AudioPluginInstance& inst, const juce::String& 
     juce::AudioProcessor::BusesLayout lay64;
     lay64.inputBuses.add(juce::AudioChannelSet::ambisonic(7));
     lay64.outputBuses.add(juce::AudioChannelSet::ambisonic(7));
+    while (lay64.inputBuses.size() < inst.getBusCount(true)) lay64.inputBuses.add(juce::AudioChannelSet::disabled());
+    while (lay64.outputBuses.size() < 4) lay64.outputBuses.add(juce::AudioChannelSet::disabled());
     const bool set64Ok = inst.setBusesLayout(lay64);
     check(set64Ok && inst.getTotalNumInputChannels() == 64 && inst.getTotalNumOutputChannels() == 64,
           "VST3PluginFormat sets 64 in / 64 out cleanly");
@@ -466,9 +553,10 @@ static int runWideHostTest(juce::AudioPluginInstance& inst, const juce::String& 
                ? juce::AudioProcessor::getXmlFromBinary(innerMb.getData(), (int)innerMb.getSize()) : nullptr;
     check(xml != nullptr && xml->getTagName() == "VerbState", "VST3 inner VerbState readable for AmbiX3 check");
     if (xml) {
-        if (auto* outEl = xml->getChildByName("Output"))
+        if (auto* outEl = xml->getChildByName("Output")) {
             outEl->setAttribute("layout", 11);
-        else {
+            outEl->removeAttribute("dryFoldDown"); // this fixture measures the legacy k -> k dry path
+        } else {
             auto* o = new juce::XmlElement("Output");
             o->setAttribute("layout", 11);
             xml->addChildElement(o);
@@ -483,7 +571,7 @@ static int runWideHostTest(juce::AudioPluginInstance& inst, const juce::String& 
         juce::AudioProcessor::copyXmlToBinary(*outerXml, nextMb);
         inst.setStateInformation(nextMb.getData(), (int)nextMb.getSize());
     }
-    const bool readyAmbi = waitReadySound(5000, 15, 64);
+    const bool readyAmbi = waitReadySound(30000, 15, 64);
     {
         juce::AudioBuffer<float> b(64, 256);
         juce::MidiBuffer m;
@@ -545,13 +633,15 @@ static int runWideHostTest(juce::AudioPluginInstance& inst, const juce::String& 
         juce::AudioProcessor::BusesLayout lay36;
         lay36.inputBuses.add(juce::AudioChannelSet::ambisonic(5));
         lay36.outputBuses.add(juce::AudioChannelSet::ambisonic(5));
+        while (lay36.inputBuses.size() < inst.getBusCount(true)) lay36.inputBuses.add(juce::AudioChannelSet::disabled());
+        while (lay36.outputBuses.size() < 4) lay36.outputBuses.add(juce::AudioChannelSet::disabled());
         const bool set36Ok = inst.setBusesLayout(lay36);
         check(set36Ok && inst.getTotalNumInputChannels() == 36 && inst.getTotalNumOutputChannels() == 36,
               "VST3PluginFormat switches cleanly 64/64 -> 36/36 (>32ch) without error");
         inst.prepareToPlay(48000.0, 256);
         setNorm("Positioned Dry", 1.0f);
         setNorm("Dry/Wet Mix", 1.0f);
-        const bool ready36 = waitReadySound(5000, 15, 36);
+        const bool ready36 = waitReadySound(30000, 15, 36);
         juce::AudioBuffer<float> b(36, 256);
         juce::MidiBuffer m;
         std::array<double, 36> energy{};
@@ -576,6 +666,83 @@ static int runWideHostTest(juce::AudioPluginInstance& inst, const juce::String& 
               "VST3 36/36 AmbiX3 renders ch 1..16 and keeps ch 17..36 silent");
     }
 
+    inst.releaseResources();
+    auto stems = inst.getBusesLayout();
+    stems.inputBuses.set(0, juce::AudioChannelSet::stereo());
+    for (int bus = 0; bus < 4; ++bus) stems.outputBuses.set(bus, juce::AudioChannelSet::stereo());
+    // Negotiate the new width with Room active before requesting aux activation.
+    auto roomOnly = stems;
+    for (int bus = 1; bus < 4; ++bus) roomOnly.outputBuses.set(bus, juce::AudioChannelSet::disabled());
+    const bool stereoReady = inst.setBusesLayout(roomOnly);
+    if (stereoReady) {
+        inst.prepareToPlay(48000.0, 256);
+        inst.releaseResources();
+    }
+    stems.inputBuses.set(2, juce::AudioChannelSet::stereo());
+    const bool stemsReady = stereoReady && inst.setBusesLayout(stems)
+        && inst.getTotalNumInputChannels() == 4 && inst.getTotalNumOutputChannels() == 8;
+    check(stemsReady, "VST3PluginFormat enables a sparse stereo input and four stereo output buses");
+    if (stemsReady) {
+        juce::MemoryBlock legacy;
+        juce::File("plugin/fixtures/source-stems/0.4.0-three-sources.state").loadFileAsData(legacy);
+        auto sourceState = juce::AudioProcessor::getXmlFromBinary(legacy.getData(), (int)legacy.getSize());
+        auto* sources = sourceState ? sourceState->getChildByName("Sources") : nullptr;
+        auto* first = sources ? sources->getFirstChildElement() : nullptr;
+        check(first != nullptr, "VST3 stem smoke reads the three-source fixture");
+        if (first) {
+            first->setAttribute("stem", 3);
+            first->setAttribute("firstIn", 4);
+            const auto loadSourceState = [&] {
+                juce::MemoryBlock raw, wrapped;
+                juce::AudioProcessor::copyXmlToBinary(*sourceState, raw);
+                juce::XmlElement hostState("VST3PluginState");
+                hostState.createNewChildElement("IComponent")->addTextElement(raw.toBase64Encoding());
+                juce::AudioProcessor::copyXmlToBinary(hostState, wrapped);
+                inst.setStateInformation(wrapped.getData(), (int)wrapped.getSize());
+            };
+            inst.prepareToPlay(48000.0, 256);
+            loadSourceState();
+            juce::AudioBuffer<float> buffer(8, 256);
+            juce::MidiBuffer midi;
+            const double end = juce::Time::getMillisecondCounterHiRes() + 15000.;
+            bool isolated = false;
+            while (!isolated && juce::Time::getMillisecondCounterHiRes() < end) {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+                float otherPeak = 0.f, stemPeak = 0.f;
+                for (int b = 0; b < 32; ++b) {
+                    buffer.clear();
+                    if (b == 0) buffer.setSample(2, 0, .125f);
+                    inst.processBlock(buffer, midi);
+                    for (int c = 0; c < 8; ++c) {
+                        auto& peak = c >= 6 ? stemPeak : otherPeak;
+                        peak = std::max(peak, buffer.getMagnitude(c, 0, 256));
+                    }
+                }
+                isolated = stemPeak > 1e-6f && otherPeak == 0.f;
+            }
+            check(isolated, "Hosted VST3 routes a project source from Sources 3 only to Stem 4");
+
+            sourceState->getChildByName("Output")->setAttribute("dryFoldDown", 1);
+            sourceState->getChildByAttribute("id", "spatialDry")->setAttribute("value", 0);
+            sourceState->getChildByAttribute("id", "mix")->setAttribute("value", 0);
+            loadSourceState();
+            const double dryDeadline = juce::Time::getMillisecondCounterHiRes() + 15000.;
+            constexpr float expected = .125f * .70710678118654752440f;
+            bool folded = false;
+            while (!folded && juce::Time::getMillisecondCounterHiRes() < dryDeadline) {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+                buffer.clear();
+                buffer.setSample(2, 0, .125f);
+                inst.processBlock(buffer, midi);
+                folded = std::abs(buffer.getSample(6, 0) - expected) < 1e-6f
+                    && std::abs(buffer.getSample(7, 0) - expected) < 1e-6f;
+                for (int c = 0; c < 6; ++c)
+                    folded &= buffer.getMagnitude(c, 0, 256) == 0.f;
+            }
+            check(folded, "Hosted VST3 folds the mono source from Sources 3 into Stem 4 L/R at -3 dB");
+        }
+    }
+
     std::printf("FINAL H2 VST3 wide-host smoke: %d pass, %d fail\n", passes, fails);
     return fails ? 1 : 0;
 }
@@ -596,8 +763,16 @@ static int runMidiBusTest(juce::AudioPluginInstance& inst, const juce::String& s
                 (int)inst.producesMidi(), (int)inst.acceptsMidi(), (int)inst.isMidiEffect(), inst.getBusCount(true), inst.getBusCount(false),
                 inst.getTotalNumInputChannels(), inst.getTotalNumOutputChannels(), inst.getParameters().size());
     ck(inst.producesMidi() == expectMidi && !inst.acceptsMidi() && !inst.isMidiEffect(), expectMidi ? "event output bus present (producesMidi), no MIDI input, not a MIDI effect" : "older build: no MIDI bus");
-    ck(inst.getBusCount(true) == 1 && inst.getBusCount(false) == 1 && inst.getTotalNumInputChannels() == 2 && inst.getTotalNumOutputChannels() == 2,
-       "audio buses unchanged (1 in / 1 out, stereo default)");
+    ck(inst.getBusCount(true) == (expectMidi ? 32 : 1) && inst.getBusCount(false) == (expectMidi ? 4 : 1)
+       && inst.getTotalNumInputChannels() == 2 && inst.getTotalNumOutputChannels() == 2,
+       "one stereo input and one active stereo output by default");
+    if (expectMidi) {
+        bool names = inst.getBusCount(false) == 4 && inst.getBusCount(true) >= 2;
+        for (int bus = 0; names && bus < 4; ++bus)
+            names = inst.getBus(false, bus)->getName() == "Out " + juce::String(bus + 1);
+        names = names && inst.getBus(true, 0)->getName() == "Sources" && inst.getBus(true, 1)->getName() == "Sources 2";
+        ck(names, "VST3 exposes Out 1-4 and the existing Sources input names");
+    }
     // The hosted VST3 lists the plugin's 299 parameters plus the wrapper's Bypass (300), exactly as before V04e.
     ck(inst.getParameters().size() == 300 && inst.getParameters()[299]->getName(64) == "Bypass"
        && inst.getParameters()[283]->getName(64) == "Mod Out 1" && inst.getParameters()[298]->getName(64) == "Mod Out 16",

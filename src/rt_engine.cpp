@@ -193,7 +193,19 @@ struct Slot {
     uint64_t revision = 0, sceneRevision = 0;
     size_t samples = 0;
     int partitions = 0; // immutable while published; worker may resize only an inactive slot
-    std::vector<float> re, im;  // [receiver][partition][bin]
+    std::vector<float> re, im;  // [receiver][partition][bin], owned by the first active group
+    const Slot* sharedSpectrum = nullptr;
+    const Slot& spectrum() const noexcept { return sharedSpectrum ? *sharedSpectrum : *this; }
+
+    // Copy only publication metadata. The input history and mutable EQ state stay local.
+    void shareImpulse(const Slot& owner) noexcept {
+        sharedSpectrum = &owner;
+        revision = owner.revision;
+        sceneRevision = owner.sceneRevision;
+        samples = owner.samples;
+        partitions = owner.partitions;
+        isJump = owner.isJump;
+    }
     bool isJump = false;
     std::vector<double> bakeEnergy;
     std::vector<double> bakeWinEnergy,bakeWinEss; // P6: [window][receiver][band]
@@ -228,6 +240,7 @@ struct MotionGains {
 struct TailConv {
     int B = 0, P = 0, R = 0, bins = 0;
     int bakeSource=-1;
+    int group = 0; // dense group index for shared late field
     std::array<std::vector<float>,NB> bakeWeights;
     std::vector<float> fdlRe, fdlIm;  // [partition][bin] ring of input spectra
     int head = 0;
@@ -512,10 +525,17 @@ struct Engine::Impl {
     std::vector<Transducer> rcvAbs;   // R*M virtual pickup points (receiver r, point k at r*M+k)
     std::vector<Transducer> rcvBase;  // R receivers at the current listener pose
     std::vector<Vec3> offs;           // pickup point offsets, M entries
+    // Dense group indices cover only groups with sources, in output order.
+    std::vector<int> groupIds, sourceGroupIndex;
+    std::vector<int> emptyGroups;
+    std::array<std::vector<int>, EngineConfig::maxGroups> groupSources;
+    int groupRows = 0;
+
     // shared late field (cfg.sharedTail): one convolver per receiver, fed with per-source/per-band weighted sums
     bool shared = false;
     std::atomic<bool> sharedBusy{false};
-    std::vector<std::unique_ptr<TailConv>> sconv;  // [R], each a single-channel convolver
+    // [active group][receiver]. Group 0 owns the IR spectra and publishes slot swaps.
+    std::vector<std::unique_ptr<TailConv>> sconv;
     std::array<std::vector<float>, 2> lateGbuf;    // [r][s][8] target gains, double-buffered by the worker
     std::atomic<int> lateGcur{0};
     std::atomic<uint64_t> lateGserial{0};
@@ -728,6 +748,29 @@ struct Engine::Impl {
           bakeObjectRevision((size_t)scene.sources.size() + 1) {
         if (const char* pe = std::getenv("VERB_P7_PROFILE")) p7Enabled = (std::atoi(pe) != 0);
         if (cfg.erOrder < 1 || cfg.erOrder > 4) throw std::runtime_error("erOrder must be 1..4");
+        if (cfg.groups < 1 || cfg.groups > EngineConfig::maxGroups)
+            throw std::invalid_argument("groups must be 1..4");
+        if (!cfg.sourceGroups.empty() && cfg.sourceGroups.size() != (size_t)S)
+            throw std::invalid_argument("sourceGroups must have one entry per source");
+        std::array<std::vector<int>, EngineConfig::maxGroups> sourcesByGroup;
+        for (int s = 0; s < S; ++s) {
+            const int group = cfg.sourceGroups.empty() ? 0 : cfg.sourceGroups[(size_t)s];
+            if (group < 0 || group >= cfg.groups)
+                throw std::invalid_argument("sourceGroups entry outside [0, groups)");
+            sourcesByGroup[(size_t)group].push_back(s);
+        }
+        sourceGroupIndex.resize((size_t)S);
+        for (int g = 0; g < cfg.groups; ++g) {
+            if (sourcesByGroup[(size_t)g].empty() && cfg.groups > 1) {
+                emptyGroups.push_back(g);
+                continue;
+            }
+            const size_t dense = groupIds.size();
+            groupIds.push_back(g);
+            groupSources[dense] = std::move(sourcesByGroup[(size_t)g]);
+            for (int s : groupSources[dense]) sourceGroupIndex[(size_t)s] = (int)dense;
+        }
+        groupRows = (int)groupIds.size() * R;
         currentAbsorption=cfg.absorptionScale;
         requestedRays = cfg.tailRays; requestedAdaptive = cfg.adaptiveTail;
         for (int g=0;g<3;++g) requestedDecay[g] = cfg.decayMultipliers[g];
@@ -799,7 +842,7 @@ struct Engine::Impl {
             const int span = (int)std::lround(0.012 * sr);  // 12 ms
             const size_t hist = nextPow2((size_t)span + (size_t)cfg.ctrlInterval + 8);
             vMask = hist - 1;
-            vHist.assign((size_t)R * hist, 0.f);
+            vHist.assign((size_t)groupRows * hist, 0.f);
             vPos.assign((size_t)R * kVelvetN, 0);
             vSgn.assign((size_t)R * kVelvetN, 0.f);
             const double cell = (double)span / kVelvetN;
@@ -812,9 +855,14 @@ struct Engine::Impl {
                 }
             }
         }
-        wetPredelay.prepare(sr,R);tailFreeze.prepare(sr,R,cfg.ctrlInterval);wetDuck.prepare(sr);
-        {auto rt=estimateRoomRT60(sc);tailFreeze.setRoomDecay(rt);for(int b=0;b<7;++b)freezeRt60[b]=rt[b];}
-        creativeTail.assign((size_t)R*cfg.ctrlInterval,0);creativeDirect=creativeTail;creativeHeld=creativeTail;creativeFrame.assign((size_t)R,0);
+        wetPredelay.prepare(sr, groupRows);
+        tailFreeze.prepare(sr,R,cfg.ctrlInterval,(int)groupIds.size());wetDuck.prepare(sr);
+        auto rt=estimateRoomRT60(sc);tailFreeze.setRoomDecay(rt);
+        for(int b=0;b<7;++b)freezeRt60[b]=rt[b];
+        creativeTail.assign((size_t)groupRows*cfg.ctrlInterval,0);
+        creativeDirect=creativeTail;
+        creativeHeld=creativeTail;
+        creativeFrame.assign((size_t)groupRows,0);
         if(R==2)widthPairs.push_back({0,1});
         else for(int a=0;a<R;++a)for(int b=a+1;b<R;++b) {
             const auto& x=rcvLocal[a];const auto& y=rcvLocal[b];
@@ -822,7 +870,7 @@ struct Engine::Impl {
             const double az=std::remainder(x.azimuthDeg+y.azimuthDeg,360.);
             if(std::abs(az)<.01&&std::abs(std::sin(x.azimuthDeg*kPi/180))>.001&&std::abs(x.elevationDeg-y.elevationDeg)<.01)widthPairs.push_back({a,b});
         }
-        tmpEarly.assign((size_t)R * cfg.ctrlInterval, 0.f);
+        tmpEarly.assign((size_t)groupRows * cfg.ctrlInterval, 0.f);
         componentMix.assign((size_t)3 * cfg.ctrlInterval, 1.f);
         sbA.assign((size_t)cfg.ctrlInterval * 2 + 64, 0.f);
         sbB.assign((size_t)cfg.ctrlInterval * 2 + 64, 0.f);
@@ -874,7 +922,7 @@ struct Engine::Impl {
         const int P = (int)std::ceil(20. * sr / B); // retain input history for later longer worker IRs
         activePartitions.resize((size_t)P);
         activeFdlSlots.resize((size_t)P);
-        auto initConv = [&](TailConv& t, int channels) {
+        auto initConv = [&](TailConv& t, int channels, bool ownsIR = true) {
             t.B = B; t.P = P; t.R = channels; t.bins = (B + 1 + 15) & ~15;
             t.fdlRe.assign((size_t)P * t.bins, 0.f); t.fdlIm.assign((size_t)P * t.bins, 0.f);
             t.prevIn.assign(B, 0.f); t.inAcc.assign(B, 0.f);
@@ -890,7 +938,7 @@ struct Engine::Impl {
                 t.cleanNz.assign((size_t)P, 0);
                 t.cleanSynced.store(P, std::memory_order_relaxed);
             }
-            for (auto& sl : t.slot) { sl.partitions = initialP; sl.re.assign((size_t)channels * initialP * t.bins, 0.f); sl.im.assign((size_t)channels * initialP * t.bins, 0.f); sl.isJump = false; }
+            if (ownsIR) for (auto& sl : t.slot) { sl.partitions = initialP; sl.re.assign((size_t)channels * initialP * t.bins, 0.f); sl.im.assign((size_t)channels * initialP * t.bins, 0.f); sl.isJump = false; }
         };
         for (int s = 0; s < S; ++s) {
             auto sp = std::make_unique<Src>();
@@ -908,9 +956,15 @@ struct Engine::Impl {
             srcs.push_back(std::move(sp));
         }
         if (shared) {
-            for (int r = 0; r < R; ++r) {
-                sconv.push_back(std::make_unique<TailConv>()); auto& t=*sconv.back(); initConv(t, 1);
-                t.bakeSource = r;
+            for (int row = 0; row < groupRows; ++row) {
+                sconv.push_back(std::make_unique<TailConv>());
+                auto& t = *sconv.back();
+                t.group = row / R;
+                t.bakeSource = row % R;
+                initConv(t, 1, t.group == 0);
+                if (t.group > 0)
+                    for (int slot = 0; slot < 3; ++slot)
+                        t.slot[slot].shareImpulse(sconv[(size_t)t.bakeSource]->slot[slot]);
             }
             lateGbuf[0].assign((size_t)R * S * 8, 0.f);
             lateGbuf[1].assign((size_t)R * S * 8, 0.f);
@@ -922,7 +976,7 @@ struct Engine::Impl {
             feedA0.resize(lateGuse.size());feedAd.resize(lateGuse.size());feedB0.resize(lateGuse.size());feedBd.resize(lateGuse.size());
             glideN = std::max(1, (int)std::lround(cfg.motionFadeSec * sr / cfg.ctrlInterval));
             for (auto& b : mBuf) b.assign((size_t)R * S * 8, 0.f);
-            lateY.assign((size_t)R * cfg.ctrlInterval, 0.f);
+            lateY.assign((size_t)cfg.ctrlInterval, 0.f);
             const double perPeriod = std::max(0.1, cfg.motionSlewDbPerSec) * cfg.ctrlInterval / sr;
             slewUp = (float)std::pow(10.0, perPeriod / 20.0); slewDn = 1.f / slewUp;
             trans.slotX.assign((size_t)R, 0); trans.slotH.assign((size_t)R, 0); trans.rho.assign((size_t)R, 0.f);
@@ -956,9 +1010,9 @@ struct Engine::Impl {
         histSparse.assign((size_t)S, false);
         size_t tr = nextPow2((size_t)B * 4);
         tailMask = tr - 1;
-        tailRing.assign((size_t)R * tr, 0.f);
-        tmpOut.assign((size_t)R * cfg.ctrlInterval, 0.f);
-        tailTmp.assign((size_t)R * B, 0.f);
+        tailRing.assign((size_t)groupRows * tr, 0.f);
+        tmpOut.assign((size_t)groupRows * cfg.ctrlInterval, 0.f);
+        tailTmp.assign((size_t)groupRows * B, 0.f);
         const size_t paddedBins = (size_t)((B + 1 + 15) & ~15);
         accRe.assign(paddedBins, 0.f); accIm.assign(paddedBins, 0.f); accRe2.assign(paddedBins, 0.f); accIm2.assign(paddedBins, 0.f);
         eqWinRe.assign((size_t)kBakeWinCount * paddedBins, 0.f);
@@ -1579,15 +1633,22 @@ struct Engine::Impl {
                 const int cur = t.curAtomic.load();
                 trans.slotX[(size_t)r] = (cur + 1) % 3;
                 trans.slotH[(size_t)r] = (cur + 2) % 3;
-                std::fill(t.freshRe.begin(),t.freshRe.end(),0.f);std::fill(t.freshIm.begin(),t.freshIm.end(),0.f);
-                std::fill(t.freshPrev.begin(),t.freshPrev.end(),0.f);std::fill(t.freshIn.begin(),t.freshIn.end(),0.f);
-                std::fill(t.freshNz.begin(),t.freshNz.end(),uint8_t(0));
-                writeSlot(t, t.slot[trans.slotH[(size_t)r]], ir[(size_t)r]);
-                handoverCorrelation(t,t.slot[cur],t.slot[trans.slotH[(size_t)r]]);
+                const int fresh = trans.slotH[(size_t)r];
+                writeSlot(t, t.slot[fresh], ir[(size_t)r]);
+                for (int row = r; row < groupRows; row += R) {
+                    auto& conv = *sconv[(size_t)row];
+                    if (row >= R) conv.slot[fresh].shareImpulse(t.slot[fresh]);
+                    std::fill(conv.freshRe.begin(),conv.freshRe.end(),0.f);std::fill(conv.freshIm.begin(),conv.freshIm.end(),0.f);
+                    std::fill(conv.freshPrev.begin(),conv.freshPrev.end(),0.f);std::fill(conv.freshIn.begin(),conv.freshIn.end(),0.f);
+                    std::fill(conv.freshNz.begin(),conv.freshNz.end(),uint8_t(0));
+                }
+                handoverCorrelation(t,t.slot[cur],t.slot[fresh]);
                 return;
             }
             wslot[(size_t)r] = w;
             writeSlot(t, t.slot[w], ir[(size_t)r]);
+            for (int row = r + R; row < groupRows; row += R)
+                sconv[(size_t)row]->slot[w].shareImpulse(t.slot[w]);
         };
         if (N >= 65536) rebuildFor((size_t)R, finishSlot);
         else for (size_t receiver = 0; receiver < (size_t)R; ++receiver) finishSlot(receiver);
@@ -2876,7 +2937,11 @@ struct Engine::Impl {
             airAmp = pw->airAmp;
             ackSerial.store(pw->serial);
             jobSlot = -1;  // a search in progress belongs to the old geometry
-            std::array<double,7> rt;for(int b=0;b<7;++b)rt[b]=freezeRt60[b].load(std::memory_order_relaxed);tailFreeze.setRoomDecay(rt);
+            {
+                std::array<double,7> rt;
+                for(int b=0;b<7;++b)rt[b]=freezeRt60[b].load(std::memory_order_relaxed);
+                tailFreeze.setRoomDecay(rt);
+            }
             worldChanged = true;
         }
         motionBeginPeriod(motionRequest.load(std::memory_order_acquire));
@@ -2984,9 +3049,9 @@ struct Engine::Impl {
             }
             if(!motionAudio && (bakeEnabled.load(std::memory_order_relaxed)||bakeSharedApplied))bakeAudioStep(audioJumped);
             if (transState.load(std::memory_order_acquire) == 1) {
-                for (int r = 0; r < R; ++r) {
-                    TailConv& t = *sconv[(size_t)r];
-                    t.hoSlot=trans.slotH[(size_t)r]; t.hoAge=0;t.inputStart=gcount;t.inputFadeBlocks=trans.fadeBlocks;t.cAA=t.cBB=t.cAB=0;
+                for (int row = 0; row < groupRows; ++row) {
+                    TailConv& t = *sconv[(size_t)row];
+                    t.hoSlot=trans.slotH[(size_t)t.bakeSource]; t.hoAge=0;t.inputStart=gcount;t.inputFadeBlocks=trans.fadeBlocks;t.cAA=t.cBB=t.cAB=0;
                     // Keep the old IR/bank. The fresh bank always uses the exact new IR.
                     t.longN=0;t.longAt=0;
                 }
@@ -3275,8 +3340,8 @@ struct Engine::Impl {
 
     // Early-reflection sum of receiver r: keep its history, and (amount > 0) decorrelate it with the channel's
     // velvet-noise FIR (energy ~ preserved: pulses have amplitude 1/sqrt(N)); amount crossfades dry -> decorrelated.
-    void diffuse(int r, float* x, int m, float amount) {
-        float* h = &vHist[(size_t)r * (vMask + 1)];
+    void diffuse(int r, int row, float* x, int m, float amount) {
+        float* h = &vHist[(size_t)row * (vMask + 1)];
         for (int j = 0; j < m; ++j) h[(gcount + (uint64_t)j) & vMask] = x[j];
         if (amount <= 0.f) return;
         const int* pos = &vPos[(size_t)r * kVelvetN];
@@ -3530,6 +3595,7 @@ struct Engine::Impl {
     // Coincident frequency-independent receivers (e.g. AmbiX1/2/3, StereoXY): fold 7 bands and cubic-interpolate
     // delay ONCE per tap of source s, then project onto all R output channels using their directional scalars rg0/rg1.
     void renderCoincidentTaps(int s, int ph, int m) {
+        const size_t groupOffset = (size_t)sourceGroupIndex[(size_t)s] * R * cfg.ctrlInterval;
         Src& sp = *srcs[s];
         const float* ring = sp.ring.data();
         const int ctrl = cfg.ctrlInterval;
@@ -3588,7 +3654,7 @@ struct Engine::Impl {
                 if (p7Enabled) p7.tapsSkipped += (uint64_t)R;
                 continue;
             }
-            float* const baseDst = (t.key == 0 || t.key == kDiffKey) ? tmpOut.data() : tmpEarly.data();
+            float* const baseDst = (t.key == 0 || t.key == kDiffKey) ? tmpOut.data() + groupOffset : tmpEarly.data() + groupOffset;
             const bool constDelay = (t.d0 == t.d1);
 
             if (constDelay && gainsStat && rgStat) {
@@ -3813,18 +3879,19 @@ struct Engine::Impl {
             ++nAct;
         }
         if (nAct == 0) return;
+        const auto& ir = sl.spectrum();
         const size_t base = (size_t)r * sl.partitions * t.bins;
         int idx = 0;
         for (; idx + 2 <= nAct; idx += 2) {
             const float* xr0 = &fdlRe[(size_t)actE[idx] * t.bins];
             const float* xi0 = &fdlIm[(size_t)actE[idx] * t.bins];
-            const float* hr0 = &sl.re[base + (size_t)actK[idx] * t.bins];
-            const float* hi0 = &sl.im[base + (size_t)actK[idx] * t.bins];
+            const float* hr0 = &ir.re[base + (size_t)actK[idx] * t.bins];
+            const float* hi0 = &ir.im[base + (size_t)actK[idx] * t.bins];
 
             const float* xr1 = &fdlRe[(size_t)actE[idx + 1] * t.bins];
             const float* xi1 = &fdlIm[(size_t)actE[idx + 1] * t.bins];
-            const float* hr1 = &sl.re[base + (size_t)actK[idx + 1] * t.bins];
-            const float* hi1 = &sl.im[base + (size_t)actK[idx + 1] * t.bins];
+            const float* hr1 = &ir.re[base + (size_t)actK[idx + 1] * t.bins];
+            const float* hi1 = &ir.im[base + (size_t)actK[idx + 1] * t.bins];
 
             int b = 0;
            #if VERB_REQUIRE_AVX2
@@ -3882,8 +3949,8 @@ struct Engine::Impl {
         for (; idx < nAct; ++idx) {
             const float* xr = &fdlRe[(size_t)actE[idx] * t.bins];
             const float* xi = &fdlIm[(size_t)actE[idx] * t.bins];
-            const float* hr = &sl.re[base + (size_t)actK[idx] * t.bins];
-            const float* hi = &sl.im[base + (size_t)actK[idx] * t.bins];
+            const float* hr = &ir.re[base + (size_t)actK[idx] * t.bins];
+            const float* hi = &ir.im[base + (size_t)actK[idx] * t.bins];
             int b = 0;
            #if VERB_REQUIRE_AVX2
             for (; b + 8 <= t.bins; b += 8) {
@@ -4012,14 +4079,15 @@ struct Engine::Impl {
     // Like accumulate(), but adds partitions k0 .. k1-1 of `sl` (E4a transitions only).
     void accumulateRange(const TailConv& t, const Slot& sl, int r, int k0, int k1, float* ar, float* ai) const {
         k1 = std::min(k1, sl.partitions);
+        const auto& ir = sl.spectrum();
         const size_t base = (size_t)r * sl.partitions * t.bins;
         for (int k = std::max(0, k0); k < k1; ++k) {
             int e = t.head - k;
             if (e < 0) e += t.P;
             const float* xr = &t.fdlRe[(size_t)e * t.bins];
             const float* xi = &t.fdlIm[(size_t)e * t.bins];
-            const float* hr = &sl.re[base + (size_t)k * t.bins];
-            const float* hi = &sl.im[base + (size_t)k * t.bins];
+            const float* hr = &ir.re[base + (size_t)k * t.bins];
+            const float* hi = &ir.im[base + (size_t)k * t.bins];
             int b = 0;
            #if VERB_REQUIRE_AVX2
             for (; b + 8 <= t.bins; b += 8) {
@@ -4104,8 +4172,7 @@ struct Engine::Impl {
     }
 
     // One block of a partitioned convolver; its `t.R` output channels accumulate into rows firstRow.. of tailTmp.
-    void convBlock(TailConv& t, int firstRow) {
-        int p = t.pending.load();
+    void convBlock(TailConv& t, int firstRow, int p) {
         bool fade = false, fromSplit = false;
         const int oldCur = t.cur;
         if (p >= 0 && (!t.longFromPending || p!=t.hoSlot)) {
@@ -4317,7 +4384,7 @@ struct Engine::Impl {
                     t.cleanSynced.store(0, std::memory_order_release);
                 } else {t.hoSlot=t.cur;t.legacyHandover=true;t.publishedHandover.store(t.cur,std::memory_order_release);}
             }
-            stLegacySwaps.fetch_add(1, std::memory_order_relaxed);
+            if (t.group == 0) stLegacySwaps.fetch_add(1, std::memory_order_relaxed);
         } else if (t.longN > 0) {
             const double sm = t.longAt == 0 ? 0.0 : 0.75;
             t.cAB = sm * t.cAB + ab; t.cAA = sm * t.cAA + aa; t.cBB = sm * t.cBB + bb;
@@ -4353,7 +4420,7 @@ struct Engine::Impl {
     void tailSlice(int q) {
         if (q < 0 || q >= 3) return;
         if (shared) {
-            for (int r = 0; r < R; ++r) convSlice(*sconv[(size_t)r], q);
+            for (auto& t : sconv) convSlice(*t, q);
         } else {
             for (int s = 0; s < S; ++s) convSlice(srcs[(size_t)s]->tail, q);
         }
@@ -4362,7 +4429,15 @@ struct Engine::Impl {
     void tailBlock() {
         std::fill(tailTmp.begin(), tailTmp.end(), 0.f);
         if (shared) {
-            for (int r = 0; r < R; ++r) convBlock(*sconv[(size_t)r], r);
+            for (int r = 0; r < R; ++r) {
+                auto& owner = *sconv[(size_t)r];
+                const int pending = owner.pending.load();
+                // All groups consume the same publication. The owner ACKs last so the
+                // worker cannot reuse an IR slot while another group still reads it.
+                for (int row = r + R; row < groupRows; row += R)
+                    convBlock(*sconv[(size_t)row], row, pending);
+                convBlock(owner, r, pending);
+            }
             const int ts=transState.load(std::memory_order_relaxed);
             if(ts==2 && gcount>=handoverStart+(uint64_t)trans.fadeBlocks*B)transState.store(3,std::memory_order_release);
             if(ts==2 || ts==3) {
@@ -4387,12 +4462,15 @@ struct Engine::Impl {
                 jumpHandoverAbort=false;
             }
         } else {
-            for (int s = 0; s < S; ++s) convBlock(srcs[(size_t)s]->tail, 0);
+            for (int s = 0; s < S; ++s) {
+                auto& t = srcs[(size_t)s]->tail;
+                convBlock(t, sourceGroupIndex[(size_t)s] * R, t.pending.load());
+            }
         }
         motionFinishBlock();
         const size_t tr = tailMask + 1;
-        for (int r = 0; r < R; ++r)
-            for (int i = 0; i < B; ++i) tailRing[(size_t)r * tr + ((gcount + i) & tailMask)] = tailTmp[(size_t)r * B + i];
+        for (int row = 0; row < groupRows; ++row)
+            for (int i = 0; i < B; ++i) tailRing[(size_t)row * tr + ((gcount + i) & tailMask)] = tailTmp[(size_t)row * B + i];
     }
     std::vector<float> blkA, blkB;
 
@@ -4437,14 +4515,16 @@ struct Engine::Impl {
             } else if (shared) {
                 const auto tlf0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 // late-field feed: per receiver, the sum over sources of band-weighted source signals
-                for (int r = 0; r < R; ++r) {
-                    TailConv& t = *sconv[(size_t)r];
-                    float* y = &lateY[(size_t)r * ctrl];
+                for (auto& conv : sconv) {
+                    TailConv& t = *conv;
+                    const int r = t.bakeSource;
+                    const auto& sources = groupSources[(size_t)t.group];
+                    float* y = lateY.data();
                     if(t.hoSlot<0) {
                     std::fill(y, y + m, 0.f);
                     const size_t idx0 = (size_t)gcount & ringMask;
                     const bool ringContig = (idx0 + (size_t)m <= ringMask + 1);
-                    for (int s = 0; s < S; ++s) {
+                    for (int s : sources) {
                         const float* g = &lateGuse[((size_t)r * S + s) * 8];
                         if (g[0] == 0.f && g[1] == 0.f && g[2] == 0.f && g[3] == 0.f && g[4] == 0.f && g[5] == 0.f && g[6] == 0.f) continue;
                         const float* fr = srcs[(size_t)s]->ring.data();
@@ -4471,7 +4551,7 @@ struct Engine::Impl {
                     if(t.hoSlot>=0) {
                         for(int j=0;j<m;++j) {
                             float oldValue=0,newValue=0;
-                            for(int s=0;s<S;++s) {
+                            for(int s : sources) {
                                 const float* f=srcs[s]->ring.data()+(((size_t)(gcount+j)&ringMask)*8);
                                 float go[7],gn[7];for(int b=0;b<7;++b) {
                                     const size_t i=((size_t)r*S+s)*8+b;
@@ -4497,42 +4577,50 @@ struct Engine::Impl {
                     }
                     componentMix[(size_t)k * ctrl + j] = componentGain[k];
                 }
+            for (int group : emptyGroups)
+                for (int r = 0; r < R; ++r) std::fill_n(out[group * R + r] + done, m, 0.f);
             if (coincidentOmni) {
                 const auto trt0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-                for (int r = 0; r < R; ++r) {
-                    float* acc = &tmpOut[(size_t)r * ctrl];
-                    float* ear = &tmpEarly[(size_t)r * ctrl];
+                for (int row = 0; row < groupRows; ++row) {
+                    float* acc = &tmpOut[(size_t)row * ctrl];
+                    float* ear = &tmpEarly[(size_t)row * ctrl];
                     std::fill(acc, acc + m, 0.f);
                     std::fill(ear, ear + m, 0.f);
                 }
                 for (int s = 0; s < S; ++s) renderCoincidentTaps(s, ph, m);
                 const auto trt1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 if (p7Enabled) p7.renderTapsNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(trt1 - trt0).count();
-                for (int r = 0; r < R; ++r) {
+                for (int row = 0; row < groupRows; ++row) {
+                    const int r = row % R;
+                    const int group = row / R;
+                    const int channel = groupIds[(size_t)group] * R + r;
                     const auto tdf0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-                    float* acc = &tmpOut[(size_t)r * ctrl];
-                    float* ear = &tmpEarly[(size_t)r * ctrl];
-                    diffuse(r, ear, m, diffG);
+                    float* acc = &tmpOut[(size_t)row * ctrl];
+                    float* ear = &tmpEarly[(size_t)row * ctrl];
+                    diffuse(r, row, ear, m, diffG);
                     const auto tdf1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     if (p7Enabled) p7.diffuseNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tdf1 - tdf0).count();
                     const size_t tr = tailMask + 1;
                     for (int j = 0; j < m; ++j) {
                         const float tg = tailGa + (tailGb - tailGa) * (float)(ph + j + 1) / (float)ctrl;
-                        creativeDirect[(size_t)r*ctrl+j]=componentMix[j]*acc[j];
-                        creativeTail[(size_t)r*ctrl+j]=tg*tailRing[(size_t)r*tr+((gcount+j)&tailMask)];
-                        out[r][done+j]=componentMix[j]*acc[j]+componentMix[ctrl+j]*ear[j]
-                            +componentMix[2*ctrl+j]*tg*tailRing[(size_t)r*tr+((gcount+j)&tailMask)];
+                        creativeDirect[(size_t)row*ctrl+j]=componentMix[j]*acc[j];
+                        creativeTail[(size_t)row*ctrl+j]=tg*tailRing[(size_t)row*tr+((gcount+j)&tailMask)];
+                        out[channel][done+j]=componentMix[j]*acc[j]+componentMix[ctrl+j]*ear[j]
+                            +componentMix[2*ctrl+j]*tg*tailRing[(size_t)row*tr+((gcount+j)&tailMask)];
                     }
                     if (p7Enabled) p7.creativeWetNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tdf1).count();
                 }
             } else {
-                for (int r = 0; r < R; ++r) {
+                for (int row = 0; row < groupRows; ++row) {
+                    const int r = row % R;
+                    const int group = row / R;
+                    const int channel = groupIds[(size_t)group] * R + r;
                     const auto trt0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-                    float* acc = &tmpOut[(size_t)r * ctrl];
-                    float* ear = &tmpEarly[(size_t)r * ctrl];
+                    float* acc = &tmpOut[(size_t)row * ctrl];
+                    float* ear = &tmpEarly[(size_t)row * ctrl];
                     std::fill(acc, acc + m, 0.f);
                     std::fill(ear, ear + m, 0.f);
-                    for (int s = 0; s < S; ++s)
+                    for (int s : groupSources[(size_t)group])
                         for (int k = 0; k < M; ++k) renderTaps(s, r * M + k, ph, m, acc, ear);
                     if (M > 1) {
                         const float inv = 1.f / (float)M;
@@ -4540,17 +4628,17 @@ struct Engine::Impl {
                     }
                     const auto trt1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     if (p7Enabled) p7.renderTapsNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(trt1 - trt0).count();
-                    diffuse(r, ear, m, diffG);
+                    diffuse(r, row, ear, m, diffG);
                     const auto tdf1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     if (p7Enabled) p7.diffuseNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tdf1 - trt1).count();
                     const size_t tr = tailMask + 1;
                     for (int j = 0; j < m; ++j) {
                         const float tg = tailGa + (tailGb - tailGa) * (float)(ph + j + 1) / (float)ctrl;
-                        creativeDirect[(size_t)r*ctrl+j]=componentMix[j]*acc[j];
-                        creativeTail[(size_t)r*ctrl+j]=tg*tailRing[(size_t)r*tr+((gcount+j)&tailMask)];
+                        creativeDirect[(size_t)row*ctrl+j]=componentMix[j]*acc[j];
+                        creativeTail[(size_t)row*ctrl+j]=tg*tailRing[(size_t)row*tr+((gcount+j)&tailMask)];
                         // Preserve the exact pre-E1 arithmetic on the neutral path.
-                        out[r][done+j]=componentMix[j]*acc[j]+componentMix[ctrl+j]*ear[j]
-                            +componentMix[2*ctrl+j]*tg*tailRing[(size_t)r*tr+((gcount+j)&tailMask)];
+                        out[channel][done+j]=componentMix[j]*acc[j]+componentMix[ctrl+j]*ear[j]
+                            +componentMix[2*ctrl+j]*tg*tailRing[(size_t)row*tr+((gcount+j)&tailMask)];
                     }
                     if (p7Enabled) p7.creativeWetNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tdf1).count();
                 }
@@ -4561,32 +4649,72 @@ struct Engine::Impl {
             const float duck=(float)requestedDuck.load(std::memory_order_relaxed);
             const bool frozen=requestedFreeze.load(std::memory_order_relaxed);
             wetDuck.settings(requestedRelease.load(std::memory_order_relaxed));
-            // Freeze: block-wise; when idle it only copies the tail into a short history (Creative)
-            // or does nothing (Physical), and the held tail is the tail itself (bit-exact).
+            // The controller runs once. Its history and FDN state are independent
+            // for each active group/receiver row.
             tailFreeze.setArmed(freezeAvailable.load(std::memory_order_relaxed));
-            const float* heldTail=tailFreeze.process(creativeTail.data(),creativeHeld.data(),ctrl,R,m,frozen)?creativeHeld.data():creativeTail.data();
-            for(int j=0;j<m;++j) {
-                wetPredelay.begin(pd);
-                float detector=0;
-                if(dryDetector)detector=dryDetector[done+j];
-                else {double power=0;for(int s=0;s<S;++s)power+=(double)in[s][done+j]*in[s][done+j];detector=(float)std::sqrt(power);}
-                const float dg=wetDuck.process(detector,duck);
-                const float wstep=1.f/(float)(.02*sr);
-                widthCurrent=std::abs(width-widthCurrent)<=wstep?width:widthCurrent+(width>widthCurrent?wstep:-wstep);
-                float* wet=creativeFrame.data();
-                bool neutral=true;
-                for(int r=0;r<R;++r) {
-                    const float originalTail=creativeTail[(size_t)r*ctrl+j];
-                    const float held=heldTail[(size_t)r*ctrl+j];
-                    const float early=componentMix[ctrl+j]*tmpEarly[(size_t)r*ctrl+j];
-                    const float raw=early+componentMix[2*ctrl+j]*held;
-                    const float delayed=wetPredelay.process(r,raw);
-                    wet[r]=delayed;
-                    neutral&=held==originalTail&&delayed==raw;
+            const float* heldTail = tailFreeze.process(creativeTail.data(), creativeHeld.data(), ctrl, groupRows, m, frozen)
+                ? creativeHeld.data() : creativeTail.data();
+            if (cfg.groups == 1) {
+                for(int j=0;j<m;++j) {
+                    wetPredelay.begin(pd);
+                    float detector=0;
+                    if(dryDetector)detector=dryDetector[done+j];
+                    else {double power=0;for(int s=0;s<S;++s)power+=(double)in[s][done+j]*in[s][done+j];detector=(float)std::sqrt(power);}
+                    const float dg=wetDuck.process(detector,duck);
+                    const float wstep=1.f/(float)(.02*sr);
+                    widthCurrent=std::abs(width-widthCurrent)<=wstep?width:widthCurrent+(width>widthCurrent?wstep:-wstep);
+                    float* wet=creativeFrame.data();
+                    bool neutral=true;
+                    for(int r=0;r<R;++r) {
+                        const float originalTail=creativeTail[(size_t)r*ctrl+j];
+                        const float held=heldTail[(size_t)r*ctrl+j];
+                        const float early=componentMix[ctrl+j]*tmpEarly[(size_t)r*ctrl+j];
+                        const float raw=early+componentMix[2*ctrl+j]*held;
+                        const float delayed=wetPredelay.process(r,raw);
+                        wet[r]=delayed;
+                        neutral&=held==originalTail&&delayed==raw;
+                    }
+                    if(widthCurrent!=1)for(auto pair:widthPairs)widthPair(wet[pair.first],wet[pair.second],widthCurrent);
+                    if(!neutral||widthCurrent!=1||dg!=1)for(int r=0;r<R;++r)out[r][done+j]=creativeDirect[(size_t)r*ctrl+j]+wet[r]*dg;
+                    wetPredelay.end();
                 }
-                if(widthCurrent!=1)for(auto pair:widthPairs)widthPair(wet[pair.first],wet[pair.second],widthCurrent);
-                if(!neutral||widthCurrent!=1||dg!=1)for(int r=0;r<R;++r)out[r][done+j]=creativeDirect[(size_t)r*ctrl+j]+wet[r]*dg;
-                wetPredelay.end();
+            } else {
+                for (int j = 0; j < m; ++j) {
+                    wetPredelay.begin(pd);
+                    float detector = 0.f;
+                    if (dryDetector) detector = dryDetector[done + j];
+                    else {
+                        double power = 0;
+                        for (int s = 0; s < S; ++s) power += (double)in[s][done + j] * in[s][done + j];
+                        detector = (float)std::sqrt(power);
+                    }
+                    const float dg = wetDuck.process(detector, duck);
+                    const float wstep = 1.f / (float)(.02 * sr);
+                    widthCurrent = std::abs(width - widthCurrent) <= wstep
+                        ? width : widthCurrent + (width > widthCurrent ? wstep : -wstep);
+                    for (size_t group = 0; group < groupIds.size(); ++group) {
+                        const size_t first = group * R;
+                        float* wet = creativeFrame.data() + first;
+                        bool neutral = true;
+                        for (int r = 0; r < R; ++r) {
+                            const size_t channel = first + r;
+                            const size_t i = channel * ctrl + j;
+                            const float early = componentMix[ctrl + j] * tmpEarly[i];
+                            const float held = heldTail[i];
+                            const float raw = early + componentMix[2 * ctrl + j] * held;
+                            wet[r] = wetPredelay.process((int)channel, raw);
+                            neutral &= held == creativeTail[i] && wet[r] == raw;
+                        }
+                        if (widthCurrent != 1.f)
+                            for (auto pair : widthPairs) widthPair(wet[pair.first], wet[pair.second], widthCurrent);
+                        if (!neutral || widthCurrent != 1.f || dg != 1.f) {
+                            float* const* output = out + groupIds[group] * R;
+                            for (int r = 0; r < R; ++r)
+                                output[r][done + j] = creativeDirect[(first + r) * ctrl + j] + wet[r] * dg;
+                        }
+                    }
+                    wetPredelay.end();
+                }
             }
             publishedDuck.store(wetDuck.reductionDb(),std::memory_order_relaxed);
             if (p7Enabled) p7.creativeWetNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tcw0).count();
@@ -4617,6 +4745,8 @@ Engine::Engine(const Scene& scene, const EngineConfig& cfg) : p_(new Impl(scene,
 Engine::~Engine() = default;
 int Engine::numSources() const { return p_->S; }
 int Engine::numReceivers() const { return p_->R; }
+int Engine::numGroups() const { return p_->cfg.groups; }
+int Engine::groupOf(int source) const { return p_->groupIds[(size_t)p_->sourceGroupIndex[(size_t)source]]; }
 double Engine::sampleRate() const { return p_->sr; }
 double Engine::tailSeconds() const { return p_->renderedSeconds.load(); }
 void Engine::setSourcePosition(int s, double x, double y, double z) {
@@ -4714,7 +4844,7 @@ uint64_t Engine::lateStateHash() const {
     uint64_t h = 1469598103934665603ull;
     auto add = [&](const void* d, size_t n) { auto b = (const unsigned char*)d; for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; } };
     std::vector<const TailConv*> convs;
-    for (const auto& c : q.sconv) convs.push_back(c.get());
+    if (q.shared) for (int r = 0; r < q.R; ++r) convs.push_back(q.sconv[(size_t)r].get());
     if (!q.shared) for (const auto& sp : q.srcs) convs.push_back(&sp->tail);
     for (const TailConv* c : convs) {
         const Slot& sl = c->slot[c->hoSlot >= 0 ? c->hoSlot : c->cur];
@@ -4853,7 +4983,18 @@ bool Engine::copyTailForOffline(const Engine& reference) {
         longest=std::max(longest,target.samples);
     };
     if(dst.shared) {
-        for(int r=0;r<dst.R;++r)copy(*dst.sconv[r],*src.sconv[r]);
+        for (int r = 0; r < dst.R; ++r) {
+            auto& owner = *dst.sconv[(size_t)r];
+            copy(owner, *src.sconv[(size_t)r]);
+            for (int row = r + dst.R; row < dst.groupRows; row += dst.R) {
+                auto& conv = *dst.sconv[(size_t)row];
+                auto& slot = conv.slot[conv.cur];
+                slot.shareImpulse(owner.slot[owner.cur]);
+                conv.appliedRevision = slot.revision;
+                conv.appliedScene = slot.sceneRevision;
+                if (motion) dst.prepareMotionSlot(conv, conv.cur);
+            }
+        }
         // Gain buffers are immutable to audio and protected from worker reuse here.
         const auto& gain=motion ? motion->feed : src.lateGbuf[src.lateGcur.load(std::memory_order_acquire)];
         dst.lateGbuf[0]=dst.lateGbuf[1]=dst.lateGuse=dst.lateGlocal=gain;

@@ -893,6 +893,11 @@
         "freePoints": {
           "type": "boolean"
         },
+        "stem": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
         "color": {
           "anyOf": [
             {
@@ -1002,6 +1007,9 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        },
+        "dryFoldDown": {
+          "type": "boolean"
         },
         "ambisonicsNormalization": {
           "type": "integer",
@@ -1306,7 +1314,12 @@
           "const": "preferences.set"
         },
         "patch": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "sourcesLayout": { "enum": ["rows", "strips"] },
+            "updateCheckAuto": { "type": "boolean" },
+            "updateDismissedVersion": { "type": "string", "maxLength": 32 }
+          }
         }
       },
       "additionalProperties": false,
@@ -1626,6 +1639,9 @@
         },
         {
           "$ref": "#/$defs/AppOpenExternal"
+        },
+        {
+          "$ref": "#/$defs/AppCheckUpdates"
         }
       ]
     },
@@ -3002,6 +3018,15 @@
         }
       },
       "required": ["op", "url"],
+      "additionalProperties": false
+    },
+    "AppCheckUpdates": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "app.checkUpdates" },
+        "force": { "type": "boolean" }
+      },
+      "required": ["op"],
       "additionalProperties": false
     }
   }

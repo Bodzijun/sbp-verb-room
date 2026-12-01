@@ -33,6 +33,7 @@ juce::var sourceJson(const verbp::SourceCfg& s) {
         if (s.aimElDeg != 0.0) r.getDynamicObject()->setProperty("aimElDeg", s.aimElDeg);
         if (s.aimRollDeg != 0.0) r.getDynamicObject()->setProperty("aimRollDeg", s.aimRollDeg);
     }
+    r.getDynamicObject()->setProperty("stem", s.stem);
     if (!s.color.empty()) r.getDynamicObject()->setProperty("color", juce::String(s.color));
     if (s.directivity != nullptr) r.getDynamicObject()->setProperty("polarSlices", polarSlicesJson(*s.directivity, s.instrumentAmount, s.aimAzDeg, s.aimElDeg, s.aimRollDeg));
     return r;
@@ -59,7 +60,7 @@ juce::var sceneJson(const verb::Scene& s, const verbp::AutomationRange& range, c
     return r;
 }
 EditorBridge::EditorBridge(VerbProcessor& p, Emit e) : proc(p), parameters(p), emit(std::move(e)), cpuBlocksSeen(p.webAudioBlockCount()) { proc.getEditorSession().setRedoEnabled(true); pathsRequest = obj({{"sourceIndex", 0}, {"maxOrder", 1}, {"maxPaths", 128}}); }
-EditorBridge::~EditorBridge() { if (preferenceLocation != juce::File()) { preferenceLocation.getParentDirectory().createDirectory(); preferenceLocation.replaceWithText(juce::JSON::toString(preferences)); } proc.setWebMetersActive(false); lifetime.reset(); analysisCancel = true; if (analysisWorker.joinable()) analysisWorker.join(); parameters.endAll(); }
+EditorBridge::~EditorBridge() { if (windowSizeChanged) savePreferences(obj()); proc.setWebMetersActive(false); lifetime.reset(); analysisCancel = true; if (analysisWorker.joinable()) analysisWorker.join(); parameters.endAll(); }
 juce::var EditorBridge::envelope(const char* kind, juce::var payload, const juce::String& id) const {
     auto r = obj({{"schemaVersion", 1}, {"sessionId", sessionId}, {"kind", kind}, {"payload", finiteJson(payload)}}); if (id.isNotEmpty()) r.getDynamicObject()->setProperty("requestId", id); return r;
 }
@@ -70,7 +71,26 @@ juce::var EditorBridge::error(const juce::String& id, const char* code, const ju
     auto p = obj({{"code", code}, {"message", message}, {"currentRevision", decimal(proc.getRevision())}, {"resync", resync}}); if (id.isNotEmpty()) p.getDynamicObject()->setProperty("requestId", id); return envelope("error", p, id);
 }
 juce::String EditorBridge::hostSignature() const { return juce::JSON::toString(host(), true); }
-juce::var EditorBridge::host() const { return obj({{"inputChannels", proc.hostInputChannels()}, {"outputChannels", proc.hostOutputChannels()}, {"renderedChannels", proc.numOutputChannels()}, {"effectiveLayout", proc.effectiveLayout()}, {"numPoints", proc.numPoints()}, {"sampleRate", proc.getSampleRate()}}); }
+juce::var EditorBridge::host() const {
+    const auto mask = proc.getStemBusMask();
+    const auto inputs = proc.hostInputBusLayout();
+    juce::Array<juce::var> inputBuses, buses, warnings;
+    for (int bus = 0; bus < VerbProcessor::kInputBusCount; ++bus)
+        inputBuses.add((inputs.mask & (uint32_t{1} << bus)) != 0);
+    int aux = 0;
+    for (int bus = 0; bus < VerbProcessor::kStemBusCount; ++bus) {
+        const bool enabled = (mask & (1u << bus)) != 0;
+        buses.add(enabled);
+        if (enabled && bus != 0) ++aux;
+    }
+    const int width = proc.hostOutputChannels(), layout = proc.effectiveLayout();
+    if (aux >= 2 && (width >= 12 || layout == (int)verb::Layout::AmbiX3) && proc.getSources().size() >= 8)
+        warnings.add("Multiple outputs may increase CPU load.");
+    return obj({{"inputChannels", inputs.addressableChannels()}, {"inputBusWidth", inputs.width}, {"inputBuses", inputBuses},
+                {"outputChannels", width}, {"renderedChannels", proc.numOutputChannels()},
+                {"effectiveLayout", layout}, {"numPoints", proc.numPoints()}, {"sampleRate", proc.getSampleRate()},
+                {"stemBuses", buses}, {"stemWarnings", warnings}});
+}
 juce::var EditorBridge::history() {
     auto& s = proc.getEditorSession(); return obj({{"event", "history.changed"}, {"canUndo", s.canUndo()}, {"undoDepth", s.undoDepth()}, {"canRedo", s.canRedo()}, {"undoLabel", juce::String(s.undoLabel()).substring(0, 60)}, {"redoLabel", juce::String(s.redoLabel()).substring(0, 60)}});
 }
@@ -81,7 +101,7 @@ juce::var EditorBridge::document() const {
     juce::Array<juce::var> paths;
     for(int o=0;o<=verbp::kMaxSources;++o){auto p=proc.getMovementPath(o);juce::Array<juce::var> pts;for(auto& q:p.points)pts.add(array({q[0],q[1],q[2]}));auto po=obj({{"points",pts},{"enabled",p.enabled},{"closed",p.closed},{"smooth",p.smooth},{"orient",p.orient},{"laps",p.laps}});if(p.endless)po.getDynamicObject()->setProperty("endless",true);if(p.endless||p.endlessPeriodS!=verbp::kDefaultEndlessPeriodS)po.getDynamicObject()->setProperty("endlessPeriodS",p.endlessPeriodS);if(p.lookAt){po.getDynamicObject()->setProperty("lookAt",true);if(p.lookPoint)po.getDynamicObject()->setProperty("lookPos",array({p.lookPos[0],p.lookPos[1],p.lookPos[2]}));else if(p.lookTarget>=0)po.getDynamicObject()->setProperty("lookTarget",p.lookTarget);}if(p.orientOffset!=0.0)po.getDynamicObject()->setProperty("orientOffset",p.orientOffset);if(p.group>=0)po.getDynamicObject()->setProperty("group",p.group);if(p.start!=0.0)po.getDynamicObject()->setProperty("start",p.start);if(p.end!=100.0)po.getDynamicObject()->setProperty("end",p.end);bool anyTime=false;for(const auto& t:p.times)if(t.has_value()){anyTime=true;break;}if(anyTime&&p.times.size()==p.points.size()){juce::Array<juce::var> ts;for(const auto& t:p.times)ts.add(t.has_value()?juce::var(*t):juce::var());po.getDynamicObject()->setProperty("times",ts);}bool anyEase=false;for(auto e:p.easings)if(e!=verbp::PathEasing::Linear){anyEase=true;break;}if(anyEase&&p.easings.size()==p.points.size()){juce::Array<juce::var> es;for(auto e:p.easings){const char* en="linear";if(e==verbp::PathEasing::EaseIn)en="easeIn";else if(e==verbp::PathEasing::EaseOut)en="easeOut";else if(e==verbp::PathEasing::EaseInOut)en="easeInOut";es.add(juce::String(en));}po.getDynamicObject()->setProperty("easings",es);}if(!p.azKeys.empty()){juce::Array<juce::var> aks;for(const auto& k:p.azKeys){const char* en="linear";if(k.easing==verbp::AzimuthEasing::EaseIn)en="easeIn";else if(k.easing==verbp::AzimuthEasing::EaseOut)en="easeOut";else if(k.easing==verbp::AzimuthEasing::EaseInOut)en="easeInOut";else if(k.easing==verbp::AzimuthEasing::Hold)en="hold";aks.add(obj({{"t",k.t},{"az",k.azDeg},{"easing",juce::String(en)}}));}po.getDynamicObject()->setProperty("azKeys",aks);}if(!p.lfo.isDefault()){po.getDynamicObject()->setProperty("lfo",obj({{"enabled",p.lfo.enabled},{"shape",juce::String(verbp::lfoShapeName(p.lfo.shape))},{"rateHz",p.lfo.rateHz},{"depth",p.lfo.depth},{"phaseDeg",p.lfo.phaseDeg},{"seed",(int)p.lfo.seed}}));}if(!p.wander.isDefault()){po.getDynamicObject()->setProperty("wander",obj({{"enabled",p.wander.enabled},{"ampHorizM",p.wander.ampHorizM},{"ampVertM",p.wander.ampVertM},{"rateHz",p.wander.rateHz},{"smoothness",p.wander.smoothness},{"pinEnds",p.wander.pinEnds},{"horizOnly",p.wander.horizOnly},{"seed",(int)p.wander.seed}}));}if(p.follow.active()){po.getDynamicObject()->setProperty("follow",obj({{"target",p.follow.target},{"offset",array({p.follow.offset[0],p.follow.offset[1],p.follow.offset[2]})},{"followWander",p.follow.followWander},{"frame",juce::String("path")}}));}paths.add(po);}
     auto doc = obj({{"paths",paths},{"sceneName", proc.getSceneName()}, {"scene", sceneJson(scene, proc.getAutomationRange(), home)}, {"sources", sources}, {"output", obj({{"layout", output.layout}, {"radiusM", output.radius}, {"micPattern", output.micPattern},
-          {"ambisonicsNormalization", output.ambisonicsNormalization}, {"ambisonicsLevelDb", output.ambisonicsLevelDb}})},
+          {"ambisonicsNormalization", output.ambisonicsNormalization}, {"ambisonicsLevelDb", output.ambisonicsLevelDb}, {"dryFoldDown", output.dryFoldDown}})},
         {"tail", obj({{"baseRays", tail.rays}, {"adaptive", tail.adaptive}})}, {"editorFlags", obj({{"navLocked", proc.navigationLocked()}, {"outlinerVisible", proc.outlinerVisible()}, {"mixerCompact", proc.mixerCompactEnabled()}, {"inputMeters", proc.inputMetersEnabled()}, {"keepRouting", proc.keepRoutingEnabled()}, {"keepProcessing", proc.keepProcessingEnabled()},
         {"layerModes", obj({{"walls", layers[0]}, {"floors", layers[1]}, {"ceilings", layers[2]}, {"plates", layers[3]}})}})}});
     if (proc.motionTailEnabled()) doc.getDynamicObject()->setProperty("motionTail", true);
@@ -143,6 +163,21 @@ juce::var EditorBridge::document() const {
     }
     return doc;
 }
+static juce::var stemMeterPeaks(VerbProcessor& proc, bool consume) {
+    juce::Array<juce::var> peaks;
+    for (int bus = 0; bus < VerbProcessor::kStemBusCount; ++bus)
+        peaks.add(proc.webStemPeak(bus, consume));
+    return peaks;
+}
+
+static juce::var stemMeterChannelPeaks(VerbProcessor& proc, bool consume) {
+    juce::Array<juce::var> peaks;
+    for (int bus = 0; bus < VerbProcessor::kStemBusCount; ++bus)
+        peaks.add(juce::var(juce::Array<juce::var>{proc.webStemChannelPeak(bus, 0, consume),
+                                                  proc.webStemChannelPeak(bus, 1, consume)}));
+    return peaks;
+}
+
 juce::var EditorBridge::snapshot() { return snapshotAttempt(2); }
 juce::var EditorBridge::snapshotAttempt(int retries) {
     documentAvailable = true;
@@ -156,13 +191,13 @@ juce::var EditorBridge::snapshotAttempt(int retries) {
     auto params = parameters.snapshot(snapshotTailCurrent); params.getDynamicObject()->setProperty("descriptors", parameters.descriptors());
     auto prefs = preferences.clone(); const auto view = proc.getEditorSession().viewState(); if (view.isObject()) prefs.getDynamicObject()->setProperty("sessionViewState", view);
     auto payload = obj({{"revision", decimal(revision)}, {"sceneSerial", decimal(sceneSerial)}, {"loadSerial", decimal(loadSerial)}, {"capabilities", caps}, {"limits", juce::JSON::parse(limitJson)},
-        {"parameters", params}, {"document", document()}, {"host", host()}, {"load", obj({{"state", loadState}, {"status", proc.getStatus()}, {"tailCurrent", snapshotTailCurrent}})}, {"preferences", prefs},
+        {"parameters", params}, {"document", document()}, {"host", host()}, {"stemPeaks", stemMeterPeaks(proc, false)}, {"stemChannelPeaks", stemMeterChannelPeaks(proc, false)}, {"load", obj({{"state", loadState}, {"status", proc.getStatus()}, {"tailCurrent", snapshotTailCurrent}})}, {"preferences", prefs},
         {"jobs", obj({{"export", obj({{"state", proc.getExportState()}, {"message", proc.getExportMessage()}})}, {"rt60", obj({{"state", proc.getTargetRT60State()}})}, {"analysis", analysisRunning ? obj({{"jobId", analysisId}, {"state", "running"}, {"progress", analysisProgress.load()}}) : juce::var()}})}});
     if (motion != verb::Engine::MotionTailState::Off)
         prop(payload, "load").getDynamicObject()->setProperty("motionTail", motion == verb::Engine::MotionTailState::Ready ? "ready" : "preparing");
     if (retries > 0 && (revision != proc.getRevision() || sceneSerial != proc.getSceneSerial() || loadSerial != proc.getLoadSerial() || loadState != proc.getLoadState())) return snapshotAttempt(retries - 1);
     // Track exactly the serials sent. Even a continuously changing loader will force another snapshot.
-    sentRevision = revision; sentScene = sceneSerial; sentLoad = loadSerial; lastState = loadState; sentHost = hostSignature();
+    sentRevision = revision; sentScene = sceneSerial; sentLoad = loadSerial; lastState = loadState; sentHost = juce::JSON::toString(prop(payload, "host"), true);
     return envelope("snapshot", payload);
 }
 void EditorBridge::emitEvent(juce::var e) {
@@ -209,6 +244,8 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
             replies.add(envelope("event", obj({{"event", "analysis.result"}, {"jobId", resultId}, {"outcome", "done"}, {"result", analysisDescriptor}})));
             if (staleSent) replies.add(envelope("event", obj({{"event", "analysis.stale"}, {"resultId", resultId}, {"stale", true}})));
         } else replies.add(envelope("event", obj({{"event", "analysis.cleared"}})));
+        replies.add(envelope("event", updateStatusToEventJson(updater().status(currentPluginVersion()))));
+        lastUpdateGenSeen = updater().generation();
         return replies;
     }
     if (!ready) return result(error(id, "notReady", "Send hello before commands"));
@@ -229,6 +266,18 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
             return result(error(id, "ioError", "Could not open external URL in the system browser"));
         return result(ack(id));
     }
+    if (op == "app.checkUpdates")
+    {
+        if (payload.hasProperty("force") && !prop(payload, "force").isBool())
+            return result(error(id, "invalid", "force must be a boolean"));
+        const bool force = (bool)payload.getProperty("force", false);
+        updater().requestCheck(currentPluginVersion(), force);
+        const auto ev = updateStatusToEventJson(updater().status(currentPluginVersion()));
+        lastUpdateGenSeen = updater().generation();
+        if (visible)
+            lastEvents["status.update"] = juce::JSON::toString(ev, true);
+        return array({ack(id), envelope("event", ev)});
+    }
     if(op=="output.resetClip"){const auto channel=prop(payload,"channel");if(!channel.isInt()||(int)channel<0||(int)channel>=verbp::kMaxReceivers)return result(error(id,"invalid","Invalid output meter channel"));proc.clearOutputClip((int)channel);return result(ack(id));}
     if (op == "telemetry.subscribe") {
         topics.clear(); if (const auto* a = prop(payload, "topics").getArray()) for (const auto& t : *a) topics.push_back(t.toString()); return result(ack(id));
@@ -246,8 +295,20 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
         const auto patch = prop(payload, "patch");
         if (!patch.isObject() || juce::JSON::toString(patch).getNumBytesAsUTF8() > 16384) return result(error(id, "invalid", "Invalid preferences patch"));
         for (const auto& p : patch.getDynamicObject()->getProperties()) { if (p.name.toString() == "__proto__" || p.name.toString() == "constructor" || p.name.toString() == "prototype" || p.name.toString() == "editorFlags") return result(error(id, "invalid", "Use typed editor.setFlags for document flags")); }
-        for (const auto& p : patch.getDynamicObject()->getProperties()) preferences.getDynamicObject()->setProperty(p.name, p.value.clone());
-        if (preferenceLocation != juce::File()) { preferenceLocation.getParentDirectory().createDirectory(); if (!preferenceLocation.replaceWithText(juce::JSON::toString(preferences))) return result(error(id, "ioError", "Could not write preferences")); }
+        if (patch.hasProperty("sourcesLayout")) {
+            const auto layout = prop(patch, "sourcesLayout");
+            if (!layout.isString() || (layout.toString() != "rows" && layout.toString() != "strips"))
+                return result(error(id, "invalid", "Invalid Sources layout preference"));
+        }
+        if (patch.hasProperty("updateCheckAuto") && !prop(patch, "updateCheckAuto").isBool())
+            return result(error(id, "invalid", "updateCheckAuto must be a boolean"));
+        if (patch.hasProperty("updateDismissedVersion")) {
+            const auto dismissed = prop(patch, "updateDismissedVersion");
+            if (!dismissed.isString() || dismissed.toString().length() > 32)
+                return result(error(id, "invalid", "Invalid updateDismissedVersion preference"));
+        }
+        if (!savePreferences(patch)) return result(error(id, "ioError", "Could not write preferences"));
+        if (patch.hasProperty("updateCheckAuto") && (bool)prop(patch, "updateCheckAuto")) autoUpdateChecked = false;
         if (patch.hasProperty("ui") && uiSwitch) uiSwitch(prop(patch, "ui").toString() == "native");
         return array({ack(id), snapshot()});
     }
@@ -276,13 +337,8 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
                     emitEvent(obj({{"event", "status.file"}, {"operation", op}, {"state", "error"}, {"message", "Invalid .verbdir file"}}));
                 } else {
                     const auto parent = file.getParentDirectory();
-                    if (parent.isDirectory()) {
-                        preferences.getDynamicObject()->setProperty("lastDirectivityDir", parent.getFullPathName());
-                        if (preferenceLocation != juce::File()) {
-                            preferenceLocation.getParentDirectory().createDirectory();
-                            preferenceLocation.replaceWithText(juce::JSON::toString(preferences));
-                        }
-                    }
+                    if (parent.isDirectory())
+                        savePreferences(obj({{"lastDirectivityDir", parent.getFullPathName()}}));
                     const auto sources = proc.getSources();
                     const double curAmt = (srcIndex >= 0 && srcIndex < (int)sources.size()) ? sources[(size_t)srcIndex].instrumentAmount : 1.0;
                     const juce::String customName = parsed.name.empty() ? file.getFileNameWithoutExtension() : juce::String(parsed.name);
@@ -326,9 +382,45 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
     if (r.ok || r.resync) replies.add(snapshot()); // authoritative canonical state; includes list reindex/load/undo changes
     return replies;
 }
-void EditorBridge::suspend() { visible = false; proc.setWebMetersActive(false); parameters.endAll(); proc.getEditorSession().abortTransaction(); }
-void EditorBridge::setPreferenceLocation(const juce::File& f) { preferenceLocation = f; if (f.existsAsFile()) { const auto p = juce::JSON::parse(f); if (p.isObject()) preferences = p; } }
-void EditorBridge::windowSize(int w, int h) { preferences.getDynamicObject()->setProperty("windowWidth", std::clamp(w, 900, 2600)); preferences.getDynamicObject()->setProperty("windowHeight", std::clamp(h, 600, 1800)); }
+void EditorBridge::suspend() { visible = false; visibleSinceMs = -1.0; proc.setWebMetersActive(false); parameters.endAll(); proc.getEditorSession().abortTransaction(); }
+void EditorBridge::setPreferenceLocation(const juce::File& f) {
+    preferenceLocation = f;
+    if (f.existsAsFile()) {
+        const auto p = juce::JSON::parse(f);
+        if (p.isObject()) preferences = p;
+    }
+    if (f != juce::File())
+        updater().setCacheFile(f.getSiblingFile("update-cache.json"), currentPluginVersion());
+}
+bool EditorBridge::savePreferences(const juce::var& patch) {
+    auto next = preferences.clone();
+    if (preferenceLocation.existsAsFile()) {
+        auto saved = juce::JSON::parse(preferenceLocation);
+        // Other open instances may have edited the same user preference file.
+        if (saved.isObject()) next = std::move(saved);
+    }
+    auto* target = next.getDynamicObject();
+    if (windowSizeChanged) {
+        target->setProperty("windowWidth", prop(preferences, "windowWidth"));
+        target->setProperty("windowHeight", prop(preferences, "windowHeight"));
+    }
+    for (const auto& entry : patch.getDynamicObject()->getProperties())
+        target->setProperty(entry.name, entry.value.clone());
+    if (preferenceLocation != juce::File()) {
+        preferenceLocation.getParentDirectory().createDirectory();
+        if (!preferenceLocation.replaceWithText(juce::JSON::toString(next))) return false;
+    }
+    preferences = std::move(next);
+    windowSizeChanged = false;
+    return true;
+}
+void EditorBridge::windowSize(int w, int h) {
+    const auto width = std::clamp(w, 900, 2600), height = std::clamp(h, 600, 1800);
+    if (preferredSize() == std::make_pair(width, height)) return;
+    preferences.getDynamicObject()->setProperty("windowWidth", width);
+    preferences.getDynamicObject()->setProperty("windowHeight", height);
+    windowSizeChanged = true;
+}
 std::pair<int, int> EditorBridge::preferredSize() const { return {std::clamp((int)preferences.getProperty("windowWidth", 1280), 900, 2600), std::clamp((int)preferences.getProperty("windowHeight", 800), 600, 1800)}; }
 juce::File EditorBridge::directivityInitialDir(bool createDefault) const {
     const auto saved = preferences.getProperty("lastDirectivityDir", juce::var()).toString().trim();
@@ -405,7 +497,8 @@ void EditorBridge::tick(bool isVisible, double now) {
     if (!documentAvailable && proc.getLoadState() != 2) return;
     const bool resumed = !visible; visible = true;
     checkAnalysisRoom();
-    if (resumed) { lastEvents.clear(); lastDiagnostics.reset(); lastMeterSent = -1e20; }
+    if (resumed) { lastEvents.clear(); lastDiagnostics.reset(); lastMeterSent = -1e20; visibleSinceMs = now; }
+    pollUpdateStatus(now);
     const auto wants = [&](const char* topic) { return std::find(topics.begin(), topics.end(), juce::String(topic)) != topics.end(); };
     proc.setWebMetersActive(wants("meters"));
     const bool paramChanged = parameters.changed();
@@ -425,7 +518,7 @@ void EditorBridge::tick(bool isVisible, double now) {
     if (wants("meters") && now - lastMeters >= 1000.0 / 30.0) {
         juce::Array<juce::var> outputs,rms,clips;const int count=std::min(verbp::kMaxReceivers,proc.hostOutputChannels());
         for(int ch=0;ch<count;++ch){outputs.add(proc.takeWebOutputPeak(ch));rms.add(lastAudioActivity>=0&&now-lastAudioActivity>250?0.f:proc.outputRms(ch));clips.add(proc.outputClipped(ch));}
-        emitEvent(obj({{"event","meters.output"},{"seq",(int)(meterSeq++ & 0x7fffffff)},{"outputChannels",count},{"peaks",outputs},{"rms",rms},{"clips",clips}}));
+        emitEvent(obj({{"event","meters.output"},{"seq",(int)(meterSeq++ & 0x7fffffff)},{"outputChannels",count},{"peaks",outputs},{"rms",rms},{"clips",clips},{"stemPeaks",stemMeterPeaks(proc, true)},{"stemChannelPeaks",stemMeterChannelPeaks(proc, true)}}));
         lastMeters = now; juce::Array<juce::var> peaks; const int n = proc.hostInputChannels(); for (int i = 0; i < n; ++i) peaks.add(proc.takeWebInputPeak(i));
         const bool audible = std::any_of(peaks.begin(), peaks.end(), [](const juce::var& p) { return (double)p > 1e-5; });
         if (audible || now - lastMeterSent >= 1000) { lastMeterSent = now; emitEvent(obj({{"event", "meters.input"}, {"seq", (int)(meterSeq++ & 0x7fffffff)}, {"hostInputChannels", n}, {"peaks", peaks}})); }
@@ -801,5 +894,80 @@ bool EditorBridge::isAllowedExternalUrl(const juce::String& url)
         || lower == "send.monobank.ua"
         || lower == "github.com"
         || lower == "bodzijun.github.io";
+}
+
+juce::String EditorBridge::currentPluginVersion()
+{
+    return juce::String(VERB_WEB_PLUGIN_VERSION);
+}
+
+UpdateCheckerEngine& EditorBridge::updater()
+{
+    return customUpdater != nullptr ? *customUpdater : sharedUpdater->engine;
+}
+
+const UpdateCheckerEngine& EditorBridge::updater() const
+{
+    return customUpdater != nullptr ? *customUpdater : sharedUpdater->engine;
+}
+
+void EditorBridge::setUpdateFetcher(UpdateFetcher fn)
+{
+    if (!customUpdater)
+    {
+        customUpdater = std::make_unique<UpdateCheckerEngine>();
+        if (preferenceLocation != juce::File())
+            customUpdater->setCacheFile(preferenceLocation.getSiblingFile("update-cache.json"), currentPluginVersion());
+    }
+    customUpdater->setFetcher(std::move(fn));
+    autoUpdateChecked = false;
+    lastUpdateGenSeen = 0;
+}
+
+void EditorBridge::setUpdateClock(UpdateClock fn)
+{
+    if (!customUpdater)
+    {
+        customUpdater = std::make_unique<UpdateCheckerEngine>();
+        if (preferenceLocation != juce::File())
+            customUpdater->setCacheFile(preferenceLocation.getSiblingFile("update-cache.json"), currentPluginVersion());
+    }
+    customUpdater->setClock(std::move(fn));
+    autoUpdateChecked = false;
+    lastUpdateGenSeen = 0;
+}
+
+void EditorBridge::setUpdateManifestUrl(const juce::String& url)
+{
+    if (!customUpdater)
+    {
+        customUpdater = std::make_unique<UpdateCheckerEngine>();
+        if (preferenceLocation != juce::File())
+            customUpdater->setCacheFile(preferenceLocation.getSiblingFile("update-cache.json"), currentPluginVersion());
+    }
+    customUpdater->setManifestUrl(url);
+}
+
+bool EditorBridge::isUpdateCheckInFlight() const
+{
+    return updater().isInFlight();
+}
+
+void EditorBridge::pollUpdateStatus(double nowMs)
+{
+    const bool autoEnabled = (bool)preferences.getProperty("updateCheckAuto", true);
+    const bool allowAuto = autoEnabled && (preferenceLocation != juce::File() || customUpdater != nullptr);
+    const double delayMs = customUpdater != nullptr ? 0.0 : 1500.0;
+    if (!autoUpdateChecked && allowAuto && visibleSinceMs >= 0.0 && (nowMs - visibleSinceMs) >= delayMs)
+    {
+        autoUpdateChecked = true;
+        updater().requestCheck(currentPluginVersion(), false);
+    }
+    const uint64_t gen = updater().generation();
+    if (gen != lastUpdateGenSeen)
+    {
+        lastUpdateGenSeen = gen;
+        emitEvent(updateStatusToEventJson(updater().status(currentPluginVersion())));
+    }
 }
 } // namespace verbweb

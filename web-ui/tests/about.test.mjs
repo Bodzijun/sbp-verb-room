@@ -20,7 +20,7 @@ test('G10 unit: about-data sponsors/links and mock app.openExternal allow-list',
   assert.equal(PLUGIN_INFO.name, 'Verb Room');
   assert.equal(PLUGIN_INFO.tagline, 'Physically based room reverb for moving sources and listener');
   assert.match(PLUGIN_INFO.license, /AGPLv3.*Built with JUCE/);
-  assert.equal(WHATS_NEW_VERSION, '0.4.0');
+  assert.equal(WHATS_NEW_VERSION, '0.5.0');
   assert.ok(WHATS_NEW.length >= 6);
   assert.ok(TIPS.length >= 5);
   assert.equal(SUPPORT.kofi.url, 'https://ko-fi.com/s/405ebacfcc');
@@ -209,10 +209,11 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
     assert.match(aboutAudit.fullText, /Verb Room/);
     assert.match(aboutAudit.fullText, /Physically based room reverb for moving sources and listener/);
     assert.match(aboutAudit.fullText, /AGPLv3 · Built with JUCE/);
-    assert.match(aboutAudit.fullText, /What's new in 0\.4\.0/);
-    assert.match(aboutAudit.fullText, /Motion updates the room response/);
-    assert.match(aboutAudit.fullText, /trigger zones to drive Mod Out/);
-    assert.match(aboutAudit.fullText, /render stems with Source Solo/);
+    assert.match(aboutAudit.fullText, /What's new in 0\.5\.0/);
+    assert.match(aboutAudit.fullText, /Four output stem buses \(Out 1–4\)/);
+    assert.match(aboutAudit.fullText, /Dry Fold down mode/);
+    assert.match(aboutAudit.fullText, /Rows and Strips views/);
+    assert.match(aboutAudit.fullText, /Built-in update notifications/);
     assert.match(aboutAudit.fullText, /Creative mode/);
     assert.match(aboutAudit.fullText, /Bake path/);
     assert.match(aboutAudit.fullText, /Record automation/);
@@ -421,6 +422,151 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
       await page.locator('dialog.about-dialog .about-close-icon').click();
       await page.locator('dialog.about-dialog').waitFor({ state: 'hidden' });
     }
+
+    // Update notification UI: warm amber header highlight, dialog Updates card, Download, Skip/Remind, Auto toggle, Check now
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.evaluate(() => {
+      window.verbRoom.bridge.setMockUpdate({
+        state: 'available',
+        latestVersion: '0.6.0',
+        url: 'https://bodzijun.github.io/sbp-verb-room/#download',
+        notes: [
+          'Faster room rebuilds.',
+          'Improved update notifications.',
+        ],
+        checkedAtEpochS: 1735689600,
+      });
+    });
+    await page.waitForSelector('[data-about-btn].has-update[data-update-available="true"]');
+    const mainAmber = await page.evaluate(() => {
+      const hdr = document.querySelector('#app > .header');
+      const btn = hdr?.querySelector('[data-about-btn]');
+      const st = btn ? getComputedStyle(btn) : null;
+      return {
+        hasClass: Boolean(btn?.classList.contains('has-update')),
+        attr: btn?.getAttribute('data-update-available'),
+        ariaLabel: btn?.getAttribute('aria-label'),
+        ariaDesc: btn?.getAttribute('aria-description'),
+        borderColor: st?.borderColor || '',
+        color: st?.color || '',
+        overflow: hdr ? hdr.scrollWidth - hdr.clientWidth : 999,
+      };
+    });
+    assert.equal(mainAmber.hasClass, true);
+    assert.equal(mainAmber.attr, 'true');
+    assert.equal(mainAmber.ariaLabel, 'About');
+    assert.match(mainAmber.ariaDesc || '', /0\.6\.0/);
+    assert.ok(mainAmber.overflow <= 1, `Main header overflow with update badge at 1280x800: ${mainAmber.overflow}`);
+    await page.screenshot({ path: path.join(SHOTS_DIR, '06-header-update-amber.png') });
+
+    for (const [w, h] of [[1100, 560], [900, 560]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const tightHdr = await page.evaluate((vw) => {
+        const hdr = document.querySelector('#app > .header');
+        const btn = hdr?.querySelector('[data-about-btn]');
+        const r = btn.getBoundingClientRect();
+        return {
+          hasClass: btn.classList.contains('has-update'),
+          overflow: hdr.scrollWidth - hdr.clientWidth,
+          inView: r.left >= 0 && r.right <= vw + 0.5,
+        };
+      }, w);
+      assert.equal(tightHdr.hasClass, true);
+      assert.ok(tightHdr.overflow <= 1, `Header overflow with update badge at ${w}x${h}: ${tightHdr.overflow}`);
+      assert.equal(tightHdr.inView, true, `Header About button clipped with update badge at ${w}x${h}`);
+    }
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole('button', { name: /Edit room/i }).click();
+    await page.waitForSelector('.edit-header');
+    const editAmber = await page.evaluate(() => {
+      const hdr = document.querySelector('.edit-header');
+      const btn = hdr?.querySelector('[data-about-btn]');
+      return {
+        hasClass: Boolean(btn?.classList.contains('has-update')),
+        overflow: hdr ? hdr.scrollWidth - hdr.clientWidth : 999,
+      };
+    });
+    assert.equal(editAmber.hasClass, true, 'Edit header About button must also highlight on available update');
+    assert.ok(editAmber.overflow <= 1, `Edit header overflow with update badge: ${editAmber.overflow}`);
+    await page.getByRole('button', { name: /Done/i }).click();
+    await page.waitForSelector('.header:not(.edit-header)');
+
+    await page.getByRole('button', { name: 'About' }).click();
+    await page.waitForSelector('dialog.about-dialog[open]');
+    const updateDialogAudit = await page.evaluate(() => {
+      const d = document.querySelector('dialog.about-dialog[open]');
+      const sec = d.querySelector('[data-about-updates]');
+      const scroll = d.querySelector('.about-scroll');
+      const autoBtn = d.querySelector('[data-update-auto]');
+      const textEls = [sec, ...sec.querySelectorAll('h3, p, li, span, button')];
+      const smallFonts = textEls
+        .filter(el => el.offsetParent !== null && getComputedStyle(el).display !== 'none')
+        .map(el => ({ tag: el.tagName, cls: el.className, size: parseFloat(getComputedStyle(el).fontSize) }))
+        .filter(x => x.size < 11);
+      return {
+        isAvailable: sec?.classList.contains('is-available'),
+        pill: d.querySelector('[data-update-pill]')?.textContent?.trim(),
+        statusText: d.querySelector('[data-update-status-text]')?.textContent?.trim(),
+        text: sec?.textContent || '',
+        anchorCount: d.querySelectorAll('a[href]').length,
+        horizOverflow: scroll.scrollWidth - scroll.clientWidth,
+        autoChecked: autoBtn?.getAttribute('aria-checked'),
+        downloadLabel: d.querySelector('[data-update-download]')?.textContent?.trim(),
+        dismissLabel: d.querySelector('[data-update-dismiss]')?.textContent?.trim(),
+        smallFonts,
+      };
+    });
+    assert.equal(updateDialogAudit.isAvailable, true);
+    assert.equal(updateDialogAudit.pill, 'v0.6.0 available');
+    assert.match(updateDialogAudit.statusText || '', /v0\.6\.0 is available/);
+    assert.match(updateDialogAudit.text, /Faster room rebuilds\./);
+    assert.match(updateDialogAudit.text, /Improved update notifications\./);
+    assert.equal(updateDialogAudit.anchorCount, 0);
+    assert.ok(updateDialogAudit.horizOverflow <= 1, `About scroll overflow with update card: ${updateDialogAudit.horizOverflow}`);
+    assert.equal(updateDialogAudit.autoChecked, 'true');
+    assert.equal(updateDialogAudit.downloadLabel, 'Download v0.6.0');
+    assert.equal(updateDialogAudit.dismissLabel, 'Skip v0.6.0');
+    assert.deepEqual(updateDialogAudit.smallFonts, [], `Fonts < 11px inside Updates section: ${JSON.stringify(updateDialogAudit.smallFonts)}`);
+
+    await page.screenshot({ path: path.join(SHOTS_DIR, '07-about-update-available.png') });
+
+    await page.evaluate(() => { window.__extCalls = []; });
+    await page.click('dialog.about-dialog [data-update-download]');
+    const downloadExt = await page.evaluate(() => window.__extCalls);
+    assert.deepEqual(downloadExt, ['https://bodzijun.github.io/sbp-verb-room/#download']);
+
+    await page.click('dialog.about-dialog [data-update-dismiss]');
+    await page.waitForFunction(() => window.verbRoom?.store?.state?.preferences?.updateDismissedVersion === '0.6.0');
+    const afterDismiss = await page.evaluate(() => ({
+      btnHasUpdate: document.querySelector('[data-about-btn]')?.classList.contains('has-update'),
+      dismissLabel: document.querySelector('dialog.about-dialog [data-update-dismiss]')?.textContent?.trim(),
+      secDismissed: document.querySelector('dialog.about-dialog [data-about-updates]')?.classList.contains('is-dismissed'),
+    }));
+    assert.equal(afterDismiss.btnHasUpdate, false);
+    assert.equal(afterDismiss.dismissLabel, 'Remind me');
+    assert.equal(afterDismiss.secDismissed, true);
+
+    await page.click('dialog.about-dialog [data-update-dismiss]');
+    await page.waitForFunction(() => window.verbRoom?.store?.state?.preferences?.updateDismissedVersion === '');
+    const afterRemind = await page.evaluate(() => ({
+      btnHasUpdate: document.querySelector('[data-about-btn]')?.classList.contains('has-update'),
+      dismissLabel: document.querySelector('dialog.about-dialog [data-update-dismiss]')?.textContent?.trim(),
+    }));
+    assert.equal(afterRemind.btnHasUpdate, true);
+    assert.equal(afterRemind.dismissLabel, 'Skip v0.6.0');
+
+    await page.click('dialog.about-dialog [data-update-auto]');
+    await page.waitForFunction(() => window.verbRoom?.store?.state?.preferences?.updateCheckAuto === false);
+    assert.equal(await page.getAttribute('dialog.about-dialog [data-update-auto]', 'aria-checked'), 'false');
+    await page.click('dialog.about-dialog [data-update-auto]');
+    await page.waitForFunction(() => window.verbRoom?.store?.state?.preferences?.updateCheckAuto === true);
+    assert.equal(await page.getAttribute('dialog.about-dialog [data-update-auto]', 'aria-checked'), 'true');
+
+    await page.click('dialog.about-dialog [data-update-check]');
+    await page.waitForFunction(() => window.verbRoom?.bridge?.audit?.some(a => a.direction === 'out' && a.message?.kind === 'command' && a.message?.payload?.op === 'app.checkUpdates' && a.message?.payload?.force === true));
 
     // Dynamic pluginVersion verification (never hardcoded)
     const verPage = await context.newPage();

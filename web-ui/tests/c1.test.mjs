@@ -193,20 +193,20 @@ test('C1 browser UI: popover pick, Auto, invalid hex, Esc, Inspector dot, and Vi
     assert.equal(cardDotBg, 'rgb(79, 176, 116)');
 
     // Check viewport renders #4fb074 (79, 176, 116) pixels across Plan, Front, Side, 3D
-    const countGreenPixels = () => page.evaluate(() => {
-      const c = document.querySelector('.viewport canvas');
+    const hasGreenPixels = selector => {
+      const c = document.querySelector(selector);
+      if (!c?.width || !c.height) return false;
       const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
       let count = 0;
       for (let i = 0; i < px.length; i += 4) {
-        if (Math.hypot(px[i] - 79, px[i + 1] - 176, px[i + 2] - 116) < 28) count++;
+        if (Math.hypot(px[i] - 79, px[i + 1] - 176, px[i + 2] - 116) < 28 && ++count >= 20) return true;
       }
-      return count;
-    });
+      return false;
+    };
     for (const view of ['Plan', 'Front', 'Side', '3D']) {
       await page.getByRole('button', { name: view, exact: true }).first().click();
       await page.waitForTimeout(180);
-      const pxCount = await countGreenPixels();
-      assert.ok(pxCount >= 20, `${view} view should draw custom green source (${pxCount} px)`);
+      assert.ok(await page.evaluate(hasGreenPixels, '.viewport > canvas'), `${view} view should draw custom green source`);
     }
 
     // Check Edit room Inspector header dot as well
@@ -214,7 +214,8 @@ test('C1 browser UI: popover pick, Auto, invalid hex, Esc, Inspector dot, and Vi
     await page.waitForSelector('.edit-inspector .obj-title .source-color-dot');
     const editDotBg = await page.locator('.edit-inspector .obj-title .source-color-dot').evaluate(e => getComputedStyle(e).backgroundColor);
     assert.equal(editDotBg, 'rgb(79, 176, 116)');
-    assert.ok(await countGreenPixels() >= 20, 'Edit viewport draws custom green source');
+    // The inspector is mounted before the resized viewport has painted its next frame.
+    await page.waitForFunction(hasGreenPixels, '.edit-layout .viewport > canvas', { timeout: 5000 });
 
     await page.getByRole('button', { name: '✓ Done', exact: true }).click();
     await page.waitForSelector('.mixer');

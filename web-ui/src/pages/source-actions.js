@@ -11,10 +11,10 @@ export function sumState(sources) {
   return 'off';
 }
 
-export function planSourceFormat(sources, format, available, maxPoints) {
+export function planSourceFormat(sources, format, available, maxPoints, unavailable = []) {
   const proposed = sources.map(source => ({ ...source, format }));
   const points = list => list.reduce((total, source) => total + pointCount(source), 0);
-  const fullRoute = autoNumberSources(proposed, available);
+  const fullRoute = autoNumberSources(proposed, available, unavailable);
   const excessPoints = Math.max(0, points(proposed) - maxPoints);
 
   function place(indices) {
@@ -26,7 +26,7 @@ export function planSourceFormat(sources, format, available, maxPoints) {
     const reserved = retained.map(source => [source.firstIn, source.firstIn + channels(source)])
       .sort(([a], [b]) => a - b);
     if (reserved.some(([start], index) => index > 0 && start < reserved[index - 1][1])) return null;
-    const route = autoNumberSources(moving, available, reserved);
+    const route = autoNumberSources(moving, available, [...reserved, ...unavailable].sort(([a], [b]) => a - b));
     if (route.skippedSources) return null;
     return route.assignments.map(({ index, firstIn }) => ({ index: indices[index], firstIn }));
   }

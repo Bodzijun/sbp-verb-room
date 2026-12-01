@@ -1,4 +1,5 @@
-import { element } from './dom.js';
+import { button, element } from './dom.js';
+import { toNormalised } from '../bridge/parameters.js';
 export function meters(store) {
   const root = element('div', { className: 'meters', 'aria-label': `Input meters.${store.mode === 'mock' ? ' Synthetic mock telemetry.' : ''}` });
   let levels = [], holds = [], last = performance.now();
@@ -15,26 +16,47 @@ export function meters(store) {
   };
   const off = store.subscribe(update); root.dispose = off; return root;
 }
-// Horizontal DAW-style level meter per source row: bar follows the loudest host
-// input scaled by source gain and muted/solo gate (matches PluginProcessor.cpp).
 const dbFill = v => `${Math.max(0, Math.min(1, (20 * Math.log10(Math.max(1e-9, v)) + 60) / 60)) * 100}%`;
+
+export const outName = bus => `OUT ${bus + 1}`;
+export const outColour = bus => `--out-colour:var(--out-${bus + 1})`;
+const mixerTicks = [-60, -48, -36, -24, -18, -12, -6, -3, 0, 6, 12];
+const dbLabel = db => db < 0 ? `−${-db}` : db > 0 ? `+${db}` : '0';
+const meterPosition = db => Math.max(0, Math.min(1, (db + 60) / 72));
+const peakPosition = peak => `${100 * meterPosition(20 * Math.log10(peak))}%`;
+const peakLabel = peak => {
+  if (peak <= 0) return '−∞';
+  const db = (20 * Math.log10(peak)).toFixed(1);
+  return Number(db) > 0 ? `+${db}` : db.replace(/^-/,'−');
+};
+
+export function mixerScale(vertical, descriptor, name = descriptor ? 'Gain scale in dB' : 'Peak scale in dBFS') {
+  return element('div', {
+    className: `mixer-scale ${vertical ? 'vertical' : 'horizontal'}`,
+    title: `${name} · ${mixerTicks.map(dbLabel).join(' / ')}`,
+    'aria-hidden': 'true'
+  }, mixerTicks.map(db => {
+    const position = descriptor ? toNormalised(descriptor, db) : meterPosition(db);
+    return element('span', { className: db === 0 ? 'unity' : '', 'data-db': db,
+      style: `--tick:${position * 100}%`, text: dbLabel(db) });
+  }));
+}
+
+export function sourceIsGated(values, count, index) {
+  const on = (i, flag) => Number(values?.[`s${i + 1}${flag}`]) >= 0.5;
+  if (on(index, 'mute')) return true;
+  if (on(index, 'solo')) return false;
+  for (let i = 0; i < count; i++) if (on(i, 'solo')) return true;
+  return false;
+}
 export function sourcePostGain(values, count, index) {
-  const v = values || {};
-  let anySolo = false;
-  for (let i = 0; i < count; i++) {
-    const solo = v[`s${i + 1}solo`];
-    if (solo === true || Number(solo) >= 0.5) { anySolo = true; break; }
-  }
-  const mute = v[`s${index + 1}mute`], solo = v[`s${index + 1}solo`];
-  const muted = mute === true || Number(mute) >= 0.5;
-  const soloed = solo === true || Number(solo) >= 0.5;
-  if (muted || (anySolo && !soloed)) return 0;
-  const db = Number(v[`s${index + 1}g`] ?? 0);
+  if (sourceIsGated(values, count, index)) return 0;
+  const db = Number(values?.[`s${index + 1}g`] ?? 0);
   return db > -60 ? Math.pow(10, db / 20) : 0;
 }
-// Source meter modes: 'peak' = instant attack, fast fall (~26 dB/s), hold marker 1.2 s then fast fall;
+// Source meter modes: 'peak' = instant attack, fast fall (~26 dB/s), hold marker 1.2 s then slow fall;
 // 'smooth' = the previous slow ballistics (~11 dB/s fall, slow hold).
-export const METER_MODES = { peak: { label: 'Peak', fall: 0.74, holdMs: 1200, holdFall: 0.6 }, smooth: { label: 'Smooth', fall: 0.88, holdMs: 0, holdFall: 0.985 } };
+export const METER_MODES = { peak: { label: 'Peak', fall: 0.74, holdMs: 1200, holdFall: 0.96 }, smooth: { label: 'Smooth', fall: 0.88, holdMs: 0, holdFall: 0.985 } };
 const MODE_KEY = 'verbroom.meterMode';
 let meterMode = 'peak';
 try { const saved = globalThis.localStorage?.getItem(MODE_KEY); if (saved && METER_MODES[saved]) meterMode = saved; } catch { /* storage unavailable */ }
@@ -46,29 +68,121 @@ export function stepSourceMeter(n, peak, dt, now, mode = meterMode) {
   if (peak >= n.hold) { n.hold = peak; n.holdAt = now; }
   else if (!m.holdMs || now - (n.holdAt || 0) >= m.holdMs) n.hold = Math.max(peak, n.hold * Math.pow(m.holdFall, k));
 }
-export function sourceMeters(store, ranges) {
-  const nodes = ranges.map(([first, count]) => ({ first, count, level: 0, hold: 0, holdAt: 0, gain: 1, root: element('div', { className: 'hmeter', title: `Input ${first + 1}${count > 1 ? `–${first + count}` : ''} · post-gain peak, −60…0 dB${store.mode === 'mock' ? ' (synthetic)' : ''}` }, [element('i'), element('b')]) }));
-  let last = performance.now();
-  const off = store.subscribe(({ reason }) => {
-    if (reason !== 'meters.input' && reason !== 'parameters' && reason !== 'patch' && reason !== 'snapshot') return;
-    const event = store.telemetry['meters.input']; if (!event) return;
-    const now = performance.now(), dt = Math.max(0, now - last); last = now;
-    const values = store.state?.parameters?.values;
-    nodes.forEach((n, index) => {
-      const gain = sourcePostGain(values, nodes.length, index);
-      if (gain < n.gain) {
-        const ratio = n.gain > 0 ? gain / n.gain : 0;
-        n.level *= ratio; n.hold *= ratio;
-      }
-      n.gain = gain;
-      let peak = 0; for (let c = 0; c < n.count; c++) peak = Math.max(peak, event.peaks[n.first + c] || 0);
-      peak *= gain;
-      stepSourceMeter(n, peak, dt, now);
-      n.root.firstChild.style.left = dbFill(n.level); n.root.lastChild.style.left = dbFill(n.hold);
-      n.root.lastChild.hidden = n.hold < .001;
-    });
+const meterMemory = new WeakMap();
+function mixerMeter(store, key, signature, name, count, vertical, enabled = true) {
+  const memory = meterMemory.get(store) ?? new Map();
+  meterMemory.set(store, memory);
+  let frame = memory.get(key);
+  if (frame?.signature !== signature) {
+    frame = { signature, last: performance.now(), sample: null, gain: null, clipped: false,
+      channels: Array.from({ length: count }, () => ({ level: 0, hold: 0, holdAt: 0 })) };
+    memory.set(key, frame);
+  }
+
+  const bars = frame.channels.map((_, i) => {
+    const mask = element('i'), hold = element('b');
+    const channel = count === 2 ? ['L', 'R'][i] : '';
+    const node = element('div', { className: 'hmeter', 'data-channel': channel,
+      title: `${name}${channel ? ` · ${channel}` : ''} · dBFS` }, [mask, hold]);
+    return { node, mask, hold };
   });
-  return { nodes: nodes.map(n => n.root), dispose: off };
+  const readout = element('span', { className: 'mixer-peak', 'aria-label': `${name} peak dBFS` });
+  const reset = button('CLIP', () => {
+    frame.clipped = false;
+    frame.channels.forEach(channel => { channel.hold = 0; channel.holdAt = 0; });
+    paint();
+  }, { className: 'mixer-clip', disabled: !enabled, 'aria-label': `${name} reset clip and peak hold`,
+    'data-focus-key': `clip-${key}`, title: 'Click to reset clip and peak hold. Clip lights at 0 dBFS.' });
+  const channelLabel = count === 2 ? 'L / R' : 'Peak';
+  const root = element('div', { className: `mixer-meter ${vertical ? 'vertical' : 'horizontal'}`,
+    title: `${name} · ${channelLabel} · dBFS${store.mode === 'mock' ? ' (synthetic)' : ''}` }, [
+    element('div', { className: 'mixer-meter-tracks', 'aria-hidden': 'true' }, bars.map(bar => bar.node)),
+    element('div', { className: 'mixer-meter-footer' }, [readout, reset])
+  ]);
+  function paint() {
+    const axis = vertical ? 'bottom' : 'left';
+    bars.forEach(({ mask, hold }, i) => {
+      mask.style[axis] = peakPosition(frame.channels[i].level);
+      hold.style[axis] = peakPosition(frame.channels[i].hold);
+      hold.hidden = frame.channels[i].hold < 0.001;
+    });
+    readout.textContent = enabled ? peakLabel(Math.max(...frame.channels.map(channel => channel.hold))) : '—';
+    reset.setAttribute('aria-pressed', String(frame.clipped));
+  }
+  function update(peaks, sample, gain = 1) {
+    if (!enabled || !sample || (frame.sample === sample && frame.gain === gain)) return;
+    const now = performance.now(), dt = Math.max(0, now - frame.last);
+    frame.channels.forEach((channel, i) => {
+      const peak = (peaks[i] || 0) * gain;
+      if (gain < frame.gain) {
+        const ratio = gain / frame.gain;
+        channel.level *= ratio;
+        channel.hold *= ratio;
+      }
+      stepSourceMeter(channel, peak, dt, now);
+      if (peak >= 1) frame.clipped = true;
+    });
+    frame.sample = sample;
+    frame.gain = gain;
+    frame.last = now;
+    paint();
+  }
+  paint();
+  return { root, update };
+}
+
+export function sourceMeters(store, ranges, vertical = false) {
+  const entries = ranges.map(([first, count], index) => {
+    const { inputBusWidth, inputBuses } = store.state.host;
+    const live = Array.from({ length: count }, (_, i) =>
+      inputBuses?.[Math.floor((first + i) / inputBusWidth)] ?? first + i < store.state.host.inputChannels);
+    const meter = mixerMeter(store, `source-${index}`, `${first}:${count}:${live}`,
+      `Source ${index + 1} post-gain peak`, count === 2 ? 2 : 1, vertical);
+    return { first, count, live, ...meter };
+  });
+  const update = ({ reason }) => {
+    if (!['meters.input', 'parameters', 'patch', 'snapshot'].includes(reason)) return;
+    const event = store.telemetry['meters.input'];
+    if (!event) return;
+    entries.forEach((entry, index) => {
+      const peaks = entry.live.map((active, i) => active ? event.peaks[entry.first + i] || 0 : 0);
+      entry.update(entry.count === 2 ? peaks : [Math.max(...peaks)], event,
+        sourcePostGain(store.state.parameters.values, entries.length, index));
+    });
+  };
+  const off = store.subscribe(update);
+  update({ reason: 'meters.input' });
+  return { nodes: entries.map(entry => entry.root), dispose: off };
+}
+
+export function stemMeters(store, vertical = false) {
+  const { host } = store.state;
+  const entries = Array.from({ length: 4 }, (_, bus) => {
+    const enabled = host.stemBuses?.[bus] ?? bus === 0;
+    const name = outName(bus), count = host.outputChannels === 2 ? 2 : 1;
+    const meter = mixerMeter(store, `out-${bus}`, `${host.outputChannels}:${enabled}`, name, count, vertical, enabled);
+    const status = enabled ? `on · ${host.outputChannels} ch` : 'off in host';
+    const note = enabled ? status : `${name} is disabled in the host. Assigned sources play through OUT 1.`;
+    const node = element('div', { className: `stem-meter-channel${enabled ? '' : ' stem-off'}`, style: outColour(bus) }, [
+      element('span', { className: 'stem-name', text: name }),
+      element('span', { className: 'stem-status', text: vertical ? enabled ? `${host.outputChannels} ch` : 'off' : status, title: note, 'aria-label': note }),
+      meter.root
+    ]);
+    return { node, count, update: meter.update };
+  });
+  const paint = data => entries.forEach(({ count, update }, bus) => {
+    const peak = data.stemPeaks?.[bus] ?? 0;
+    update(count === 2 ? data.stemChannelPeaks?.[bus] ?? [peak, peak] : [peak], data);
+  });
+  paint(store.telemetry['meters.output'] ?? store.state);
+  const root = element('div', { className: 'stem-meters', role: 'group', 'aria-label': 'Output bus meters' }, [
+    ...(vertical ? [mixerScale(true)] : []), ...entries.map(entry => entry.node)
+  ]);
+  root.dispose = store.subscribe(({ reason }) => {
+    if (reason === 'meters.output') paint(store.telemetry['meters.output']);
+    else if (reason === 'snapshot' && !store.telemetry['meters.output']) paint(store.state);
+  });
+  return root;
 }
 
 export function outputMeterFrame(previous,event,now) {

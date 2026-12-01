@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(verb VERSION 0.4.0 LANGUAGES C CXX)
+project(verb VERSION 0.5.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
@@ -52,7 +52,11 @@ target_link_libraries(motion_test PRIVATE verbcore)
 
 add_executable(tail_regression src/tail_regression.cpp)
 target_link_libraries(tail_regression PRIVATE verbcore)
+add_executable(engine_groups_test src/engine_groups_test.cpp)
+target_link_libraries(engine_groups_test PRIVATE verbcore)
 enable_testing()
+add_test(NAME engine_groups COMMAND engine_groups_test)
+set_tests_properties(engine_groups PROPERTIES TIMEOUT 900)
 add_test(NAME motion_tail COMMAND motion_test)
 set_tests_properties(motion_tail PROPERTIES TIMEOUT 900)
 add_test(NAME tail_regression COMMAND tail_regression)
@@ -71,6 +75,43 @@ set_tests_properties(quality_test PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_D
 # JUCE plugin (needs MSVC on Windows): cmake -DVERB_BUILD_PLUGIN=ON
 option(VERB_BUILD_PLUGIN "Build the JUCE VST3 plugin" OFF)
 if(VERB_BUILD_PLUGIN)
+  find_package(Git REQUIRED)
+  set(juce_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE")
+  set(juce_stem_patch "${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/juce-8.0.15-verb-stem-layouts.patch")
+  if(NOT EXISTS "${juce_source_dir}/.git")
+    message(FATAL_ERROR "JUCE checkout not found at ${juce_source_dir}. Initialise the JUCE submodule before configuring the plugin.")
+  endif()
+
+  set(juce_apply_patch "${GIT_EXECUTABLE}" apply --ignore-whitespace --whitespace=nowarn)
+  execute_process(
+    COMMAND ${juce_apply_patch} --reverse --check "${juce_stem_patch}"
+    WORKING_DIRECTORY "${juce_source_dir}"
+    RESULT_VARIABLE juce_patch_status
+    OUTPUT_QUIET ERROR_QUIET)
+  if(juce_patch_status STREQUAL "0")
+    message(STATUS "JUCE 8.0.15 stem bus patch already applied")
+  else()
+    execute_process(
+      COMMAND ${juce_apply_patch} --check "${juce_stem_patch}"
+      WORKING_DIRECTORY "${juce_source_dir}"
+      RESULT_VARIABLE juce_patch_status
+      ERROR_VARIABLE juce_patch_error)
+    if(NOT juce_patch_status STREQUAL "0")
+      message(FATAL_ERROR
+        "Cannot apply the Verb Room stem bus patch to ${juce_source_dir}. "
+        "Expected JUCE 8.0.15 (91ad83a), either unmodified or with the complete patch applied.\n${juce_patch_error}")
+    endif()
+    execute_process(
+      COMMAND ${juce_apply_patch} "${juce_stem_patch}"
+      WORKING_DIRECTORY "${juce_source_dir}"
+      RESULT_VARIABLE juce_patch_status
+      ERROR_VARIABLE juce_patch_error)
+    if(NOT juce_patch_status STREQUAL "0")
+      message(FATAL_ERROR "Failed to apply ${juce_stem_patch} to ${juce_source_dir}.\n${juce_patch_error}")
+    endif()
+    message(STATUS "Applied JUCE 8.0.15 stem bus patch")
+  endif()
+
   add_subdirectory(third_party/JUCE)
   add_subdirectory(plugin)
 endif()

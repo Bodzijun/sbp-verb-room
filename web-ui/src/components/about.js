@@ -1,5 +1,6 @@
-import { button, element } from './dom.js';
+import { button, check, element } from './dom.js';
 import {
+  DEFAULT_RELEASES_URL,
   LINKS,
   PLUGIN_INFO,
   SPONSORS,
@@ -144,6 +145,151 @@ export function createAboutDialog({ store, getBridgeMode, getSponsors = () => SP
     element('ul', { className: 'about-list' }, WHATS_NEW.map(item => element('li', { text: item }))),
   ]);
 
+  const updatePill = element('span', { className: 'about-update-pill', 'data-update-pill': 'true', hidden: 'hidden' });
+  const updatesBody = element('div', { className: 'about-updates-body' });
+  const checkUpdatesBtn = button('Check now', () => {
+    store?.command?.({ op: 'app.checkUpdates', force: true });
+  }, {
+    className: 'about-check-updates-btn',
+    'data-update-check': 'true',
+  });
+  const autoUpdatesToggle = check('Check automatically', true, on => {
+    store?.command?.({ op: 'preferences.set', patch: { updateCheckAuto: on } });
+  }, {
+    'data-update-auto': 'true',
+  });
+  autoUpdatesToggle.classList.add('about-update-auto');
+
+  const updatesSection = element('section', {
+    className: 'about-section about-updates',
+    'data-about-updates': 'true',
+    'aria-labelledby': 'about-updates-heading',
+  }, [
+    element('div', { className: 'about-updates-head' }, [
+      element('h3', { id: 'about-updates-heading', text: 'Updates' }),
+      updatePill,
+    ]),
+    updatesBody,
+    element('div', { className: 'about-updates-controls' }, [
+      checkUpdatesBtn,
+      autoUpdatesToggle,
+    ]),
+  ]);
+
+  let lastUpdatesSig = '';
+  const formatCheckedHint = epochS => {
+    if (!Number.isFinite(epochS) || epochS <= 0) return '';
+    try {
+      const d = new Date(epochS * 1000);
+      if (Number.isNaN(d.getTime())) return '';
+      return ` \u00b7 checked ${d.toLocaleDateString()}`;
+    } catch {
+      return '';
+    }
+  };
+  const renderUpdates = (state, update) => {
+    const autoOn = state?.preferences?.updateCheckAuto !== false;
+    const dismissedVer = String(state?.preferences?.updateDismissedVersion || '').trim();
+    const rawVer = state?.capabilities?.pluginVersion;
+    const currentVer = String(update?.currentVersion || rawVer || '0.5.0');
+    const uState = String(update?.state || 'idle');
+    const latestVer = String(update?.latestVersion || '').trim();
+    const downloadUrl = String(update?.url || DEFAULT_RELEASES_URL);
+    const notes = Array.isArray(update?.notes) ? update.notes.map(s => String(s || '').trim()).filter(Boolean).slice(0, 6) : [];
+    const checkedAtEpochS = Number(update?.checkedAtEpochS) || 0;
+    const errText = String(update?.error || '').trim();
+    const sig = JSON.stringify([autoOn, dismissedVer, currentVer, uState, latestVer, downloadUrl, notes, checkedAtEpochS, errText]);
+    if (sig === lastUpdatesSig) return;
+    lastUpdatesSig = sig;
+
+    const activeFocusAttr = document.activeElement?.getAttribute?.('data-update-dismiss') ? 'data-update-dismiss' : null;
+    const isAvailable = uState === 'available' && latestVer.length > 0;
+    const isDismissed = isAvailable && dismissedVer === latestVer;
+
+    updatesSection.classList.toggle('is-available', isAvailable && !isDismissed);
+    updatesSection.classList.toggle('is-dismissed', isDismissed);
+    checkUpdatesBtn.disabled = uState === 'checking';
+    checkUpdatesBtn.textContent = uState === 'checking' ? 'Checking\u2026' : 'Check now';
+    autoUpdatesToggle.setChecked(autoOn);
+
+    if (isAvailable) {
+      updatePill.hidden = false;
+      updatePill.className = isDismissed ? 'about-update-pill' : 'about-update-pill is-amber';
+      updatePill.textContent = `v${latestVer} available`;
+    } else if (uState === 'upToDate') {
+      updatePill.hidden = false;
+      updatePill.className = 'about-update-pill is-ok';
+      updatePill.textContent = 'Up to date';
+    } else if (uState === 'checking') {
+      updatePill.hidden = false;
+      updatePill.className = 'about-update-pill is-amber';
+      updatePill.textContent = 'Checking\u2026';
+    } else if (uState === 'error') {
+      updatePill.hidden = false;
+      updatePill.className = 'about-update-pill is-error';
+      updatePill.textContent = 'Check failed';
+    } else {
+      updatePill.hidden = true;
+      updatePill.className = 'about-update-pill';
+      updatePill.textContent = '';
+    }
+
+    const bodyNodes = [];
+    if (isAvailable) {
+      const lead = isDismissed
+        ? `Verb Room v${latestVer} is available (skipped for header highlight \u00b7 you have v${currentVer}).`
+        : `Verb Room v${latestVer} is available (you have v${currentVer}).`;
+      bodyNodes.push(element('p', { className: 'about-update-text', 'data-update-status-text': 'true', text: lead }));
+      if (notes.length) {
+        bodyNodes.push(element('ul', { className: 'about-list about-update-notes' }, notes.map(item => element('li', { text: item }))));
+      }
+      bodyNodes.push(element('div', { className: 'about-update-actions' }, [
+        button(`Download v${latestVer}`, () => openExternal(downloadUrl), {
+          className: 'about-update-download',
+          'data-update-download': 'true',
+          'data-external-url': downloadUrl,
+        }),
+        makeCopyButton('Copy link', downloadUrl, 'update-release'),
+        button(isDismissed ? 'Remind me' : `Skip v${latestVer}`, () => {
+          store?.command?.({
+            op: 'preferences.set',
+            patch: { updateDismissedVersion: isDismissed ? '' : latestVer },
+          });
+        }, {
+          className: 'about-update-dismiss',
+          'data-update-dismiss': 'true',
+        }),
+      ]));
+    } else if (uState === 'checking') {
+      bodyNodes.push(element('p', { className: 'about-update-text', 'data-update-status-text': 'true', text: 'Checking for updates\u2026' }));
+    } else if (uState === 'upToDate') {
+      bodyNodes.push(element('p', {
+        className: 'about-update-text',
+        'data-update-status-text': 'true',
+        text: `You\u2019re up to date (v${currentVer})${formatCheckedHint(checkedAtEpochS)}.`,
+      }));
+    } else if (uState === 'error') {
+      bodyNodes.push(element('p', {
+        className: 'about-update-text is-error',
+        'data-update-status-text': 'true',
+        text: errText ? `Could not check for updates: ${errText}` : 'Could not check for updates.',
+      }));
+    } else {
+      bodyNodes.push(element('p', {
+        className: 'about-update-text is-muted',
+        'data-update-status-text': 'true',
+        text: autoOn
+          ? 'Automatic checks run in the background once a day.'
+          : 'Automatic update checks are turned off.',
+      }));
+    }
+    updatesBody.replaceChildren(...bodyNodes);
+    if (activeFocusAttr) {
+      const nextBtn = updatesBody.querySelector(`[${activeFocusAttr}]`);
+      if (nextBtn && typeof nextBtn.focus === 'function') nextBtn.focus({ preventScroll: true });
+    }
+  };
+
   const tipsSection = element('section', { className: 'about-section', 'aria-labelledby': 'about-tips' }, [
     element('h3', { id: 'about-tips', text: 'Tips' }),
     element('ul', { className: 'about-list' }, TIPS.map(item => element('li', { text: item }))),
@@ -232,6 +378,7 @@ export function createAboutDialog({ store, getBridgeMode, getSponsors = () => SP
   };
 
   const scrollBody = element('div', { className: 'scroll about-scroll' }, [
+    updatesSection,
     whatsNewSection,
     tipsSection,
     supportSection,
@@ -251,7 +398,7 @@ export function createAboutDialog({ store, getBridgeMode, getSponsors = () => SP
   ]);
   dialog.append(card);
 
-  const sync = (state) => {
+  const sync = (state, update = store?.telemetry?.['status.update']) => {
     const rawVer = state?.capabilities?.pluginVersion;
     const ver = rawVer ? String(rawVer) : '\u2014';
     versionBadge.textContent = rawVer ? `v${ver}` : '\u2014';
@@ -264,6 +411,7 @@ export function createAboutDialog({ store, getBridgeMode, getSponsors = () => SP
       modeBadge.hidden = true;
       modeBadge.textContent = '';
     }
+    renderUpdates(state, update);
     renderSponsors();
   };
 
@@ -284,7 +432,8 @@ export function createAboutDialog({ store, getBridgeMode, getSponsors = () => SP
 
   function open(triggerEl) {
     lastTrigger = triggerEl || document.querySelector('[data-about-btn]') || document.activeElement;
-    sync(store?.state);
+    setStatus('');
+    sync(store?.state, store?.telemetry?.['status.update']);
     if (!dialog.isConnected) document.body.appendChild(dialog);
     if (!dialog.open) dialog.showModal();
     scrollBody.scrollTop = 0;

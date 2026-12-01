@@ -332,16 +332,26 @@ std::vector<verbp::TriggerZone> triggerZonesFromValueTree(const juce::ValueTree&
 
 }  // namespace
 
+juce::AudioProcessor::BusesProperties VerbProcessor::makeBusProperties() {
+    const auto input = juce::AudioChannelSet::stereo();
+    auto buses = BusesProperties().withInput("Sources", input, true);
+    for (int bus = 1; bus < kInputBusCount; ++bus)
+        buses = buses.withInput("Sources " + juce::String(bus + 1), input, false);
+    return buses.withOutput("Out 1", juce::AudioChannelSet::stereo(), true)
+                .withOutput("Out 2", juce::AudioChannelSet::stereo(), false)
+                .withOutput("Out 3", juce::AudioChannelSet::stereo(), false)
+                .withOutput("Out 4", juce::AudioChannelSet::stereo(), false);
+}
+
 VerbProcessor::VerbProcessor()
-    : AudioProcessor(BusesProperties()
-                         .withInput("Sources", juce::AudioChannelSet::discreteChannels(2), true)
-                         .withOutput("Room", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor(makeBusProperties()),
       juce::Thread("Verb scene loader"),
       axisStores(makeRangeStores()),
       apvts(*this, nullptr, "VerbState", makeLayout(axisStores)),
       modMailbox(std::make_unique<verbp::ModRoutesMailbox>()),
       wallMailbox(std::make_unique<verbp::WallSnapshotMailbox>()),
       modProc(std::make_unique<verbp::ModulationProcessor>()) {
+    updateInputBusMapping();
     zoneMailbox = std::make_unique<verbp::TriggerZoneMailbox>();
     zoneTracker = std::make_unique<verbp::TriggerZoneTracker>();
     zoneTracker->reset();
@@ -395,8 +405,52 @@ VerbProcessor::~VerbProcessor() {
 }
 
 bool VerbProcessor::isBusesLayoutSupported(const BusesLayout& l) const {
-    const int nOut = l.getMainOutputChannels(), nIn = l.getMainInputChannels();
-    return nOut >= 1 && nOut <= verbp::kMaxInputChannels && nIn <= verbp::kMaxInputChannels;
+    const auto supported = [](const auto& buses, int busCount) {
+        if (buses.size() != 1 && buses.size() != busCount) return false;
+        const auto& main = buses.getReference(0);
+        if (main.isDisabled()) return false;
+        int total = main.size();
+        for (int bus = 1; bus < buses.size(); ++bus) {
+            const auto& channels = buses.getReference(bus);
+            if (channels.isDisabled()) continue;
+            if (channels != main) return false;
+            total += channels.size();
+        }
+        return total <= verbp::kMaxInputChannels;
+    };
+    return supported(l.inputBuses, kInputBusCount) && supported(l.outputBuses, kStemBusCount);
+}
+
+void VerbProcessor::updateInputBusMapping() {
+    const auto order = verbp::hostToBufferIndices(getChannelLayoutOfBus(true, 0));
+    const int width = static_cast<int>(order.size());
+    uint32_t mask = 0;
+    int packedChannel = 0;
+    inMap.fill(-1);
+    for (int bus = 0; bus < kInputBusCount; ++bus) {
+        if (getChannelCountOfBus(true, bus) == 0) continue;
+        mask |= uint32_t{1} << bus;
+        const int first = getChannelIndexInProcessBlockBuffer(true, bus, 0);
+        for (int ch = 0; ch < width; ++ch) {
+            const int address = bus * width + ch, bufferChannel = first + order[(size_t)ch];
+            detectorMap[(size_t)packedChannel++] = bufferChannel;
+            if (address < verbp::kMaxInputChannels) inMap[(size_t)address] = bufferChannel;
+        }
+    }
+    inputBusLayout.store((static_cast<uint64_t>(width) << 32) | mask, std::memory_order_relaxed);
+}
+
+void VerbProcessor::processorLayoutsChanged() {
+    updateInputBusMapping();
+    unsigned mask = 1;
+    for (int bus = 1; bus < kStemBusCount; ++bus)
+        if (getChannelCountOfBus(false, bus) > 0) mask |= 1u << bus;
+    const unsigned changed = stemBusMask.exchange(mask) ^ mask;
+    for (int bus = 0; bus < kStemBusCount; ++bus) {
+        if (changed & (1u << bus)) stemPeaks[(size_t)bus].store(0.f, std::memory_order_relaxed);
+        for (auto& peak : stemChannelPeaks[(size_t)bus]) peak.store(0.f, std::memory_order_relaxed);
+    }
+    if (changed) rebuild();
 }
 
 void VerbProcessor::prepareToPlay(double sr, int block) {
@@ -406,15 +460,7 @@ void VerbProcessor::prepareToPlay(double sr, int block) {
     webCpuMean.store(0.f, std::memory_order_relaxed);
     webCpuWorst.store(0.f, std::memory_order_relaxed);
     webCpuOverrunHold.store(0.f, std::memory_order_relaxed);
-    hostOutCh = std::max(1, getTotalNumOutputChannels());
-    hostInCh = getTotalNumInputChannels();
-    {   // channel n of the host's track is read from the buffer channel JUCE put it in
-        for (int i = 0; i < verbp::kMaxInputChannels; ++i) inMap[(size_t)i] = i;
-        if (const auto* bus = getBus(true, 0)) {
-            const auto m = verbp::hostToBufferIndices(bus->getCurrentLayout());
-            for (size_t i = 0; i < m.size() && i < inMap.size(); ++i) inMap[i] = m[i];
-        }
-    }
+    hostOutCh = std::max(1, getMainBusNumOutputChannels());
     serialSeen = ~0ull;
     haveLastProcessWall = false;
     havePlayHead = false;
@@ -422,6 +468,8 @@ void VerbProcessor::prepareToPlay(double sr, int block) {
     modFallbackClock = 0;
     midiReleaseRequest.store(true, std::memory_order_release);  // V04e: flush held notes in the first block after (re)prepare
     lfeSoloGain.reset(sr, 0.01);
+    dryRouteBlend.reset(sr, 0.01);
+    dryRouteInitialised = false;
     bool needRebuild;
     {
         juce::SpinLock::ScopedLockType l(engineLock);
@@ -431,15 +479,87 @@ void VerbProcessor::prepareToPlay(double sr, int block) {
     if (needRebuild) rebuild();
 }
 
+std::vector<VerbProcessor::DryFoldRoute> VerbProcessor::dryFoldRoutes(
+    const verbp::SourceCfg& source, verb::Layout layout, int width) {
+    using verb::Layout;
+    constexpr float equalPower = 0.70710678118654752440f;
+    const bool ambisonic = verb::isAmbisonicLayout(layout);
+    const bool centeredSource = source.format == 2 || (source.format >= 4 && source.format <= 6);
+    const bool centerOut = width >= 3 && (layout == Layout::LCR || layout == Layout::Surround51
+        || layout == Layout::Surround71 || layout == Layout::Surround714);
+
+    std::vector<DryFoldRoute> routes;
+    const int channels = source.effectiveChannels();
+    for (int ch = 0; ch < channels; ++ch) {
+        if (ch == source.lfeChannel()) continue;
+        const int input = source.firstIn + ch;
+        const bool mono = centeredSource ? ch == 2 : ch == channels - 1 && channels % 2 != 0;
+        if (width == 1 || ambisonic) {
+            // ACN W has unity gain in SN3D/N3D; final output conversion applies FuMa and output trim.
+            routes.push_back({input, 0, 1.f});
+        } else if (mono && centerOut) {
+            routes.push_back({input, 2, 1.f});
+        } else if (mono) {
+            routes.push_back({input, 0, equalPower});
+            routes.push_back({input, 1, equalPower});
+        } else {
+            const int pairOrigin = centeredSource && ch >= 3 ? (source.lfeChannel() >= 0 ? 4 : 3) : 0;
+            routes.push_back({input, (ch - pairOrigin) % 2, 1.f});
+        }
+    }
+    return routes;
+}
+
+float VerbProcessor::webStemPeak(int bus, bool consume) noexcept {
+    if (bus < 0 || bus >= kStemBusCount || !(getStemBusMask() & (1u << bus))) return 0.f;
+    auto& peak = stemPeaks[(size_t)bus];
+    return consume ? peak.exchange(0.f, std::memory_order_relaxed) : peak.load(std::memory_order_relaxed);
+}
+
+float VerbProcessor::webStemChannelPeak(int bus, int channel, bool consume) noexcept {
+    if (bus < 0 || bus >= kStemBusCount || channel < 0 || channel >= 2 || !(getStemBusMask() & (1u << bus))) return 0.f;
+    auto& peak = stemChannelPeaks[(size_t)bus][(size_t)channel];
+    return consume ? peak.exchange(0.f, std::memory_order_relaxed) : peak.load(std::memory_order_relaxed);
+}
+
 void VerbProcessor::captureOutputMeters(const juce::AudioBuffer<float>& buffer) {
     if(!outputMeteringEnabled.load(std::memory_order_relaxed)||buffer.getNumSamples()<=0)return;
-    const int channels=std::min({getTotalNumOutputChannels(),buffer.getNumChannels(),verbp::kMaxReceivers});
+    const int channels=std::min({getMainBusNumOutputChannels(),buffer.getNumChannels(),verbp::kMaxReceivers});
     const double sr=std::max(8000.,hostSr);const float alpha=(float)(1.-std::exp(-buffer.getNumSamples()/(sr*.15)));
+    float roomPeak = 0.f;
+    std::array<float, 2> roomChannelPeaks{};
     for(int ch=0;ch<verbp::kMaxReceivers;++ch){float peak=0;double square=0;
         if(ch<channels){const auto* input=buffer.getReadPointer(ch);for(int i=0;i<buffer.getNumSamples();++i){const float value=input[i];peak=std::max(peak,std::abs(value));square+=(double)value*value;}square/=buffer.getNumSamples();}
+        roomPeak = std::max(roomPeak, peak);
+        if (ch < 2) roomChannelPeaks[(size_t)ch] = peak;
         outMeanSquare[(size_t)ch]+=alpha*((float)square-outMeanSquare[(size_t)ch]);outRms[(size_t)ch].store(std::sqrt(std::max(0.f,outMeanSquare[(size_t)ch])),std::memory_order_relaxed);
         auto& target=outPeaks[(size_t)ch];float previous=target.load(std::memory_order_relaxed);while(previous<peak&&!target.compare_exchange_weak(previous,peak,std::memory_order_relaxed)){}
         if(peak>=1.f)outClips[(size_t)ch].store(true,std::memory_order_relaxed);
+    }
+    const auto publish = [](std::atomic<float>& target, float peak) {
+        float previous = target.load(std::memory_order_relaxed);
+        while (previous < peak && !target.compare_exchange_weak(previous, peak, std::memory_order_relaxed)) {}
+    };
+    // The channel meters above cover the rendered capacity. Include any remaining
+    // physical Room channels in the same peak-only scan used for the aux buses.
+    const unsigned mask = getStemBusMask();
+    for (int bus = 0; bus < kStemBusCount; ++bus) {
+        if (!(mask & (1u << bus))) continue;
+        const int width = getChannelCountOfBus(false, bus);
+        if (width == 0) continue;
+        const int first = getChannelIndexInProcessBlockBuffer(false, bus, 0);
+        float peak = bus == 0 ? roomPeak : 0.f;
+        auto channelPeaks = bus == 0 ? roomChannelPeaks : std::array<float, 2>{};
+        for (int ch = first + (bus == 0 ? channels : 0); ch < std::min(first + width, buffer.getNumChannels()); ++ch) {
+            const auto range = juce::FloatVectorOperations::findMinAndMax(buffer.getReadPointer(ch), buffer.getNumSamples());
+            const float channelPeak = std::max(std::abs(range.getStart()), std::abs(range.getEnd()));
+            peak = std::max(peak, channelPeak);
+            if (ch - first < 2) channelPeaks[(size_t)(ch - first)] = channelPeak;
+        }
+        publish(stemPeaks[(size_t)bus], peak);
+        if (width <= 2)
+            for (int ch = 0; ch < width; ++ch)
+                publish(stemChannelPeaks[(size_t)bus][(size_t)ch], channelPeaks[(size_t)ch]);
     }
 }
 // V04e: one control period of route MIDI out into the host buffer (audio thread; fixed-size state, no allocation).
@@ -465,7 +585,11 @@ void VerbProcessor::emitRouteMidi(const verbp::ModRouteSet& set, const float* ra
 }
 
 void VerbProcessor::processBlockBypassed(juce::AudioBuffer<float>& buf, juce::MidiBuffer& midi) {
-    juce::AudioProcessor::processBlockBypassed(buf, midi);
+    // Bypass connects the two main buses. Packed aux inputs must not leak into Room or the stems.
+    for (int ch = std::min(getMainBusNumOutputChannels(), getMainBusNumInputChannels());
+         ch < getTotalNumOutputChannels(); ++ch)
+        buf.clear(ch, 0, buf.getNumSamples());
+    stemTransition.width = 0;
     midi.clear();
     if (midiGen->anyHeld()) {
         midiGen->releaseAll([&](const verbp::ModMidiEvent& ev) noexcept { addMidiEvent(midi, ev); }, 0);
@@ -482,7 +606,9 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     static_assert(std::atomic<uint64_t>::is_always_lock_free, "Web processing observation must be lock-free");
     static_assert(std::atomic<int>::is_always_lock_free, "Web block size observation must be lock-free");
     webProcessedBlocks.fetch_add(1, std::memory_order_relaxed);
-    const int n = buf.getNumSamples(), nIn = getTotalNumInputChannels(), nOut = getTotalNumOutputChannels();
+    const int n = buf.getNumSamples(), nOut = getMainBusNumOutputChannels();
+    const int mainInputWidth = getMainBusNumInputChannels();
+    const auto inputLayout = inputBusLayout.load(std::memory_order_relaxed);
     static_assert(std::atomic<float>::is_always_lock_free, "Web peaks must remain lock-free");
     struct BlockLoadGuard {
         VerbProcessor& self;
@@ -517,8 +643,12 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     struct OutputMeterGuard {VerbProcessor& owner;const juce::AudioBuffer<float>& buffer;~OutputMeterGuard(){owner.captureOutputMeters(buffer);}} outputMeterGuard{*this,buf};
 
     const bool accumulateWeb = webMetersActive.load(std::memory_order_relaxed);
+    const float* input[verbp::kMaxInputChannels]{};
     for (int ch = 0; ch < verbp::kMaxInputChannels; ++ch) {
-        const float peak = ch < nIn && inMap[(size_t)ch] < buf.getNumChannels() ? buf.getMagnitude(inMap[(size_t)ch], 0, n) : 0.f;
+        const int physical = inMap[(size_t)ch];
+        const bool connected = physical >= 0 && physical < buf.getNumChannels();
+        if (connected) input[ch] = buf.getReadPointer(physical);
+        const float peak = connected ? buf.getMagnitude(physical, 0, n) : 0.f;
         inPeaks[(size_t)ch].store(peak, std::memory_order_relaxed);
         if (accumulateWeb) {
             auto& target = webInPeaks[(size_t)ch]; auto previous = target.load(std::memory_order_relaxed);
@@ -527,12 +657,34 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     }
     juce::SpinLock::ScopedTryLockType lk(engineLock);
     if (!lk.isLocked() || !bundle) {
-        buf.clear();
+        for (int ch = 0; ch < getTotalNumOutputChannels(); ++ch) buf.clear(ch, 0, n);
         return;
     }
     Bundle& b = *bundle;
     verb::Engine& e = *b.engine;
     const int NS = (int)b.cfg.size(), P = (int)b.points.size(), R = b.R;
+    const int groups = e.numGroups();
+    const auto busMask = getStemBusMask();
+    std::array<int, kStemBusCount> activeBuses{};
+    std::array<int, kStemBusCount> busSlot{};
+    float* hostOutput[verbp::kMaxInputChannels];
+    int activeCount = 0;
+    for (int bus = 0; bus < kStemBusCount; ++bus) {
+        if (!(busMask & (1u << bus))) continue;
+        busSlot[(size_t)bus] = activeCount;
+        activeBuses[(size_t)activeCount] = bus;
+        auto* dest = hostOutput + activeCount++ * nOut;
+        if (bus == 0 || nOut >= 32) {
+            // JUCE's AudioBuffer view allocates at 32 channels. Use its bus offset for that layout.
+            const int first = getChannelIndexInProcessBlockBuffer(false, bus, 0);
+            for (int ch = 0; ch < nOut; ++ch) dest[ch] = buf.getWritePointer(first + ch);
+        } else {
+            auto view = getBusBuffer(buf, false, bus);
+            for (int ch = 0; ch < nOut; ++ch) dest[ch] = view.getWritePointer(ch);
+        }
+    }
+    std::array<int, kStemBusCount> groupSlot{};
+    for (int g = 0; g < groups; ++g) groupSlot[(size_t)g] = busSlot[(size_t)b.groupBus[(size_t)g]];
     const int format = b.ambisonic ? ambisonicsFormat.load(std::memory_order_relaxed) : 0;
     const verbp::AmbisonicsOutput ambisonics(format);
     const bool reorder = ambisonics.reorders();
@@ -798,7 +950,7 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     for (int k = 0; k < 3; ++k) if (soloParam[k]->load(std::memory_order_relaxed) >= 0.5f) solo |= 1 << k;
     e.setSoloMask(solo);
     lfeSoloGain.setTargetValue(solo == 0 || (solo & 1) ? 1.f : 0.f);
-    // dry/wet: equal-power crossfade between the input channels passed straight through (channel k -> output k) and the room
+    // Dry/wet: equal-power crossfade between the unpositioned dry route and the room.
     const float mixP = solo ? 1.f : std::min(std::max(mixParam->load(std::memory_order_relaxed) * 0.01f, 0.f), 1.f);
     float wetG1 = std::sin(mixP * 1.5707963f), dryG1 = std::cos(mixP * 1.5707963f);
     if (mixP >= 0.9999f) { wetG1 = 1.f; dryG1 = 0.f; }
@@ -807,6 +959,13 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     e.setReverbMix(positioned && !solo ? mixP : 1.f);
     if (positioned) { wetG1 = 1.f; dryG1 = 0.f; }
     const float wetG0 = prevWet, dryG0 = prevDry;
+    const float foldTarget = dryFoldDown.load(std::memory_order_relaxed) ? 1.f : 0.f;
+    if (!dryRouteInitialised || (positioned && dryG0 == 0.f)) {
+        dryRouteBlend.setCurrentAndTargetValue(foldTarget);
+        dryRouteInitialised = true;
+    } else if (!positioned) {
+        dryRouteBlend.setTargetValue(foldTarget);
+    }
     bool anyLfoActive = false;
     bool anyWanderActive = false;
     for (int o = 0; o <= verbp::kMaxSources; ++o) {
@@ -890,7 +1049,7 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     }
 
     const float* ip[verbp::kMaxPoints];
-    float* op[verbp::kMaxReceivers];
+    float* op[verbp::kMaxInputChannels];
     bool anySegMixMod = false;
     float segWetCur = prevWet, segDryCur = prevDry;
     double lastSegAz[verbp::kMaxSources + 1] = {};
@@ -901,18 +1060,65 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     uint8_t segModActive[verbp::kMaxModRoutes] = {};
     double segHostOutNorm[verbp::kMaxModHostOuts];
     std::fill_n(segHostOutNorm, verbp::kMaxModHostOuts, verbp::kModHostOutNeutral);
+    const auto readInput = [&input](int ch) -> const float* {
+        return (unsigned)ch < verbp::kMaxInputChannels ? input[ch] : nullptr;
+    };
     int done = 0;
     while (done < n) {
         const int m = std::min(n - done, b.maxBlock);
         // Detector: power sum of every host dry input, before routes, gains or reverb.
         std::fill_n(b.detector.data(),m,0.f);
-        for(int ch=0;ch<nIn;++ch) {
-            const float* dry=buf.getReadPointer(inMap[(size_t)ch])+done;
+        for (int ch = 0; ch < getTotalNumInputChannels(); ++ch) {
+            const int physical = detectorMap[(size_t)ch];
+            if (physical >= buf.getNumChannels()) continue;
+            const float* dry = buf.getReadPointer(physical) + done;
             for(int i=0;i<m;++i)if(std::abs(dry[i])<1e6f)b.detector[i]+=dry[i]*dry[i];
         }
         for(int i=0;i<m;++i)b.detector[i]=std::sqrt(b.detector[i]);
+        // Stage dry before any host output write: the input and output channels can alias.
+        const int outputChannels = activeCount * nOut;
+        for (int ch = 0; ch < outputChannels; ++ch)
+            std::fill_n(b.dry.data() + (size_t)ch * b.maxBlock, m, 0.f);
+        const bool routeChanging = dryRouteBlend.isSmoothing();
+        const bool dryPossible = dryG0 > 0.f || dryG1 > 0.f || (!positioned && useModPath && !solo);
+        const bool useFold = dryPossible && (routeChanging || dryRouteBlend.getCurrentValue() > 0.f);
+        const bool usePass = routeChanging || dryRouteBlend.getCurrentValue() < 1.f;
+        if (routeChanging) {
+            for (int i = 0; i < m; ++i) {
+                b.dryRouteBlend[(size_t)i] = dryRouteBlend.getCurrentValue();
+                dryRouteBlend.getNextValue();
+            }
+        }
+
+        const auto accumulateFold = [&](int source, int off, int len, auto gainAt) {
+            const int slot = groupSlot[(size_t)b.sourceGroup[(size_t)source]];
+            auto* base = b.dry.data() + (size_t)(slot * nOut) * b.maxBlock + off;
+            for (const auto& route : b.dryRoutes[(size_t)source]) {
+                if (route.output >= nOut) continue;
+                const auto* src = readInput(route.input);
+                if (!src) continue;
+                src += done + off;
+                auto* dst = base + (size_t)route.output * b.maxBlock;
+                for (int i = 0; i < len; ++i) {
+                    const float sample = std::fabs(src[i]) < 1e6f ? src[i] : 0.f;
+                    dst[i] += sample * (gainAt(i) * route.coefficient);
+                }
+            }
+        };
+        if (useFold && !useModPath) {
+            for (int s = 0; s < NS; ++s) {
+                const float g0 = prevGain[s], g1 = curGain[s];
+                accumulateFold(s, 0, m, [&](int i) {
+                    return g0 + (g1 - g0) * (float)(done + i + 1) / (float)n;
+                });
+            }
+        }
         // ---- inputs -> one signal per engine point (read before any output is written: in/out share the buffer) ----
-        if (b.lfeOut >= 0) std::fill(b.lfe.begin(), b.lfe.begin() + m, 0.f);
+        if (b.lfeOut >= 0) {
+            for (auto& lfe : b.lfe) std::fill_n(lfe.data(), m, 0.f);
+            if (b.lfeOut < nOut)
+                for (int i = 0; i < m; ++i) b.lfeGain[(size_t)i] = lfeSoloGain.getNextValue();
+        }
         for (int p = 0; p < P; ++p) {
             const verbp::PointMap& pm = b.points[(size_t)p];
             const verbp::SourceCfg& c = b.cfg[(size_t)pm.source];
@@ -921,16 +1127,19 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
             int cnt = 0;
             if (pm.channel >= 0) {
                 const int ch = c.firstIn + pm.channel;
-                if (ch < nIn) { std::memcpy(d, buf.getReadPointer(inMap[(size_t)ch]) + done, sizeof(float) * (size_t)m); cnt = 1; }
+                if (const auto* src = readInput(ch)) {
+                    std::memcpy(d, src + done, sizeof(float) * (size_t)m);
+                    cnt = 1;
+                }
             } else {  // sum of all non-LFE channels
                 const int nc = c.effectiveChannels();
                 const int divisor = nc - (c.lfeChannel() >= 0 ? 1 : 0);
                 for (int q = 0; q < nc; ++q) {
                     if (q == c.lfeChannel()) continue;
                     const int ch = c.firstIn + q;
-                    if (ch >= nIn) continue;
-                    const float* s = buf.getReadPointer(inMap[(size_t)ch]) + done;
-                    for (int i = 0; i < m; ++i) d[i] += s[i];
+                    const auto* src = readInput(ch);
+                    if (!src) continue;
+                    for (int i = 0; i < m; ++i) d[i] += src[done + i];
                     ++cnt;
                 }
                 const float inv = 1.f / (float)std::max(1, divisor);
@@ -947,12 +1156,14 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
             for (int s = 0; s < NS; ++s) {
                 const verbp::SourceCfg& c = b.cfg[(size_t)s];
                 const int ch = c.lfeChannel() >= 0 ? c.firstIn + c.lfeChannel() : -1;
-                if (ch < 0 || ch >= nIn) continue;
-                const float* src = buf.getReadPointer(inMap[(size_t)ch]) + done;
+                const auto* inputLfe = readInput(ch);
+                if (!inputLfe) continue;
+                const auto* src = inputLfe + done;
                 const float g0 = prevGain[s], g1 = curGain[s];
+                auto& lfe = b.lfe[(size_t)b.sourceGroup[(size_t)s]];
                 for (int i = 0; i < m; ++i) {
                     const float v = std::fabs(src[i]) < 1e6f ? src[i] : 0.f;  // same guard as for the points
-                    b.lfe[(size_t)i] += v * (g0 + (g1 - g0) * (float)(done + i + 1) / (float)n);
+                    lfe[(size_t)i] += v * (g0 + (g1 - g0) * (float)(done + i + 1) / (float)n);
                 }
             }
         // ---- engine, in segments of 128 samples with gliding positions ----
@@ -1218,14 +1429,23 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                     for (int s = 0; s < NS; ++s) {
                         const verbp::SourceCfg& c = b.cfg[(size_t)s];
                         const int ch = c.lfeChannel() >= 0 ? c.firstIn + c.lfeChannel() : -1;
-                        if (ch < 0 || ch >= nIn) continue;
-                        const float* src = buf.getReadPointer(inMap[(size_t)ch]) + done + off;
+                        const auto* inputLfe = readInput(ch);
+                        if (!inputLfe) continue;
+                        const auto* src = inputLfe + done + off;
                         const float g0 = modProc->prevSegGain[(size_t)s], g1 = targetSegGain[s];
                         const float dg = len > 0 ? (g1 - g0) / (float)len : 0.f;
+                        auto& lfe = b.lfe[(size_t)b.sourceGroup[(size_t)s]];
                         for (int i = 0; i < len; ++i) {
                             const float v = std::fabs(src[i]) < 1e6f ? src[i] : 0.f;
-                            b.lfe[(size_t)(off + i)] += v * (g0 + dg * (float)(i + 1));
+                            lfe[(size_t)(off + i)] += v * (g0 + dg * (float)(i + 1));
                         }
+                    }
+                }
+                if (useFold) {
+                    for (int s = 0; s < NS; ++s) {
+                        const float g0 = modProc->prevSegGain[(size_t)s];
+                        const float dg = (targetSegGain[s] - g0) / (float)len;
+                        accumulateFold(s, off, len, [&](int i) { return g0 + dg * (float)(i + 1); });
                     }
                 }
                 for (int s = 0; s < NS; ++s) modProc->prevSegGain[(size_t)s] = targetSegGain[s];
@@ -1292,59 +1512,133 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
             }
             for (int o = 0; o < NS; ++o) { lastSegPos[o][0] = mpx[o]; lastSegPos[o][1] = mpy[o]; lastSegPos[o][2] = mpz[o]; }
             for (int p = 0; p < P; ++p) ip[p] = b.in[(size_t)p].data() + off;
-            for (int r = 0; r < R; ++r) op[r] = b.out[(size_t)r].data() + off;
+            for (int r = 0; r < groups * R; ++r) op[r] = b.out[(size_t)r].data() + off;
             e.acknowledgePoseScale(appliedSize/b.constructionSize);
             e.recordPassAudio(passPlaying);
             e.process(ip, op, len, b.detector.data()+off);
             duckReduction.store(e.duckReductionDb(),std::memory_order_relaxed);
         }
-        for (int ch = 0; ch < nOut; ++ch) {
-            float* raw = buf.getWritePointer(ch) + done;
-            // Mix in ACN first, reusing the engine's channel buffers for FuMa.
-            float* d = reorder && ch < R ? b.out[(size_t)ch].data() : raw;
-            bool mapped = false;
-            float gate0 = 0.f, gate1 = 0.f;
-            for (int s = 0; s < NS; ++s) if (ch >= b.cfg[s].firstIn && ch < b.cfg[s].firstIn + b.cfg[s].effectiveChannels()) {
-                mapped = true; gate0 = std::max(gate0, prevSourceGate[s]); gate1 = std::max(gate1, sourceGate[s]);
-            }
-            if (!mapped) { gate0 = prevAnySourceSolo ? 0.f : 1.f; gate1 = anySourceSolo ? 0.f : 1.f; }
-            const bool hasDry = ch < nIn && (anySegMixMod || dryG1 > 0.f || dryG0 > 0.f);
-            auto wetAt = [&](int i) { return anySegMixMod ? b.wetMix[(size_t)i] : (wetG0 + (wetG1 - wetG0) * (float)(done + i + 1) / (float)n); };
-            auto dryAt = [&](int i) {
-                const float g = anySegMixMod ? b.dryMix[(size_t)i] : (dryG0 + (dryG1 - dryG0) * ((float)(done + i + 1) / (float)n));
-                const float t = (float)(done + i + 1) / (float)n;
-                return g * (gate0 + (gate1 - gate0) * t);
-            };
-            if (ch < R) {
-                const float* s = b.out[(size_t)ch].data();
-                if (ch == b.lfeOut) {
+        const auto dryMixAt = [&](int i, float t) {
+            return anySegMixMod ? b.dryMix[(size_t)i] : dryG0 + (dryG1 - dryG0) * t;
+        };
+        if (useFold) {
+            for (int slot = 0; slot < activeCount; ++slot) {
+                for (int ch = 0; ch < std::min(b.dryFoldWidth, nOut); ++ch) {
+                    auto* dry = b.dry.data() + (size_t)(slot * nOut + ch) * b.maxBlock;
                     for (int i = 0; i < m; ++i) {
-                        const float dry = hasDry ? (std::fabs(raw[i]) < 1e6f ? raw[i] : 0.f) * dryAt(i) : 0.f;
-                        d[i] = (s[i] + lfeSoloGain.getNextValue() * b.lfe[(size_t)i]) * outGain * wetAt(i) + dry;
+                        const float t = (float)(done + i + 1) / (float)n;
+                        const float blend = routeChanging ? b.dryRouteBlend[(size_t)i] : 1.f;
+                        dry[i] *= dryMixAt(i, t) * blend;
                     }
+                }
+            }
+        }
+        if (usePass && (anySegMixMod || dryG1 > 0.f || dryG0 > 0.f)) {
+            for (int ch = 0; ch < nOut; ++ch) {
+                const auto* src = readInput(ch);
+                if (!src) continue;
+                // Keep the legacy buffer order for main-bus pass-through.
+                const auto* raw = (ch < mainInputWidth ? buf.getReadPointer(ch) : src) + done;
+                int owner = -1;
+                float gate0 = 0.f, gate1 = 0.f;
+                for (int s = 0; s < NS; ++s) {
+                    if (ch < b.cfg[s].firstIn || ch >= b.cfg[s].firstIn + b.cfg[s].effectiveChannels()) continue;
+                    if (owner < 0) owner = s;
+                    // Preserve the legacy union of the gates when sources share an input.
+                    gate0 = std::max(gate0, prevSourceGate[s]);
+                    gate1 = std::max(gate1, sourceGate[s]);
+                }
+                if (owner < 0) {
+                    gate0 = prevAnySourceSolo ? 0.f : 1.f;
+                    gate1 = anySourceSolo ? 0.f : 1.f;
+                }
+                const int slot = owner < 0 ? 0 : groupSlot[(size_t)b.sourceGroup[(size_t)owner]];
+                auto* dry = b.dry.data() + (size_t)(slot * nOut + ch) * b.maxBlock;
+                for (int i = 0; i < m; ++i) {
+                    const float t = (float)(done + i + 1) / (float)n;
+                    const float gain = dryMixAt(i, t);
+                    const float pass = (std::fabs(raw[i]) < 1e6f ? raw[i] : 0.f) * (gain * (gate0 + (gate1 - gate0) * t));
+                    if (routeChanging) dry[i] += pass * (1.f - b.dryRouteBlend[(size_t)i]);
+                    else dry[i] = pass;
+                }
+            }
+        }
+        for (int slot = 0; slot < activeCount; ++slot) {
+            for (int ch = 0; ch < nOut; ++ch) {
+                auto* d = hostOutput[slot * nOut + ch] + done;
+                const int r = reorder && ch < ambisonicChannels ? ambisonics.acn(ch) : ch;
+                if (reorder && ch < ambisonicChannels && r >= ambisonicChannels) {
+                    std::fill_n(d, m, 0.f);
                 } else {
-                    for (int i = 0; i < m; ++i) {
-                        const float dry = hasDry ? (std::fabs(raw[i]) < 1e6f ? raw[i] : 0.f) * dryAt(i) : 0.f;
-                        d[i] = s[i] * outGain * wetAt(i) + dry;
+                    const auto* dry = b.dry.data() + (size_t)(slot * nOut + r) * b.maxBlock;
+                    if (r >= R) {
+                        std::copy_n(dry, m, d);
+                    } else {
+                        // A disabled bus can share Room temporarily while its replacement engine loads.
+                        const float* wet[kStemBusCount];
+                        const float* lfe[kStemBusCount];
+                        int count = 0;
+                        for (int g = 0; g < groups; ++g) {
+                            if (groupSlot[(size_t)g] != slot) continue;
+                            wet[count] = b.out[(size_t)(g * R + r)].data();
+                            if (r == b.lfeOut) lfe[count] = b.lfe[(size_t)g].data();
+                            ++count;
+                        }
+                        for (int i = 0; i < m; ++i) {
+                            float sample = count > 0 ? wet[0][i] : 0.f;
+                            if (count > 0 && r == b.lfeOut) sample += b.lfeGain[(size_t)i] * lfe[0][i];
+                            for (int g = 1; g < count; ++g) {
+                                sample += wet[g][i];
+                                if (r == b.lfeOut) sample += b.lfeGain[(size_t)i] * lfe[g][i];
+                            }
+                            const float wetGain = anySegMixMod ? b.wetMix[(size_t)i]
+                                : wetG0 + (wetG1 - wetG0) * (float)(done + i + 1) / (float)n;
+                            const float mixed = sample * outGain * wetGain + dry[i];
+                            d[i] = std::fabs(mixed) < 1e6f ? mixed : 0.f;
+                        }
                     }
                 }
-                for (int i = 0; i < m; ++i) if (!(std::fabs(d[i]) < 1e6f)) d[i] = 0.f;  // last line of defence: never hand NaN/Inf to the host
-            } else {
-                for (int i = 0; i < m; ++i) {  // beyond the layout: silent, except for the dry signal
-                    const float dry = hasDry ? (std::fabs(raw[i]) < 1e6f ? raw[i] : 0.f) * dryAt(i) : 0.f;
-                    d[i] = dry;
+                juce::FloatVectorOperations::multiply(d, makeupGain, m);
+                if (format != 0 && ch < ambisonicChannels)
+                    juce::FloatVectorOperations::multiply(d, ambisonics.gain(ch), m);
+            }
+        }
+        auto& transition = stemTransition;
+        const bool continuous = transition.width == nOut && transition.sampleRate == hostSr;
+        const bool routeChanged = continuous && (transition.mask != busMask
+            || transition.revision != stemRoutingRevision || transition.inputLayout != inputLayout);
+        const int rampLength = std::max(1, (int)(hostSr * 0.01));
+        if (!continuous) transition.remaining = 0;
+        if (routeChanged) {
+            const auto removed = transition.mask & ~busMask;
+            transition.remaining = rampLength;
+            for (int slot = 0; slot < activeCount; ++slot) {
+                const int bus = activeBuses[(size_t)slot];
+                for (int ch = 0; ch < nOut; ++ch) {
+                    float previous = transition.mask & (1u << bus) ? transition.last[bus][ch] : 0.f;
+                    if (bus == 0) for (int other = 1; other < kStemBusCount; ++other)
+                        if (removed & (1u << other)) previous += transition.last[other][ch];
+                    transition.correction[bus][ch] = previous - hostOutput[slot * nOut + ch][done];
                 }
             }
         }
-        if (reorder) for (int ch = 0; ch < ambisonicChannels; ++ch) {
-            auto* destination = buf.getWritePointer(ch) + done;
-            const int source = ambisonics.acn(ch);
-            if (source < ambisonicChannels) juce::FloatVectorOperations::copy(destination, b.out[(size_t)source].data(), m);
-            else juce::FloatVectorOperations::clear(destination, m); // omitted ACN component on a short host bus
+        const int rampSamples = std::min(transition.remaining, m);
+        for (int slot = 0; slot < activeCount; ++slot) {
+            const int bus = activeBuses[(size_t)slot];
+            for (int ch = 0; ch < nOut; ++ch) {
+                auto* d = hostOutput[slot * nOut + ch] + done;
+                const float correction = transition.correction[bus][ch];
+                for (int i = 0; i < rampSamples; ++i)
+                    d[i] += correction * ((float)(transition.remaining - i) / (float)rampLength);
+                transition.last[bus][ch] = d[m - 1];
+            }
         }
-        for(int ch=0;ch<nOut;++ch) juce::FloatVectorOperations::multiply(buf.getWritePointer(ch)+done,makeupGain,m);
-        if (format != 0) for (int ch = 0; ch < ambisonicChannels; ++ch)
-            juce::FloatVectorOperations::multiply(buf.getWritePointer(ch) + done, ambisonics.gain(ch), m);
+        transition.remaining -= rampSamples;
+        transition.mask = busMask;
+        transition.revision = stemRoutingRevision;
+        transition.inputLayout = inputLayout;
+        transition.width = nOut;
+        transition.sampleRate = hostSr;
         done += m;
     }
     if (n > 0) for (int o = 0; o < NS; ++o) for (int k = 0; k < 3; ++k) livePos[(size_t)o][(size_t)k].store(lastSegPos[o][k], std::memory_order_relaxed);
@@ -1451,6 +1745,7 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
             v.setProperty("format", c.format, nullptr);
             v.setProperty("channels", c.channels, nullptr);
             v.setProperty("firstIn", c.firstIn, nullptr);
+            if (c.stem != 0) v.setProperty("stem", c.stem, nullptr);
             v.setProperty("sum", c.sum, nullptr);
             v.setProperty("spread", c.spread, nullptr);
             const bool hasInst = !c.instrument.empty() && c.instrument != "none";
@@ -1493,6 +1788,7 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
         out.setProperty("micPattern", outCfg.micPattern, nullptr);
         if (outCfg.ambisonicsNormalization != 0) out.setProperty("ambisonicsNormalization", outCfg.ambisonicsNormalization, nullptr);
         if (outCfg.ambisonicsLevelDb != 0) out.setProperty("ambisonicsLevelDb", outCfg.ambisonicsLevelDb, nullptr);
+        if (outCfg.dryFoldDown) out.setProperty("dryFoldDown", true, nullptr);
         st.appendChild(out, nullptr);
     }
     st.removeChild(st.getChildWithName("MovementPaths"),nullptr);
@@ -1710,6 +2006,7 @@ void VerbProcessor::setStateInformation(const void* data, int size) {
             verbp::SourceCfg c;
             c.name = v.getProperty("name", "Source").toString().toStdString();
             c.color = verbp::normalizeSourceColor(v.getProperty("color", "").toString().toStdString());
+            c.stem = (int)verb::clampTo((double)v.getProperty("stem", 0), 0.0, 3.0, 0.0);
             c.format = std::min(std::max((int)v.getProperty("format", 0), 0), (int)verbp::sourceFormats().size() - 1);
             c.channels = std::min(std::max((int)v.getProperty("channels", 1), 1), 16);
             c.firstIn = std::min(std::max((int)v.getProperty("firstIn", 0), 0), verbp::kMaxInputChannels - 1);
@@ -1748,6 +2045,8 @@ void VerbProcessor::setStateInformation(const void* data, int size) {
         outCfg.micPattern = std::min(std::max(out.isValid() ? (int)out.getProperty("micPattern", 0) : 0, 0), (int)verb::MicPattern::HumanEars);
         outCfg.ambisonicsNormalization = out.isValid() ? (int)out.getProperty("ambisonicsNormalization", 0) : 0;
         outCfg.ambisonicsLevelDb = out.isValid() ? (int)out.getProperty("ambisonicsLevelDb", 0) : 0;
+        outCfg.dryFoldDown = out.isValid() && out.getProperty("dryFoldDown").toString() == "1";
+        dryFoldDown.store(outCfg.dryFoldDown, std::memory_order_relaxed);
         publishAmbisonicsFormat();
         tailSettings.rays = std::min(std::max((int)st.getProperty("tailRays", 48000), 8000), 384000);
         tailSettings.adaptive = (bool)st.getProperty("adaptiveTail", false);
@@ -1913,6 +2212,7 @@ void VerbProcessor::loadRoomWithSetup(const juce::String& text, const juce::Stri
     {
         juce::ScopedLock l(reqLock);
         nextSetup = setup;
+        for (auto& source : nextSetup) source.stem = std::clamp(source.stem, 0, 3);
         if (nextSetup.size() > (size_t)verbp::kMaxSources) nextSetup.resize((size_t)verbp::kMaxSources);
         nextMic = micPattern;
     }
@@ -1936,7 +2236,14 @@ void VerbProcessor::loadSceneText(const juce::String& text, const juce::String& 
             cancelTargetRT60();
             for(const char* id:{"absorption","decayLow","decayMid","decayHigh"})setParamValue(id,1.);
         } catch(const std::exception&) { /* loader reports invalid scene without changing knobs */ }
-        if (parsedOk) setAutomationRange(nextRange, false, true);
+        if (parsedOk) {
+            setAutomationRange(nextRange, false, true);
+            juce::ScopedLock l(dispLock);
+            if (!keepRoutingEnabled()) {
+                outCfg.dryFoldDown = true;
+                dryFoldDown.store(true, std::memory_order_relaxed);
+            }
+        }
         for(int o=0;o<=verbp::kMaxSources;++o)setMovementPath(o,{});
         setModulationRoutes({});
         { juce::ScopedLock l(dispLock); savedRecordedPass = {}; }
@@ -2015,53 +2322,60 @@ void VerbProcessor::applyDefaultsFrom(const verb::Scene& sc, const double* home)
     for (int k = 0; k < 4; ++k) setParamValue(verbp::paramId(verbp::kListener, k), home[k]);
 }
 
-void VerbProcessor::updateBounds(const verb::Scene& sc) {
-    sceneHeight = sc.height;
-    ceilOpen = sc.ceilMat < 0;
-    {
-        auto ws = std::make_unique<verbp::WallSnapshot>();
-        ws->count = std::min((int)sc.walls.size(), verbp::kMaxWallSnapshotSegs);
-        for (int i = 0; i < ws->count; ++i) {
-            const auto& w = sc.walls[(size_t)i];
-            ws->segs[(size_t)i] = {w.ax, w.ay, w.bx, w.by, w.z0, w.z1};
+namespace {
+struct PreparedBounds {
+    double height = 3.0;
+    bool ceilOpen = false;
+    std::unique_ptr<verbp::WallSnapshot> walls;
+    double bounds[4] = {};
+    bool hasBounds = false;
+};
+
+PreparedBounds buildPreparedBounds(const verb::Scene& sc) {
+    PreparedBounds out;
+    out.height = sc.height;
+    out.ceilOpen = sc.ceilMat < 0;
+    out.walls = std::make_unique<verbp::WallSnapshot>();
+    auto& ws = *out.walls;
+    ws.count = std::min((int)sc.walls.size(), verbp::kMaxWallSnapshotSegs);
+    for (int i = 0; i < ws.count; ++i) {
+        const auto& w = sc.walls[(size_t)i];
+        ws.segs[(size_t)i] = {w.ax, w.ay, w.bx, w.by, w.z0, w.z1};
+    }
+    ws.zTop = sc.ceilMat < 0 ? 30.0 : std::max(1.0, sc.height);
+    ws.floorZoneCount = 0;
+    for (const auto& fz : sc.floorZones) {
+        if (fz.z < 0.0 || fz.poly.size() < 3 || ws.floorZoneCount >= verbp::kMaxZoneSnapshotPolys) continue;
+        auto& dst = ws.floorZones[(size_t)ws.floorZoneCount++];
+        dst.z = fz.z;
+        dst.vertCount = std::min((int)fz.poly.size(), verbp::kMaxZoneSnapshotVerts);
+        for (int vi = 0; vi < dst.vertCount; ++vi) {
+            dst.vx[(size_t)vi] = fz.poly[(size_t)vi].first;
+            dst.vy[(size_t)vi] = fz.poly[(size_t)vi].second;
         }
-        ws->zTop = sc.ceilMat < 0 ? 30.0 : std::max(1.0, sc.height);
-        ws->floorZoneCount = 0;
-        for (const auto& fz : sc.floorZones) {
-            if (fz.z < 0.0 || fz.poly.size() < 3 || ws->floorZoneCount >= verbp::kMaxZoneSnapshotPolys) continue;
-            auto& dst = ws->floorZones[(size_t)ws->floorZoneCount++];
-            dst.z = fz.z;
-            dst.vertCount = std::min((int)fz.poly.size(), verbp::kMaxZoneSnapshotVerts);
-            for (int vi = 0; vi < dst.vertCount; ++vi) {
-                dst.vx[(size_t)vi] = fz.poly[(size_t)vi].first;
-                dst.vy[(size_t)vi] = fz.poly[(size_t)vi].second;
-            }
+    }
+    ws.ceilZoneCount = 0;
+    for (const auto& cz : sc.ceilZones) {
+        if (cz.z <= 0.0 || cz.poly.size() < 3 || ws.ceilZoneCount >= verbp::kMaxZoneSnapshotPolys) continue;
+        auto& dst = ws.ceilZones[(size_t)ws.ceilZoneCount++];
+        dst.z = cz.z;
+        dst.vertCount = std::min((int)cz.poly.size(), verbp::kMaxZoneSnapshotVerts);
+        for (int vi = 0; vi < dst.vertCount; ++vi) {
+            dst.vx[(size_t)vi] = cz.poly[(size_t)vi].first;
+            dst.vy[(size_t)vi] = cz.poly[(size_t)vi].second;
         }
-        ws->ceilZoneCount = 0;
-        for (const auto& cz : sc.ceilZones) {
-            if (cz.z <= 0.0 || cz.poly.size() < 3 || ws->ceilZoneCount >= verbp::kMaxZoneSnapshotPolys) continue;
-            auto& dst = ws->ceilZones[(size_t)ws->ceilZoneCount++];
-            dst.z = cz.z;
-            dst.vertCount = std::min((int)cz.poly.size(), verbp::kMaxZoneSnapshotVerts);
-            for (int vi = 0; vi < dst.vertCount; ++vi) {
-                dst.vx[(size_t)vi] = cz.poly[(size_t)vi].first;
-                dst.vy[(size_t)vi] = cz.poly[(size_t)vi].second;
-            }
+    }
+    const verb::CeilingPlan plan(sc);
+    ws.planPolyCount = 0;
+    for (const auto& pl : plan.polygons) {
+        if (pl.poly.size() < 3 || ws.planPolyCount >= verbp::kMaxPlanSnapshotPolys) continue;
+        auto& dst = ws.planPolys[(size_t)ws.planPolyCount++];
+        dst.z = -1.0;
+        dst.vertCount = std::min((int)pl.poly.size(), verbp::kMaxZoneSnapshotVerts);
+        for (int vi = 0; vi < dst.vertCount; ++vi) {
+            dst.vx[(size_t)vi] = pl.poly[(size_t)vi].first;
+            dst.vy[(size_t)vi] = pl.poly[(size_t)vi].second;
         }
-        const verb::CeilingPlan plan(sc);
-        ws->planPolyCount = 0;
-        for (const auto& pl : plan.polygons) {
-            if (pl.poly.size() < 3 || ws->planPolyCount >= verbp::kMaxPlanSnapshotPolys) continue;
-            auto& dst = ws->planPolys[(size_t)ws->planPolyCount++];
-            dst.z = -1.0;
-            dst.vertCount = std::min((int)pl.poly.size(), verbp::kMaxZoneSnapshotVerts);
-            for (int vi = 0; vi < dst.vertCount; ++vi) {
-                dst.vx[(size_t)vi] = pl.poly[(size_t)vi].first;
-                dst.vy[(size_t)vi] = pl.poly[(size_t)vi].second;
-            }
-        }
-        juce::ScopedLock wl(wallMailLock);
-        wallMailbox->publish(*ws);
     }
     if (!sc.walls.empty()) {  // suggested slider range: bounding box plus a generous margin (not a limit)
         double x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
@@ -2070,7 +2384,23 @@ void VerbProcessor::updateBounds(const verb::Scene& sc) {
             y0 = std::min({y0, w.ay, w.by}); y1 = std::max({y1, w.ay, w.by});
         }
         const double margin = 20.0;
-        bounds[0] = x0 - margin; bounds[1] = x1 + margin; bounds[2] = y0 - margin; bounds[3] = y1 + margin;
+        out.bounds[0] = x0 - margin; out.bounds[1] = x1 + margin; out.bounds[2] = y0 - margin; out.bounds[3] = y1 + margin;
+        out.hasBounds = true;
+    }
+    return out;
+}
+}  // namespace
+
+void VerbProcessor::updateBounds(const verb::Scene& sc) {
+    auto prepared = buildPreparedBounds(sc);
+    sceneHeight = prepared.height;
+    ceilOpen = prepared.ceilOpen;
+    {
+        juce::ScopedLock wl(wallMailLock);
+        wallMailbox->publish(*prepared.walls);
+    }
+    if (prepared.hasBounds) {
+        for (int i = 0; i < 4; ++i) bounds[i] = prepared.bounds[i];
         hasBounds = true;
     } else {
         hasBounds = false;
@@ -2141,6 +2471,7 @@ void VerbProcessor::setSources(const std::vector<verbp::SourceCfg>& cfg) {
         srcCfg = cfg;
         for (auto& c : srcCfg) {
             c.color = verbp::normalizeSourceColor(c.color);
+            c.stem = std::clamp(c.stem, 0, 3);
             c.format = std::min(std::max(c.format, 0), (int)verbp::sourceFormats().size() - 1);
             c.channels = std::min(std::max(c.channels, 1), 16);
             c.firstIn = std::min(std::max(c.firstIn, 0), verbp::kMaxInputChannels - 1);
@@ -2285,6 +2616,23 @@ void VerbProcessor::setSourceSpread(int index, double radius) {
             ptOff[p][0] = (float)(radius * std::cos(a));
             ptOff[p][1] = (float)(radius * std::sin(a));
         }
+}
+
+void VerbProcessor::setSourceStem(int index, int stem) {
+    stem = std::clamp(stem, 0, 3);
+    bool routingChanged;
+    {
+        juce::ScopedLock l(dispLock);
+        if (index < 0 || index >= (int)srcCfg.size()) return;
+        auto& source = srcCfg[(size_t)index];
+        if (source.stem == stem) return;
+        const auto mask = getStemBusMask();
+        routingChanged = (mask & ((1u << source.stem) | (1u << stem)) & ~1u) != 0;
+        source.stem = stem;
+        ++structRevision;
+    }
+    if (routingChanged) rebuild();
+    updateHostDisplay(juce::AudioProcessor::ChangeDetails().withNonParameterStateChanged(true));
 }
 
 void VerbProcessor::setSourceColor(int index, const std::string& color) {
@@ -2487,6 +2835,7 @@ void VerbProcessor::setOutputCfg(const verbp::OutputCfg& o) {
         outCfg.micPattern = std::min(std::max(outCfg.micPattern, 0), (int)verb::MicPattern::HumanEars);
         publishAmbisonicsFormat();
         if (outCfg == previous) return;
+        dryFoldDown.store(outCfg.dryFoldDown, std::memory_order_relaxed);
         rebuildReceivers = !outCfg.sameReceivers(previous);
         if (rebuildReceivers) ++sceneSerial;
         ++structRevision;
@@ -3425,11 +3774,26 @@ void VerbProcessor::run() {
             ec.tailRays = quality.rays;
             ec.adaptiveTail = quality.adaptive;
             ec.maxEarlyDelaySec = ec.sharedTail ? 0.4 : 0.75;
+            auto nb = std::make_unique<Bundle>();
+            const auto stemMask = getStemBusMask();
+            std::array<int, kStemBusCount> busGroup{};
+            for (int bus = 1; bus < kStemBusCount; ++bus) {
+                if (!(stemMask & (1u << bus))) continue;
+                busGroup[(size_t)bus] = ec.groups;
+                nb->groupBus[(size_t)ec.groups++] = bus;
+            }
+            nb->sourceGroup.reserve(cfg.size());
+            for (const auto& source : cfg)
+                nb->sourceGroup.push_back(busGroup[(size_t)source.stem]);
+            if (ec.groups > 1) {
+                ec.sourceGroups.reserve(points.size());
+                for (const auto& point : points)
+                    ec.sourceGroups.push_back(nb->sourceGroup[(size_t)point.source]);
+            }
 
             if (modeParam->load() >= .5f) for (int g=0;g<3;++g) ec.decayMultipliers[g] = decayParam[g]->load();
             ec.absorptionScale = absorptionParam->load();
             ec.cancelled=[&,myRequest]{return threadShouldExit() || reqSerial.load()!=myRequest;};
-            auto nb = std::make_unique<Bundle>();
             nb->engine = std::make_shared<verb::Engine>(es, ec);
             if(ec.cancelled())continue;
             // Canonical fixedPattern=true directivity state before publishing the engine,
@@ -3454,9 +3818,19 @@ void VerbProcessor::run() {
             nb->ambisonic = verb::isAmbisonicLayout(lay);
             nb->maxBlock = std::max(maxBlock, 128);
             nb->in.assign(points.size(), std::vector<float>((size_t)nb->maxBlock, 0.f));
-            nb->out.assign((size_t)nb->R, std::vector<float>((size_t)nb->maxBlock, 0.f));
+            nb->out.assign((size_t)(ec.groups * nb->R), std::vector<float>((size_t)nb->maxBlock, 0.f));
             nb->detector.assign((size_t)nb->maxBlock,0.f);
-            nb->lfe.assign((size_t)nb->maxBlock, 0.f);
+            nb->dry.resize((size_t)verbp::kMaxInputChannels * nb->maxBlock);
+            nb->dryRouteBlend.resize((size_t)nb->maxBlock);
+            nb->dryRoutes.reserve(cfg.size());
+            for (const auto& source : cfg) {
+                auto routes = dryFoldRoutes(source, lay, nb->R);
+                for (const auto& route : routes)
+                    nb->dryFoldWidth = std::max(nb->dryFoldWidth, route.output + 1);
+                nb->dryRoutes.push_back(std::move(routes));
+            }
+            nb->lfe.assign((size_t)ec.groups, std::vector<float>((size_t)nb->maxBlock, 0.f));
+            nb->lfeGain.resize((size_t)nb->maxBlock);
             nb->wetMix.assign((size_t)nb->maxBlock, 1.f);
             nb->dryMix.assign((size_t)nb->maxBlock, 0.f);
             const auto spk = verb::speakersFor(lay, std::min(hostCh, verbp::kMaxReceivers));
@@ -3498,19 +3872,36 @@ void VerbProcessor::run() {
                 if (pendingPass.samples >= 2)
                     nb->engine->importRecordedPass(pendingPass);
             }
+            if (reqSerial.load() != myRequest) continue;
+            auto preparedBounds = buildPreparedBounds(sc);
             {
+                juce::ScopedLock wl(wallMailLock);
+                wallMailbox->stage(*preparedBounds.walls);
                 juce::SpinLock::ScopedLockType l(engineLock);
+                if (reqSerial.load() != myRequest) continue;
                 appliedMotionTailRequest = motionTailRequest.load();
                 nb->engine->setMotionTail(bool(appliedMotionTailRequest & 1));
                 webMotionReadyRequest = 0;
+                if (bundle && (nb->engine->numGroups() > 1 || bundle->engine->numGroups() > 1)
+                    && (nb->groupBus != bundle->groupBus || nb->sourceGroup != bundle->sourceGroup))
+                    ++stemRoutingRevision;
                 bundle.swap(nb);
                 publishedSourceStates.swap(nextSourceStates);
-                directivitySeen = ~0ull; wake.signal();
+                directivitySeen = ~0ull;
                 webBakeTouched.fill(false);webRecordedTouched=false;webBakeStart=-2;webBakeCancel=false;webBakePercent=0;
                 engineSize=requestedSize;engineAbsorption=ec.absorptionScale; appliedGeometryEpoch=geometryEpoch.load();
-                updateBounds(sc);
+                sceneHeight = preparedBounds.height;
+                ceilOpen = preparedBounds.ceilOpen;
+                wallMailbox->commitStaged();
+                if (preparedBounds.hasBounds) {
+                    for (int i = 0; i < 4; ++i) bounds[i] = preparedBounds.bounds[i];
+                    hasBounds = true;
+                } else {
+                    hasBounds = false;
+                }
                 ++loadSerial;
             }
+            wake.signal();
             publishWebDiagnostics();
             // P4: install the tables saved with this state AFTER the scene/paths are applied. The engine
             // verifies every content signature against the freshly rebuilt world; a mismatch leaves notBaked.
@@ -3982,11 +4373,12 @@ void VerbProcessor::runExport(juce::File dir) {
         if(!liveEngine)throw std::runtime_error("room is not ready");
         VerbProcessor offline;
         offline.offlineRender=true;
-        offline.setPlayConfigDetails(std::max(1,hostInCh.load()),hostCh,sr,512);
+        const int offlineInputs = std::max(1, hostInputChannels());
+        offline.setPlayConfigDetails(offlineInputs,hostCh,sr,512);
         offline.prepareToPlay(sr,512);
         offline.setStateInformation(snapshot.getData(),(int)snapshot.getSize());
         const auto timeout=std::chrono::steady_clock::now()+std::chrono::seconds(120);
-        juce::AudioBuffer<float> warm(std::max({hostCh,hostInCh.load(),1}),512);juce::MidiBuffer midi;
+        juce::AudioBuffer<float> warm(std::max(hostCh,offlineInputs),512);juce::MidiBuffer midi;
         auto cancelled=[&]{if(exportCancel.load())throw std::runtime_error("cancelled");};
         while(offline.getLoadState()!=2){cancelled();if(std::chrono::steady_clock::now()>timeout)throw std::runtime_error("offline room timed out");if(offline.getLoadState()==3)throw std::runtime_error(offline.getStatus().toStdString());juce::Thread::sleep(10);}
         const auto poseUntil=std::chrono::steady_clock::now()+std::chrono::milliseconds(650);
@@ -4038,10 +4430,18 @@ void VerbProcessor::runExport(juce::File dir) {
                 for(int r=0;r<R;++r)for(int i=0;i<n;++i)out[(size_t)r][pos+i]=(float)(block[(size_t)r][i]*master*wet);
             }
             pointInput[p][0]=0.f;
-            // The point IR is driven at the engine-point input (after an optional
-            // channel sum); raw bypass goes to that point's corresponding host channel.
-            const int rawChannel=c.firstIn+std::max(0,pm.channel);
-            if(enabled&&rawChannel<exportedChannels&&!solo)out[(size_t)rawChannel][0]+=(float)dry;
+            // A summed point IR represents a common impulse on all of the point's inputs.
+            if (!positioned && !solo && enabled && output.dryFoldDown && mix < 0.9999) {
+                const float gain = (float)dry * sourceGain
+                    * juce::Decibels::decibelsToGain(offline.makeupParam->load());
+                for (const auto& route : offline.bundle->dryRoutes[(size_t)pm.source])
+                    if (route.output < exportedChannels && (pm.channel < 0 || route.input == c.firstIn + pm.channel))
+                        out[(size_t)route.output][0] += gain * route.coefficient;
+            } else if (!output.dryFoldDown) {
+                // Legacy pass-through represents a summed point by its first host channel.
+                const int rawChannel = c.firstIn + std::max(0, pm.channel);
+                if (enabled && rawChannel < exportedChannels && !solo) out[(size_t)rawChannel][0] += (float)dry;
+            }
             juce::String fname = base + "_" + juce::File::createLegalFileName(juce::String(c.name));
             if (pm.channel >= 0 && c.effectiveChannels() > 1) fname += "_ch" + juce::String(pm.channel + 1);
             for (int k = 2; used.contains(fname); ++k) fname = fname.upToLastOccurrenceOf("_#", false, false) + "_#" + juce::String(k);

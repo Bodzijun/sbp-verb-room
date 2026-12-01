@@ -185,10 +185,9 @@ function createModActions(store, m) {
 
 function buildCreativeHint(creative) {
   if (creative) return null;
-  return element('div', { className: 'mod-mode-banner', role: 'status' }, [
-    element('strong', { text: 'Modulation works in Creative mode' }),
-    element('span', { text: 'Switch Mode to Creative to edit or activate routes. Stored routes are preserved.' })
-  ]);
+  const hint = 'Switch Mode to Creative to edit or activate routes. Stored routes are preserved.';
+  return element('div', { className: 'mod-mode-banner', role: 'status', tabIndex: 0,
+    text: 'Modulation works in Creative mode', title: hint, 'aria-description': hint });
 }
 
 function buildModToolbar({ store, m, actions, scope, register, showExpand = false, showDetach = false, budgetClass = 'mod-budget', className = 'mod-toolbar' }) {
@@ -280,7 +279,8 @@ function buildRouteList({ store, m, actions, scope, register, viewClass = 'mod-l
     const emptyText = routes.length
       ? `No routes match ${selObj === 32 ? 'Listener' : `Source ${selObj + 1}`}. Use All (${routes.length}) or + Add route.`
       : 'No modulation routes yet. Click + Add route or pick a starter preset.';
-    listStack.append(element('p', { className: 'note mod-empty-note', text: emptyText }));
+    listStack.append(element('p', { className: 'note mod-empty-note', tabIndex: 0,
+      text: routes.length ? 'No matching routes.' : 'No routes yet.', title: emptyText, 'aria-description': emptyText }));
   } else {
     const lastHostOwner = new Map();
     routes.forEach((rt, i) => {
@@ -440,7 +440,10 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
   if (!activeRoute || activeIdx < 0) {
     editorWrap.append(element('div', {
       className: 'mod-editor-empty note',
-      text: 'Select or add a modulation route to edit its driver, target and shaping curve.'
+      text: 'Select or add a route.',
+      title: 'Select or add a modulation route to edit its driver, target and shaping curve.',
+      'aria-description': 'Select or add a modulation route to edit its driver, target and shaping curve.',
+      tabIndex: 0
     }));
     return { editorWrap, liveUpdater, dispose: () => {} };
   }
@@ -514,7 +517,7 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
     applyRoutePatch(activeIdx, { ...r, hostOut: Number(val) });
   }, {
     disabled: disabledEdit,
-    title: hostOutTitle,
+    title: hostOutTitle, 'aria-description': hostOutTitle,
     'data-focus-key': `${scope}-mod-hostout`
   }));
   const hostOutLiveEl = element('span', {
@@ -621,7 +624,8 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
     const base = midi || { channel: 1, velocity: 100, threshold: 0.5, hysteresis: 0.05, lengthMs: 100, ccLo: 0, ccHi: 127 };
     const number = midi && midi.mode !== 'cc' && val !== 'cc' ? midi.number : (val === 'cc' ? 1 : val === 'index' ? 36 : 60);
     applyRoutePatch(activeIdx, { ...r, midi: { ...base, mode: val, number } });
-  }, { disabled: disabledEdit, 'data-focus-key': `${scope}-mod-midi-mode`, title: (MIDI_MODES.find(m => m.id === midiMode)?.desc) || 'Send MIDI notes or CC to the host (Creative only, while the transport plays)' }));
+  }, { disabled: disabledEdit, 'data-focus-key': `${scope}-mod-midi-mode`, title: 'Send MIDI notes or CC to the next FX or instrument (Creative only, while the transport plays)',
+    'aria-description': 'Send MIDI notes or CC to the next FX or instrument (Creative only, while the transport plays)' }));
   const midiLiveEl = element('span', { className: 'mod-midi-live', 'aria-label': 'Last MIDI message sent', 'aria-live': 'off', text: midi ? 'no message yet' : '' });
   const midiNum = (label, key, lo, hi, step, display, extra = {}) => register(txNumericField({
     store, label, txLabel: 'Edit route MIDI out', value: midi?.[key] ?? lo, min: lo, max: hi, step, disabled: disabledEdit,
@@ -653,7 +657,7 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
       }
       if (midi.mode === 'index') kids.push(check('Program change', !!midi.program, on => midiPatch({ program: on }), { disabled: disabledEdit, 'aria-label': 'Also send program change', title: 'Also send a program change (program = index) on every index change' }));
       kids.push(midiLiveEl);
-    } else kids.push(element('span', { className: 'mod-midi-hint', text: 'Notes / CC to the next FX or instrument (Creative, while playing)' }));
+    }
     if (scope === 'dock' && !midi) {
       // Compact dock: a small MIDI mode select next to Host out. Picking a mode adds the MIDI block and the full
       // MIDI out row then appears in the dock itself; the editor never leaves the dock (Detach has its own button).
@@ -1202,7 +1206,7 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
       inMaxF
     ]),
     ...(tm.hostOnly
-      ? [element('div', { className: 'mod-hostout-note', text: 'Out: 0–1 (normalized curve to Host out)' })]
+      ? []
       : [element('div', { className: 'mod-range-row' }, [
           element('span', { className: 'mod-lbl', text: `Out (${tm.unit})`, title: `Output range (${tm.unit})` }),
           outMinF,
@@ -1246,10 +1250,6 @@ export function modulationPanel(ctx) {
   let mainContent;
   if (isDetached) {
     const hintRow = element('div', { className: 'mod-tab-hint' }, [
-      element('span', {
-        className: 'mod-tab-hint-text',
-        text: 'Floating window detached · route selection and edits stay in sync'
-      }),
       button('Dock ↙', () => {
         requestModReturnFocus('detach');
         store.setView({ modEditorOpen: false });
@@ -1257,7 +1257,8 @@ export function modulationPanel(ctx) {
         className: 'mod-open-hint-btn',
         'aria-label': 'Dock modulation editor back into Modulation tab',
         'data-focus-key': 'tab-mod-dock-btn',
-        title: 'Dock modulation editor back into Modulation tab'
+        title: 'Dock the modulation editor. Route selection and edits stay in sync with the floating editor.',
+        'aria-description': 'Dock the modulation editor. Route selection and edits stay in sync with the floating editor.'
       })
     ]);
     mainContent = [listCol, hintRow];

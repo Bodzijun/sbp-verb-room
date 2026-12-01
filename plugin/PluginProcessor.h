@@ -43,13 +43,14 @@ struct OutputCfg {
     int micPattern = 0;   // verb::MicPattern: 0 = the layout's own (cardioid per channel), omni ... figure-8, human ears
     int ambisonicsNormalization = 0; // 0 SN3D, 1 N3D, 2 FuMa
     int ambisonicsLevelDb = 0;       // 0, -3, -6 dB
+    bool dryFoldDown = true;        // saved states without this attribute use pass-through
 
     bool sameReceivers(const OutputCfg& other) const {
         return layout == other.layout && radius == other.radius && micPattern == other.micPattern;
     }
     bool operator==(const OutputCfg& other) const {
         return sameReceivers(other) && ambisonicsNormalization == other.ambisonicsNormalization
-            && ambisonicsLevelDb == other.ambisonicsLevelDb;
+            && ambisonicsLevelDb == other.ambisonicsLevelDb && dryFoldDown == other.dryFoldDown;
     }
 };
 
@@ -115,6 +116,9 @@ public:
     const juce::String getName() const override { return "Verb Room"; }
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override { midiReleaseRequest.store(true, std::memory_order_release); }
+    static constexpr int kStemBusCount = 4;
+    static constexpr int kInputBusCount = verbp::kMaxInputChannels / 2;
+    unsigned getStemBusMask() const noexcept { return stemBusMask.load(std::memory_order_relaxed); }
     bool isBusesLayoutSupported(const BusesLayout&) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using juce::AudioProcessor::processBlock;
@@ -199,6 +203,7 @@ public:
                               std::optional<double> aimElDeg = std::nullopt,
                               std::optional<double> aimRollDeg = std::nullopt);  // live: per-band directivity profile + amount + aim
     void setSourceSpread(int index, double radius);  // live: moves the channels of a multichannel source, no rebuild
+    void setSourceStem(int index, int stem);
     void setSourceColor(int index, const std::string& color);  // live: editor colour tag only, no rebuild
     // Turns a source (or the listener, obj == kListener) so that its azimuth/yaw points at the world position (x, y).
     void orientObject(int obj, double x, double y);
@@ -283,7 +288,21 @@ public:
     int getTargetRT60State() const { return targetState.load(); } // 0 idle, 1 working, 2 reached, 3 unreachable, 4 cancelled/error, 5 invalid input
     double getTargetRT60Achieved() const { return targetAchieved.load(); }
     int hostOutputChannels() const { return hostOutCh.load(); }
-    int hostInputChannels() const { return hostInCh.load(); }
+    struct InputBusLayout {
+        uint32_t mask;
+        int width;
+        int addressableChannels() const {
+            for (int bus = kInputBusCount - 1; bus >= 0; --bus)
+                if (mask & (uint32_t{1} << bus))
+                    return std::min((bus + 1) * width, verbp::kMaxInputChannels);
+            return 0;
+        }
+    };
+    InputBusLayout hostInputBusLayout() const {
+        const auto packed = inputBusLayout.load(std::memory_order_relaxed);
+        return {static_cast<uint32_t>(packed), static_cast<int>(packed >> 32)};
+    }
+    int hostInputChannels() const { return hostInputBusLayout().addressableChannels(); }
     // Peak of every input channel over the last host block (0-based channel, 0..1+): the editor shows them so the
     // numbering of the host's sends can be checked against the sources that read them.
     bool inputMetersEnabled() const { return inputMetersOn.load(); }
@@ -301,6 +320,8 @@ public:
     void setTestOutputMeteringEnabled(bool enabled) { outputMeteringEnabled.store(enabled); }
     float outputRms(int ch) const {return ch>=0&&ch<verbp::kMaxReceivers?outRms[(size_t)ch].load(std::memory_order_relaxed):0.f;}
     float takeWebOutputPeak(int ch) {return ch>=0&&ch<verbp::kMaxReceivers?outPeaks[(size_t)ch].exchange(0.f,std::memory_order_relaxed):0.f;}
+    float webStemPeak(int bus, bool consume = false) noexcept;
+    float webStemChannelPeak(int bus, int channel, bool consume = false) noexcept;
     bool outputClipped(int ch) const {return ch>=0&&ch<verbp::kMaxReceivers&&outClips[(size_t)ch].load(std::memory_order_relaxed);}
     void clearOutputClip(int ch) {if(ch>=0&&ch<verbp::kMaxReceivers)outClips[(size_t)ch].store(false,std::memory_order_relaxed);}
     float inputPeak(int ch) const { return ch >= 0 && ch < verbp::kMaxInputChannels ? inPeaks[(size_t)ch].load(std::memory_order_relaxed) : 0.f; }
@@ -386,6 +407,11 @@ private:
     std::vector<verbp::SourceCfg> nextSetup;   // guarded by reqLock: picked up by the next loadSceneText
     int nextMic = -1;
     // Everything the audio thread needs, swapped as one unit under engineLock.
+    struct DryFoldRoute {
+        int input, output;
+        float coefficient;
+    };
+    static std::vector<DryFoldRoute> dryFoldRoutes(const verbp::SourceCfg&, verb::Layout, int width);
     struct Bundle {
         std::shared_ptr<verb::Engine> engine; // export retains ownership off the audio thread
         std::vector<verbp::SourceCfg> cfg;
@@ -393,12 +419,33 @@ private:
         std::vector<int> pointStart, pointCount;  // points of each source (they are stored grouped by source)
         std::vector<std::vector<float>> in, out;  // scratch: one per point / per output channel
         std::vector<float> detector;
-        std::vector<float> lfe;                   // summed LFE inputs for the block
+        std::array<int, kStemBusCount> groupBus{};
+        std::vector<int> sourceGroup;
+        std::vector<float> dry;                   // [active bus][host channel][sample]
+        std::vector<std::vector<DryFoldRoute>> dryRoutes;
+        std::vector<float> dryRouteBlend;          // sample weights during a routing crossfade
+        int dryFoldWidth = 0;
+        std::vector<std::vector<float>> lfe;       // summed LFE inputs per engine group
+        std::vector<float> lfeGain;
         std::vector<float> wetMix, dryMix;        // modulated per-sample dry/wet curves when !positioned
         double constructionSize=100.;
         int R = 0, lfeOut = -1, maxBlock = 512;
         bool ambisonic = false;
     };
+    static BusesProperties makeBusProperties();
+    void updateInputBusMapping();
+    void processorLayoutsChanged() override;
+    std::atomic<unsigned> stemBusMask{1};
+    // Audio-thread continuity across group changes. Indexed by bus ID, even when an intermediate bus is disabled.
+    struct StemTransition {
+        float last[kStemBusCount][verbp::kMaxInputChannels]{};
+        float correction[kStemBusCount][verbp::kMaxInputChannels]{};
+        unsigned mask = 1;
+        uint64_t revision = 0, inputLayout = 0;
+        int width = 0, remaining = 0;
+        double sampleRate = 0.;
+    } stemTransition;
+    uint64_t stemRoutingRevision = 0; // guarded by engineLock
     void run() override;
     void runExport(juce::File dir);
     std::thread exportThread, targetThread;
@@ -458,6 +505,9 @@ private:
     juce::String sceneText, sceneName;
     std::vector<verbp::SourceCfg> srcCfg;
     verbp::OutputCfg outCfg;
+    std::atomic<bool> dryFoldDown{true};
+    juce::SmoothedValue<float> dryRouteBlend;
+    bool dryRouteInitialised = false;
     verbp::AutomationRange automationRange;
     std::atomic<int> ambisonicsFormat{0}; // both output choices published as one lock-free value
     void publishAmbisonicsFormat(); // under dispLock
@@ -476,12 +526,16 @@ private:
     std::atomic<bool> outputMeteringEnabled{true}; // test baseline switch; no host parameter
     std::array<float,verbp::kMaxReceivers> outMeanSquare{}; // audio thread only
     std::array<std::atomic<float>,verbp::kMaxReceivers> outPeaks{},outRms{};
+    std::array<std::atomic<float>, kStemBusCount> stemPeaks{};
+    std::array<std::array<std::atomic<float>, 2>, kStemBusCount> stemChannelPeaks{};
     std::array<std::atomic<bool>,verbp::kMaxReceivers> outClips{};
     std::array<std::atomic<float>, verbp::kMaxInputChannels> inPeaks{};
     std::array<std::atomic<float>, verbp::kMaxInputChannels> webInPeaks{};
     std::atomic<bool> webMetersActive{false};
-    std::array<int, verbp::kMaxInputChannels> inMap{};  // host input channel -> buffer channel (see InputOrder.h)
-    std::atomic<int> numPts{0}, builtOutCh{0}, builtLayout{0}, hostOutCh{2}, hostInCh{2}, builtForHostCh{0};
+    std::array<int, verbp::kMaxInputChannels> inMap{};  // logical input -> JUCE buffer, -1 for inactive buses
+    std::array<int, verbp::kMaxInputChannels> detectorMap{}; // all active inputs in host channel order
+    std::atomic<uint64_t> inputBusLayout{(uint64_t{2} << 32) | 1u}; // main width and active bus mask
+    std::atomic<int> numPts{0}, builtOutCh{0}, builtLayout{0}, hostOutCh{2}, builtForHostCh{0};
     std::atomic<double> sceneHeight{3.0}, builtSr{0.0};
     std::atomic<double> bounds[4] = {};
     std::atomic<bool> hasBounds{false}, ceilOpen{false};

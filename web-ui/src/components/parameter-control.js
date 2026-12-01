@@ -4,14 +4,17 @@ import { range, canonical, toNormalised, fromNormalised, toText, fromText, displ
 import { effectiveValue, motionStatusText } from '../state/selectors.js';
 import { valueField } from './value-field.js';
 // One gesture implementation shared by rotary and slider controls.
-export function parameterControl(store, bridge, id, { knob = false, label } = {}) {
+export function parameterControl(store, bridge, id, { knob = false, vertical = false, label, focusKey = id, description = '' } = {}) {
   const fallbackD = store.state.parameters.descriptors.parameters.find(p => p.id === id);
   if (!fallbackD) throw new Error(`Descriptor missing: ${id}`);
   const desc = () => store.state.parameters.descriptors.parameters.find(p => p.id === id) || fallbackD;
   const root = element('div', { className: knob ? 'parameter knob' : 'parameter slider-row', 'data-parameter': id, 'data-parameter-index': fallbackD.index });
   const name = element('span', { className: 'parameter-name', text: `${label || fallbackD.name}${!knob && fallbackD.unit ? `, ${fallbackD.unit}` : ''}` });
-  const input = element('input', { className: 'readout', type: 'text', 'aria-label': `${label || fallbackD.name} value`, 'data-focus-key': id, inputMode: 'decimal' });
-  const control = element('div', { className: knob ? 'rotary' : 'track', role: 'slider', tabIndex: 0, 'aria-label': label || fallbackD.name });
+  const input = element('input', { className: 'readout', type: 'text', 'aria-label': `${label || fallbackD.name} value`, 'data-focus-key': focusKey, inputMode: 'decimal' });
+  const control = element('div', { className: knob ? 'rotary' : vertical ? 'track vertical-track' : 'track',
+    role: 'slider', tabIndex: 0, 'aria-label': label || fallbackD.name, 'data-focus-key': `${focusKey}-track`,
+    ...(vertical ? { 'aria-orientation': 'vertical' } : {}) });
+  const sourceGain = /^s\d+g$/.test(id);
   const indicator = element('i'); control.append(indicator);
   if(knob) control.append(element('i',{className:'effective-pointer','aria-hidden':'true'}));
   const eff = element('small', { className: 'effective' });
@@ -67,9 +70,13 @@ export function parameterControl(store, bridge, id, { knob = false, label } = {}
         : `${label || d.name} · ${text(value)}${locked && d.modeClass === 'creativeOnly' && store.state.parameters.values.mode===0 ? ' · Locked in Physical: switch to Creative; stored value is preserved' : ''}${eff.textContent ? ` · ${eff.textContent}` : ''}`;
     if(id==='size')root.title+=' · Debounced room rebuild; Edit room uses unscaled geometry';
     if(id==='stereoWidth'&&store.state.parameters.effective.widthAvailable===false)root.title+=' · Unavailable for mono output';
-    control.title = root.title;
+    control.title = [root.title, sourceGain ? 'Shift-drag for fine changes; double-click for 0 dB.' : '', description].filter(Boolean).join(' · ');
+    if (description) {
+      control.setAttribute('aria-description', description);
+      input.setAttribute('aria-description', description);
+    }
     if (lockedByAzKeys || lockedByEndless) input.title = root.title;
-    else input.title = `${label || d.name} value · drag vertically · Shift fine · double-click to type`;
+    else input.title = `${label || d.name} value · drag vertically · Shift fine · double-click to type${description ? ` · ${description}` : ''}`;
     name.title = lockedByEndless ? root.title : '';
     if (id === 'mix' && store.state.parameters.effective.mixEffective.ignored) eff.textContent = 'ignored · Solo';
     else if (id === 'mix' && store.state.parameters.values.spatialDry) eff.textContent = 'positioned dry';
@@ -79,16 +86,27 @@ export function parameterControl(store, bridge, id, { knob = false, label } = {}
     if (e.button !== 0 || disabled()) return;
     const d = desc();
     e.preventDefault(); begin(); pointer = e.pointerId; startY = e.clientY; startX = e.clientX; startNormal = toNormalised(d, current()); control.setPointerCapture(pointer);
-    if (!knob) { const rect = control.getBoundingClientRect(); startNormal = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)); send(fromNormalised(d, startNormal), true); }
+    if (!knob && !(sourceGain && e.shiftKey)) {
+      const rect = control.getBoundingClientRect();
+      startNormal = Math.max(0, Math.min(1, vertical ? (rect.bottom - e.clientY) / rect.height : (e.clientX - rect.left) / rect.width));
+      send(fromNormalised(d, startNormal), true);
+    }
   });
   control.addEventListener('pointermove', e => {
     if (e.pointerId !== pointer) return;
     const d = desc();
-    const rect = control.getBoundingClientRect(), delta = knob ? (startY - e.clientY) / 130 : (e.clientX - startX) / rect.width;
-    send(fromNormalised(d, startNormal + delta * (e.shiftKey ? 0.1 : 1)));
+    const rect = control.getBoundingClientRect();
+    const delta = knob || vertical ? (startY - e.clientY) / (knob ? 130 : rect.height) : (e.clientX - startX) / rect.width;
+    const next = startNormal + delta * (e.shiftKey ? 0.1 : 1);
+    send(fromNormalised(d, next));
+    if (sourceGain) {
+      startNormal = Math.max(0, Math.min(1, next));
+      startX = e.clientX;
+      startY = e.clientY;
+    }
   });
   for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) control.addEventListener(event, end);
-  control.addEventListener('dblclick', () => single(desc().default));
+  control.addEventListener('dblclick', () => single(sourceGain ? 0 : desc().default));
   control.addEventListener('wheel', e => { if (disabled() || !(document.documentElement.dataset.wheelValues === 'on' || e.altKey)) return; e.preventDefault(); const d = desc(); single(fromNormalised(d, toNormalised(d, current()) - Math.sign(e.deltaY) * (e.shiftKey ? 0.001 : 0.01))); }, { passive: false });
   control.addEventListener('keydown', e => {
     if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
@@ -109,7 +127,7 @@ export function parameterControl(store, bridge, id, { knob = false, label } = {}
   const cancel = () => end(); window.addEventListener('blur', cancel);
   const visibility = () => { if (document.hidden) end(); }; document.addEventListener('visibilitychange', visibility);
   const off = store.subscribe(({reason}) => { if (['parameters','snapshot','patch','resync'].includes(reason)) update(); }); root.append(...(knob ? [control, input, name, eff] : [name, control, input, eff]));
-  const offField=valueField(input,{get:()=>{const s=displayedState();return s.locked&&s.isAz?s.effective:s.value;},min:()=>range(desc())[0],max:()=>range(desc())[1],step:()=>{const d=desc();return d.step||(d.type==='float'?0.001:1);},display:text,edit:v=>toText(desc(),v),start:begin,preview:v=>send(v),commit:v=>send(v,true),end});
+  const offField=valueField(input,{keepHorizontalScroll:sourceGain,get:()=>{const s=displayedState();return s.locked&&s.isAz?s.effective:s.value;},min:()=>range(desc())[0],max:()=>range(desc())[1],step:()=>{const d=desc();return d.step||(d.type==='float'?0.001:1);},display:text,edit:v=>toText(desc(),v),start:begin,preview:v=>send(v),commit:v=>send(v,true),end});
   update();
   root.dispose = () => { for(const event of ['verb-bridge-error','verb-gestures-reset','verb-ui-error'])window.removeEventListener(event,abort); offField(); end(); if (frame !== null) cancelAnimationFrame(frame); off(); window.removeEventListener('blur', cancel); document.removeEventListener('visibilitychange', visibility); };
   return root;

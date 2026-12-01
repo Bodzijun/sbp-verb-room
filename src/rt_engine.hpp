@@ -61,6 +61,9 @@ struct EngineConfig {
     bool manualWorker = false;
     unsigned rebuildWorkers = 0; // internal/test override;0=hardware concurrency-1,1=serial
     bool motionTail = false; // fixed photo with pose-dependent late-field gains, independent of E4a
+    static constexpr int maxGroups = 4;
+    int groups = 1;
+    std::vector<int> sourceGroups; // empty = all in group 0; otherwise one group index per source
 };
 
 // Last complete worker result, unit source excitation, omni listener energy.
@@ -77,6 +80,8 @@ public:
 
     int numSources() const;
     int numReceivers() const;
+    int numGroups() const;
+    int groupOf(int source) const; // source in [0, numSources())
     double sampleRate() const;
     double tailSeconds() const;  // length of the late tail the engine renders (at least the scene length, longer for a long decay)
 
@@ -111,6 +116,7 @@ public:
     void setTailQuality(int baseRays, bool adaptive);
     void setDecayMultipliers(double low, double mid, double high); // atomics only; worker rebuild + crossfade
     void acknowledgePoseScale(double constructionRelativeScale); // after publishing every scaled pose, before process()
+    // Predelay, width and Freeze state are per group. Duck gain and Freeze capture analysis are shared.
     void setCreativeWet(double predelayMs, double widthPercent, bool freeze, double duckDb, double duckReleaseMs);
     float duckReductionDb() const;
     // Creative mode: Freeze can be engaged, so a short tail history (one store per output sample) is kept.
@@ -125,7 +131,8 @@ public:
     // places it adds coherently with deep, position-dependent phase holes (see rt_test, Test 9). Hosts/plugins
     // should sum such inputs into ONE source before calling process().
 
-    // Audio thread. in[numSources()], out[numReceivers()], any n >= 0.
+    // Audio thread. in[numSources()], out[numGroups()*numReceivers()], any n >= 0.
+    // Group g, receiver r is out[g*numReceivers()+r].
     void process(const float* const* in, float* const* out, int n, const float* dryDetector = nullptr);
 
     // Diagnostics (audio thread safe).

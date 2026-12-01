@@ -25,9 +25,9 @@
         for (auto& feed : gains.feed) feed.fill(1.f);
         for (auto& feed : gains.feedStart) feed.fill(1.f);
         for (auto& step : gains.feedStep) step.fill(0.f);
-        for (int i = 0; i < (shared ? R : S); ++i) {
+        for (int i = 0; i < (shared ? groupRows : S); ++i) {
             auto& t = motionConv(i);
-            t.hoSlot = photo.slots[(size_t)i];
+            t.hoSlot = photo.slots[(size_t)(shared ? t.bakeSource : i)];
             t.hoAge = 0;
             t.inputStart = gcount;
             t.inputFadeBlocks = std::max(1, static_cast<int>(std::lround(.15 * sr / B)));
@@ -45,7 +45,7 @@
 
     void motionFinishBlock() noexcept {
         if (motionIncoming < 0) return;
-        for (int i = 0; i < (shared ? R : S); ++i)
+        for (int i = 0; i < (shared ? groupRows : S); ++i)
             if (motionConv(i).hoSlot >= 0) return;
         motionActive = motionIncoming;
         motionIncoming = -1;
@@ -166,8 +166,14 @@
 
         std::array<MotionEnvelope, kMaxMotionChannels> listenerNowCh{};
         const auto listenerField = photo.grid->listenerFieldAndChannels(listener, listenerNowCh.data(), nCh);
-        MotionEnvelope listenerRatio{}, pPhoto{}, desiredScalar{}, fedScalar{};
-        std::array<MotionEnvelope, kMaxMotionChannels> listenerChRatio{}, desiredCh{}, fedCh{};
+        MotionEnvelope listenerRatio{}, pPhoto{};
+        std::array<MotionEnvelope, kMaxMotionChannels> listenerChRatio{};
+        struct WindowPower {
+            MotionEnvelope desiredScalar, fedScalar;
+            std::array<MotionEnvelope, kMaxMotionChannels> desiredCh, fedCh;
+            float totalDrive;
+        };
+        WindowPower sharedPower{};
         for (int b = 0; b < NB; ++b) {
             const float floor = motionBandFloor(photo.listenerEnvelope, b);
             for (int w = 0; w < kBakeWinCount; ++w)
@@ -188,9 +194,10 @@
             }
         }
 
-        float totalDrive = 0.f;
         if (shared) {
-            for (float drive : motionDrive) totalDrive += drive;
+            // Use the same source-order power sum for every group's FDL.
+            for (int s = 0; s < S; ++s)
+                sharedPower.totalDrive += motionDrive[(size_t)s];
             // Compute the shared IR's 4-window energy fraction pPhoto[w][b]
             // weighted by each source's traced photo anchor power G^2.
             for (int b = 0; b < NB; ++b) {
@@ -362,14 +369,14 @@
 
                 // Use the dry power of each source from the last control period,
                 // weighted by the traced photo anchor power g2 of source s in band b.
-                const float drive = totalDrive > 1e-12f ? motionDrive[index] : 1.f;
+                const float drive = sharedPower.totalDrive > 1e-12f ? motionDrive[index] : 1.f;
                 const float anchorScale = before > 1e-20f ? (g2 / before) : 0.f;
 
                 for (int w = 0; w < kBakeWinCount; ++w) {
                     const float ref = reference[w][b];
                     const float winAnchorE = anchorScale * ref * ref;
-                    desiredScalar[w][b] += drive * winAnchorE * ratios[w] * ratios[w];
-                    fedScalar[w][b] += drive * (g2 * pPhoto[w][b]) * (feedScalar * feedScalar);
+                    sharedPower.desiredScalar[w][b] += drive * winAnchorE * ratios[w] * ratios[w];
+                    sharedPower.fedScalar[w][b] += drive * (g2 * pPhoto[w][b]) * (feedScalar * feedScalar);
                 }
 
                 for (int r = 0; r < R; ++r) {
@@ -384,19 +391,23 @@
                         const float ref = reference[w][b];
                         const float winAnchorE = anchorScale * ref * ref;
                         if (!hasChGrid || nCh <= 1) {
-                            desiredCh[(size_t)rc][w][b] += drive * winAnchorE * ratios[w] * ratios[w];
-                            fedCh[(size_t)rc][w][b] += drive * (g2 * pPhoto[w][b]) * feed * feed;
+                            sharedPower.desiredCh[(size_t)rc][w][b] += drive * winAnchorE * ratios[w] * ratios[w];
+                            sharedPower.fedCh[(size_t)rc][w][b] += drive * (g2 * pPhoto[w][b]) * feed * feed;
                         } else {
                             const float chDesiredShare = effTargetShare[w][(size_t)rc] * static_cast<float>(nCh);
                             const float chFedShare = std::max(minShare, pPhotoBand[(size_t)rc][(size_t)b]) * static_cast<float>(nCh);
-                            desiredCh[(size_t)rc][w][b] += drive * (winAnchorE * ratios[w] * ratios[w]) * chDesiredShare;
-                            fedCh[(size_t)rc][w][b] += drive * (g2 * pPhoto[w][b] * chFedShare) * (targetFeed * targetFeed);
+                            sharedPower.desiredCh[(size_t)rc][w][b] += drive * (winAnchorE * ratios[w] * ratios[w]) * chDesiredShare;
+                            sharedPower.fedCh[(size_t)rc][w][b] += drive * (g2 * pPhoto[w][b] * chFedShare) * (targetFeed * targetFeed);
                         }
                     }
                 }
             }
         }
         if (shared) {
+            const auto& desiredScalar = sharedPower.desiredScalar;
+            const auto& fedScalar = sharedPower.fedScalar;
+            const auto& desiredCh = sharedPower.desiredCh;
+            const auto& fedCh = sharedPower.fedCh;
             for (int w = 0; w < kBakeWinCount; ++w) {
                 for (int b = 0; b < NB; ++b) {
                     const float wScalar = fedScalar[w][b] > 1e-20f
@@ -454,7 +465,7 @@
         size_t winIdx = 0;
         if (shared) {
             const int outCh = t.bakeSource >= 0 ? t.bakeSource : r;
-            winIdx = (size_t)std::clamp(outCh, 0, (int)wins.size() - 1);
+            winIdx = (size_t)std::clamp(outCh, 0, R - 1);
         } else {
             const size_t sr = (size_t)std::max(0, t.bakeSource) * (size_t)R + (size_t)r;
             winIdx = wins.size() > sr ? sr : (size_t)std::clamp(t.bakeSource, 0, (int)wins.size() - 1);
@@ -505,10 +516,10 @@
 
     // Shared feed: both photos have their own per-source, per-channel ramp and physical
     // normalization. The causal handover only scales each mixed feed once.
-    void motionSharedFeed(int r, int ph, int n, int bank, float* out) noexcept {
+    void motionSharedFeed(int r, const std::vector<int>& sources, int ph, int n, int bank, float* out) noexcept {
         std::fill_n(out, n, 0.f);
         const auto& base = bank >= 0 ? motionPhotos[bank].feed : lateGuse;
-        for (int s = 0; s < S; ++s) {
+        for (int s : sources) {
             const size_t rs = (size_t)r * (size_t)S + (size_t)s;
             const float* anchor = &base[rs * 8];
             const size_t gainIdx = (bank >= 0 && motionGains[bank].feedStart.size() >= (size_t)R * (size_t)S)
@@ -553,15 +564,17 @@
 
     void motionSharedInput(int ph, int n) noexcept {
         const bool frozen = requestedFreeze.load(std::memory_order_relaxed);
-        for (int r = 0; r < R; ++r) {
-            auto& t = motionConv(r);
+        for (auto& conv : sconv) {
+            auto& t = *conv;
+            const int r = t.bakeSource;
+            const auto& sources = groupSources[(size_t)t.group];
             const int incoming = t.hoSlot >= 0 ? motionIncoming : -1;
             const int active = motionIncoming >= 0 && incoming < 0 ? motionIncoming : motionActive;
             float* old = motionFeedScratch.data();
             float* fresh = motionFeedScratch.data() + cfg.ctrlInterval;
             if (!frozen) {
-                motionSharedFeed(r, ph, n, active, old);
-                if (incoming >= 0) motionSharedFeed(r, ph, n, incoming, fresh);
+                motionSharedFeed(r, sources, ph, n, active, old);
+                if (incoming >= 0) motionSharedFeed(r, sources, ph, n, incoming, fresh);
             }
             for (int j = 0; j < n; ++j) {
                 const size_t sample = (gcount + j) % B;

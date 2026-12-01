@@ -405,9 +405,15 @@ class WallSnapshotMailbox {
     int back = 2;
     int front = 0;
 public:
-    void publish(const WallSnapshot& ws) noexcept {
+    void stage(const WallSnapshot& ws) noexcept {
         slots[(size_t)back] = ws;
+    }
+    void commitStaged() noexcept {
         back = middle.exchange(back | 4) & 3;
+    }
+    void publish(const WallSnapshot& ws) noexcept {
+        stage(ws);
+        commitStaged();
     }
     const WallSnapshot& consume() noexcept {
         if (middle.load() & 4) front = middle.exchange(front) & 3;

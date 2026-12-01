@@ -1,0 +1,2 @@
+# Preserve the CRLF hunk lines from the pinned JUCE blobs.
+juce-8.0.15-verb-stem-layouts.patch -text
