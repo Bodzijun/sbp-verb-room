@@ -332,7 +332,7 @@ void UpdateCheckerEngine::setCacheFile(const juce::File& file, const juce::Strin
     if (!latestVar.isString() || !(checkedVar.isInt() || checkedVar.isInt64()))
         return;
     const auto parsedVer = parseSemVer(latestVar.toString());
-    const int64_t checkedAt = (int64_t)checkedVar;
+    const int64_t checkedAt = (int64_t)(juce::int64)checkedVar;
     if (!parsedVer || parsedVer->normalized.length() > 32 || checkedAt <= 0)
         return;
 
