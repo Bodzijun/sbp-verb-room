@@ -208,7 +208,9 @@ add_test(NAME web_bridge COMMAND VerbWebBridgeTest)
 set_tests_properties(web_bridge PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
 add_test(NAME e1_processor COMMAND VerbPluginTest)
 set_tests_properties(e1_processor PROPERTIES ENVIRONMENT "VERB_E1_ONLY=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
-add_test(NAME e1_neutral_null COMMAND VerbPluginTest)
+# Historical E1 null check against local out/E1/reference/*.f32 baselines (pre-E2/E6 dev snapshots).
+# CONFIGURATIONS Manual keeps it out of ordinary ctest runs; run manually via VERB_E1_NULL=1 / VERB_E1_CAPTURE=1.
+add_test(NAME e1_neutral_null COMMAND VerbPluginTest CONFIGURATIONS Manual)
 set_tests_properties(e1_neutral_null PROPERTIES ENVIRONMENT "VERB_E1_NULL=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
 
 # Path / orientation / Ambisonics / keep-alive suites (E9..E28). Each is selected by an environment variable of VerbPluginTest.

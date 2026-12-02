@@ -139,7 +139,7 @@ function sourceOut(host, source, index, config) {
   const isOff = bus => !(host.stemBuses?.[bus] ?? bus === 0);
   const labels = Array.from({ length: 4 }, (_, bus) =>
     `${outName(bus)}${isOff(bus) ? ' · off → OUT 1' : ''}`);
-  const title = bus => `${labels[bus]}. Enable outputs in the host. Disabled outputs play through OUT 1. Changing Out on a selected source routes all selected sources.`;
+  const title = bus => `${labels[bus]}. ${isOff(bus) ? `${outName(bus)} is disabled in the host: enable aux outputs (e.g. REAPER Pin Connector), otherwise this source plays through OUT 1.` : 'Outputs OUT 2–4 must be enabled in the host (e.g. REAPER Pin Connector); disabled ones play through OUT 1.'} Changing Out on a selected source routes all selected sources.`;
   const out = select(`Source ${index + 1} Out`, labels, selected, value => {
     out.value = selected;
     config(Number(value));

@@ -20,7 +20,7 @@ test('G10 unit: about-data sponsors/links and mock app.openExternal allow-list',
   assert.equal(PLUGIN_INFO.name, 'Verb Room');
   assert.equal(PLUGIN_INFO.tagline, 'Physically based room reverb for moving sources and listener');
   assert.match(PLUGIN_INFO.license, /AGPLv3.*Built with JUCE/);
-  assert.equal(WHATS_NEW_VERSION, '0.5.0');
+  assert.equal(WHATS_NEW_VERSION, '0.5.1');
   assert.ok(WHATS_NEW.length >= 6);
   assert.ok(TIPS.length >= 5);
   assert.equal(SUPPORT.kofi.url, 'https://ko-fi.com/s/405ebacfcc');
@@ -209,7 +209,9 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
     assert.match(aboutAudit.fullText, /Verb Room/);
     assert.match(aboutAudit.fullText, /Physically based room reverb for moving sources and listener/);
     assert.match(aboutAudit.fullText, /AGPLv3 · Built with JUCE/);
-    assert.match(aboutAudit.fullText, /What's new in 0\.5\.0/);
+    assert.match(aboutAudit.fullText, /What's new in 0\.5\.1/);
+    assert.match(aboutAudit.fullText, /Fixed clutter objects disappearing/);
+    assert.match(aboutAudit.fullText, /inactive OUT 2–4 stem buses/);
     assert.match(aboutAudit.fullText, /Four output stem buses \(Out 1–4\)/);
     assert.match(aboutAudit.fullText, /Dry Fold down mode/);
     assert.match(aboutAudit.fullText, /Rows and Strips views/);

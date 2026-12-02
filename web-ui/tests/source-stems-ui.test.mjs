@@ -60,6 +60,10 @@ test('Sources mixer routing, peak telemetry, layout persistence and 32 strips in
       assert.equal(await out(1).textContent(), 'OUT 1');
       assert.equal(await out(4).textContent(), 'OUT 4 · off → OUT 1');
       assert.match(await out(4).getAttribute('class'), /warning/);
+      assert.match(await out(4).getAttribute('title'), /OUT 4 is disabled in the host.*Pin Connector.*plays through OUT 1/);
+      assert.doesNotMatch(await out(1).getAttribute('title'), /is disabled in the host/);
+      assert.match(await meters.locator('.stem-off .stem-status').getAttribute('title'), /Pin Connector.*play through OUT 1/);
+      assert.equal(await meters.locator('.stem-off').evaluate(el => getComputedStyle(el).outlineStyle), 'dashed');
       const disabledInput = panel.locator('.source-input-label.warning').first();
       assert.match(await disabledInput.getAttribute('title'), /In 3–4 \(Sources 2\).*source is silent/);
       const firstInput = panel.getByRole('textbox', { name: 'Source 2 first input', exact: true });

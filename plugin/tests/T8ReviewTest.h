@@ -25,6 +25,53 @@ static int runT8ReviewTest(VerbProcessor& p) {
         valid&=schemas.validate(schemas.files["event.schema.json"],e,"event.schema.json",why,"$");
     }
     check(delayed&&shown&&valid,"T8 real rebuild indication delayed by 150 ms with valid status events");
+
+    {
+        const auto rooms=verbp::builtinRooms();
+        const auto livingIt=std::find_if(rooms.begin(),rooms.end(),[](const auto& r){return r.name=="Living room";});
+        check(livingIt!=rooms.end(),"T8 finds Living room built-in preset");
+        if(livingIt!=rooms.end()) {
+            const auto prevLoad=p.getLoadSerial();
+            p.loadSceneText(livingIt->text,livingIt->name,true);
+            const auto loadDeadline=juce::Time::getMillisecondCounterHiRes()+15000.0;
+            while(juce::Time::getMillisecondCounterHiRes()<loadDeadline) {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+                if(p.getLoadSerial()!=prevLoad && p.getLoadState()==2 && !p.isRoomLoadPending() && p.isWebSceneCurrent()) break;
+                juce::Thread::sleep(2);
+            }
+            check(p.getLoadState()==2 && !p.isRoomLoadPending() && p.isWebSceneCurrent(),"T8 Living room finishes initial load");
+            const auto modeledBefore=p.getWebModeledScene();
+            const auto initialClutter=bridge.clutterObjects();
+            check((int)prop(initialClutter,"requested")==14 && prop(initialClutter,"objects").size()==14,"T8 Living room initial clutter count and objects == 14");
+
+            const int ch=std::max(2,std::max(p.getTotalNumInputChannels(),p.getTotalNumOutputChannels()));
+            juce::AudioBuffer<float> buf(ch,128);
+            juce::MidiBuffer midi;
+            const auto settleStart=juce::Time::getMillisecondCounterHiRes();
+            const auto settleDeadline=settleStart+15000.0;
+            double tickNow=std::max(10250.0,settleStart);
+            int blocks=0;
+            while(juce::Time::getMillisecondCounterHiRes()<settleDeadline) {
+                buf.clear();
+                p.processBlock(buf,midi);
+                ++blocks;
+                tickNow=std::max(tickNow+16.0,juce::Time::getMillisecondCounterHiRes());
+                bridge.tick(true,tickNow);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+                const double elapsedMs=juce::Time::getMillisecondCounterHiRes()-settleStart;
+                if(blocks>=240 && elapsedMs>=700.0 && p.isTailCurrent() && p.isWebSceneCurrent()) break;
+                juce::Thread::sleep(2);
+            }
+            const auto settledClutter=bridge.clutterObjects();
+            const auto modeledAfter=p.getWebModeledScene();
+            check(p.isTailCurrent() && p.isWebSceneCurrent(),"T8 Living room tail and scene settled after audio blocks");
+            check(modeledBefore && modeledAfter && modeledAfter != modeledBefore,"T8 Living room publishTailLength updated webModeledScene");
+            check((int)prop(settledClutter,"requested")==14 && prop(settledClutter,"objects").size()==14,"T8 Living room clutter remains visible after publishTailLength settle");
+            check(juce::JSON::toString(prop(settledClutter,"objects"))==juce::JSON::toString(prop(initialClutter,"objects")),"T8 Living room settled clutter geometry matches initial load");
+            check(modeledAfter && modeledAfter->clutter.count==14,"T8 getWebModeledScene preserves clutter.count == 14");
+        }
+    }
+
     std::printf("T8 placement %.3f ms, %d objects; %d pass, %d fail\n",ms,prop(early,"objects").size(),passes,fails);
     return fails?1:0;
 }

@@ -317,6 +317,11 @@ struct World {
         }
     }
     std::vector<std::array<float, NB>> floorZoneRefl, ceilZoneRefl;
+    struct AlreadyModeled {};
+    World(AlreadyModeled, Scene modeled, const World& from)
+        : sc(std::move(modeled)), geo(sc), lengthProbe(from.lengthProbe), tailAbsorption(from.tailAbsorption),
+          refl(from.refl), serial(from.serial), constructionPoseScale(from.constructionPoseScale),
+          c(from.c), airAmp(from.airAmp), floorZoneRefl(from.floorZoneRefl), ceilZoneRefl(from.ceilZoneRefl) {}
     // Specular reflection amplitude of surface `surf` at the hit point (x, y); floor and ceiling zones are looked up.
     const float* reflAt(int surf, double x, double y) const {
         if (surf == geo.floorId()) {
@@ -1380,10 +1385,8 @@ struct Engine::Impl {
     }
     void publishTailLength(const std::shared_ptr<World>& old,double length) {
         if(length==old->sc.length)return;
-        Scene modeled=old->sc;modeled.length=length;modeled.clutter.count=0;modeled.roughness=0;
-        auto updated=std::make_shared<World>(modeled,maxWalls,1.);
-        updated->lengthProbe=old->lengthProbe;updated->tailAbsorption=old->tailAbsorption;
-        updated->serial=old->serial;updated->constructionPoseScale=old->constructionPoseScale;
+        Scene modeled=old->sc;modeled.length=length;
+        auto updated=std::make_shared<World>(World::AlreadyModeled{},std::move(modeled),*old);
         std::lock_guard<std::mutex> lock(worldMx);
         if(latest!=old)return; // a newer geometry request owns the publication
         worlds.push_back(updated);latest=updated;

@@ -1,4 +1,4 @@
-# Verb Room 0.5.0 user manual
+# Verb Room 0.5.1 user manual
 
 [Українська версія](Manual_uk.md)
 
@@ -22,7 +22,7 @@
 
 ## 1. What Verb Room is
 
-Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.5.0 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
+Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.5.1 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
 
 <a name="quick-start"></a>
 
@@ -609,7 +609,7 @@ xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Verb Room.vst3
 
 With more than four sources, early reflections update in batches and glide between updates during motion. The geometry is **2.5D**, with vertical walls and horizontal surfaces. Low-frequency wave modes are outside this model. The late tail is a statistical estimate, and the Energy analyzer shows modeled coverage with unit excitation. Treat the readouts as model diagnostics and audition the scene in the session.
 
-The owner tested pre-release Windows builds in REAPER through 0.4.0 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, and MIDI feedback loopback in 0.4.0). A community tester tried 0.2.0 on a real Mac. Real-host testing of 0.5.0 in REAPER and on real macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.5.0 release notes](Release_0.5.0_en.md)
+The owner tested Windows builds in REAPER through 0.5.1 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, and clutter visibility + `OUT 2–4` indicators in 0.5.1). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.5.1 release notes](Release_0.5.1_en.md)
 
 <a name="reporting"></a>
 

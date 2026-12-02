@@ -1956,6 +1956,52 @@ static void testClutter(const std::string& dir) {
     float* op[2] = {o0.data(), o1.data()};
     eng.process(ip, op, 2048);
     check(finite(o0) && finite(o1), "an over-full request still renders");
+
+    {
+        Scene wsc = withSeed(14, 5);
+        wsc.roughness = 0.35;
+        wsc.roughSeed = 5;
+        wsc.length = 0.25;
+        wsc.hasListener = true;
+        wsc.listenerPos = {6, 3, 1.5};
+        wsc.listenerYaw = 0;
+
+        EngineConfig wcfg;
+        wcfg.erOrder = 1;
+        wcfg.tailThread = true;
+        wcfg.manualWorker = true;
+        wcfg.motionTail = false;
+        wcfg.tailRays = 1000;
+        wcfg.adaptiveTail = false;
+        wcfg.motionSettleSec = 0.05;
+        wcfg.tailRefreshMs = 10;
+
+        Engine weng(wsc, wcfg);
+        const auto snapBefore = weng.sceneSnapshot();
+        const uint64_t hashBefore = bakeSceneContentHash(*snapBefore);
+        check(snapBefore && snapBefore->clutter.count == 14 && std::fabs(snapBefore->roughness - 0.35) < 1e-12 &&
+                  snapBefore->walls.size() == base.walls.size() + 14,
+              "modeled snapshot preserves clutter count, roughness, and seeded walls");
+
+        weng.setSourcePosition(0, 7.0, 1.0, 0.5);
+        weng.setListener(1.5, 5.0, 2.4, 135.0);
+        std::vector<float> win(512, 0.f), wo0(512), wo1(512);
+        const float* wip[1] = {win.data()};
+        float* wop[2] = {wo0.data(), wo1.data()};
+        std::shared_ptr<const Scene> snapAfter = snapBefore;
+        for (int step = 0; step < 128; ++step) {
+            weng.process(wip, wop, 512);
+            weng.runWorkerStep();
+            snapAfter = weng.sceneSnapshot();
+            if (snapAfter != snapBefore) break;
+        }
+        check(snapAfter && snapAfter != snapBefore && snapAfter->length != snapBefore->length,
+              "publishTailLength updates sceneSnapshot after listener settle");
+        check(snapAfter && snapAfter->clutter.count == 14 && std::fabs(snapAfter->roughness - 0.35) < 1e-12 &&
+                  snapAfter->walls.size() == snapBefore->walls.size() &&
+                  bakeSceneContentHash(*snapAfter) == hashBefore,
+              "publishTailLength preserves clutter count, roughness, wall count, and BakeCache content hash");
+    }
 }
 
 static void testInputModes(const std::string& dir) {

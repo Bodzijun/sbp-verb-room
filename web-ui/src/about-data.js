@@ -12,14 +12,14 @@ export const PLUGIN_INFO = {
   license: 'AGPLv3 \u00b7 Built with JUCE',
 };
 
-export const WHATS_NEW_VERSION = '0.5.0';
+export const WHATS_NEW_VERSION = '0.5.1';
 
 export const WHATS_NEW = [
-  'Four output stem buses (Out 1\u20134) with matching layout, exact stem sum (shared Duck, Motion-EQ, and Freeze), and automatic fallback to Out 1 when an auxiliary output is off in the host.',
-  'Up to 32 auxiliary input buses (Sources\u2013Sources 32) within the 64-channel input budget for flexible stereo and multichannel routing.',
-  'Dry Fold down mode mixes each source\u2019s dry signal into the active output layout with a 10 ms crossfade; older projects keep Pass-through bit-identically.',
-  'Redesigned Sources mixer with Rows and Strips views, dB-scaled Gain faders, wide stereo L/R peak meters with peak-hold and CLIP reset, colour-coded OUT 1\u20134 selectors (with batch assign), and always-visible OUT 1\u20134 bus meters.',
-  'Unified Positioned / Fold down / Pass-through Dry control synced between Sources and Mix \u2192 Output, with long descriptions moved to tooltips.',
+  'Fixed clutter objects disappearing from the room view after the automatic tail-length update settles on presets with furniture/clutter (such as Living room), preserving clutter count, roughness, and BakeCache content hashes.',
+  'Clearer host-routing indicators for inactive OUT 2\u20134 stem buses: dashed amber borders and tooltips explaining how to enable auxiliary outputs (e.g. REAPER Pin Connector) with automatic fallback to OUT 1.',
+  'Cross-platform CI test parity for stem buses, source stems, and Dry Fold down on macOS Universal and Linux x86_64 while keeping bit-identical Windows AVX2 0.4.0 regression checks.',
+  'Four output stem buses (Out 1\u20134) with matching layout, exact stem sum (shared Duck, Motion-EQ, and Freeze), and up to 32 auxiliary input buses (Sources\u2013Sources 32) within the 64-channel input budget.',
+  'Dry Fold down mode with 10 ms crossfade and redesigned Sources mixer (Rows and Strips views, dB-scaled Gain faders, wide L/R peak meters with peak-hold and CLIP reset, colour-coded OUT 1\u20134 selectors, and bus meters).',
   'Built-in update notifications: warm amber About indicator and an Updates section inside About with manual check and automatic opt-out.',
 ];
 

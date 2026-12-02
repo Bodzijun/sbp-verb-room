@@ -201,7 +201,7 @@ h3 { margin:0 0 4px; font-size:11px; font-weight:600; letter-spacing:.1em; text-
 .source-row-name .source-input-label { padding-inline:4px; }
 .source-input-label.warning, .source-out.warning .dd-text { color:var(--warning); }
 .source-out { box-shadow:inset 2px 0 var(--out-colour); }
-.source-out.warning { border-color:color-mix(in srgb,var(--warning) 42%,var(--line)); }
+.source-out.warning { border:1px dashed color-mix(in srgb,var(--warning) 60%,var(--line)); background:color-mix(in srgb,var(--warning) 7%,transparent); }
 .mix-row .source-out.dd, .source-strip .source-out.dd { font-size:9px; }
 .mix-row .dd, .source-strip .dd { width:100%; min-width:0; max-width:none; padding-inline:4px; gap:3px; font-size:10px; }
 .mix-row > .ms { width:17px; min-width:0; height:20px; }
@@ -313,6 +313,8 @@ h3 { margin:0 0 4px; font-size:11px; font-weight:600; letter-spacing:.1em; text-
 .stem-name { color:var(--out-colour); font-weight:600; white-space:nowrap; }
 .stem-status { color:var(--muted); white-space:nowrap; }
 .stem-off .stem-status { color:var(--warning); }
+.stem-meter-channel.stem-off { outline:1px dashed color-mix(in srgb,var(--warning) 45%,var(--line)); outline-offset:-1px; background:color-mix(in srgb,var(--warning) 6%,transparent); }
+.stem-meter-channel.stem-off .stem-name { opacity:.75; }
 .strip-mixer .stem-meters { grid-template-columns:21px repeat(4,37px); border-left:1px solid var(--line2); padding-left:3px; scrollbar-gutter:auto; }
 .strip-mixer .stem-meter-channel { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:20px 12px 1fr; justify-items:center; align-items:stretch; gap:3px; padding:2px 3px 59px; font-size:9px; }
 .strip-mixer .stem-name { align-self:center; }

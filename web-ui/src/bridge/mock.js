@@ -150,7 +150,7 @@ export async function createMockBridge(options = {}) {
   let clutterSignature = null;
   let mockUpdate = null;
   function buildMockUpdateEvent(override) {
-    const currentVersion = String(state?.capabilities?.pluginVersion || '0.5.0');
+    const currentVersion = String(state?.capabilities?.pluginVersion || '0.5.1');
     if (!override) {
       return {
         event: 'status.update',

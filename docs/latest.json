@@ -1,10 +1,9 @@
 {
-  "version": "0.5.0",
+  "version": "0.5.1",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "Four output stem buses (Out 1-4) with exact sum and 32 auxiliary input buses (Sources 1-32).",
-    "Dry Fold down mode with 10 ms crossfade; older projects keep Pass-through bit-identically.",
-    "Redesigned Sources mixer with Rows/Strips views, dB scale, L/R peak meters, CLIP reset, and OUT 1-4 meters.",
-    "Built-in update notifications in About with warm amber highlight and opt-out."
+    "Fixed clutter objects disappearing after automatic tail-length updates settle on presets like Living room.",
+    "Added dashed amber host-routing indicators and Pin Connector fallback tooltips for inactive OUT 2-4 buses.",
+    "Updated About changelog and added cross-platform CI parity for stem bus tests on macOS and Linux."
   ]
 }

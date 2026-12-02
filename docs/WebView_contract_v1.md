@@ -596,3 +596,7 @@ Project state and .verbroom format 2 store the optional record as a `Follow` chi
 - **Preferences:** `preferences.sourcesLayout?: "rows" | "strips"`, `preferences.updateCheckAuto?: boolean`, `preferences.updateDismissedVersion?: string` (`state.schema.json` and `preferences.set`).
 - **Update notifications:** `app.checkUpdates { force?: boolean }` command (`command.schema.json`) and `status.update` event (`state: "idle" | "checking" | "upToDate" | "available" | "error"`, `currentVersion`, `latestVersion?`, `url?`, `notes?`, `checkedAtEpochS?`, `error?` in `event.schema.json`). External URLs are allow-listed to HTTPS on `ko-fi.com`, `send.monobank.ua`, `github.com`, and `bodzijun.github.io`, with `kDefaultReleasesUrl = "https://bodzijun.github.io/sbp-verb-room/#download"`.
 
+## Verb Room 0.5.1
+
+- `capabilities.pluginVersion` is `0.5.1` (`contractVersion: 1`, `contractMinor: 2` kept; no schema or wire command/event changes vs `0.5.0`).
+

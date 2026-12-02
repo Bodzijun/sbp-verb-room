@@ -2084,7 +2084,7 @@ void VerbProcessor::setStateInformation(const void* data, int size) {
             p.setProperty("value", 1.f, nullptr); st.appendChild(p, nullptr); // legacy => Creative; neutral scale/decays
         }
     }
-    for(const auto& entry:std::initializer_list<std::pair<const char*,float>>{{"size",100},{"predelay",0},{"stereoWidth",100},{"freeze",0},{"duck",0},{"duckRelease",300},{"makeup",0}}) {
+    for(const auto& entry:std::initializer_list<std::pair<const char*,float>>{{"size",100.f},{"predelay",0.f},{"stereoWidth",100.f},{"freeze",0.f},{"duck",0.f},{"duckRelease",300.f},{"makeup",0.f}}) {
         auto p=st.getChildWithProperty("id",entry.first);
         if(!p.isValid()){p=juce::ValueTree("PARAM");p.setProperty("id",entry.first,nullptr);st.appendChild(p,nullptr);p.setProperty("value",entry.second,nullptr);}
         if(juce::String(entry.first)=="freeze")p.setProperty("value",0.f,nullptr);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tests/StemImpulse.h"
+#include "SourceStemsTest.h"  // xmlstruct::equivalent
 
 namespace dryfoldtest {
 using Layout = juce::AudioChannelSet;
@@ -101,7 +102,23 @@ inline void states() {
     const auto after = contents(saved);
     std::printf("ST-S5 0.4.0 project XML FNV-1a64 %016llx -> %016llx\n",
                 (unsigned long long)xmlHash(before), (unsigned long long)xmlHash(after));
+#if defined(_WIN32)
     check(before.isNotEmpty() && old == saved, "ST-S5 historical project XML round trip is byte-identical");
+#else
+    {
+        juce::String why;
+        const auto oldXml = juce::AudioProcessor::getXmlFromBinary(old.getData(), (int)old.getSize());
+        const auto savedXml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), (int)saved.getSize());
+        const bool structural = xmlstruct::equivalent(savedXml.get(), oldXml.get(), why);
+        if (!structural) std::printf("ST-S5 structural mismatch: %s\n", why.toRawUTF8());
+        juce::MemoryBlock saved2;
+        p->setStateInformation(saved.getData(), (int)saved.getSize());
+        const bool reloaded = waitReady(*p, 90) && !p->getOutputCfg().dryFoldDown;
+        p->getStateInformation(saved2);
+        check(before.isNotEmpty() && structural && !after.contains("dryFoldDown") && reloaded && saved2 == saved,
+              "ST-S5 historical project XML is structurally equal to 0.4.0 and re-saves byte-identically");
+    }
+#endif
 
     mode(*p, true);
     const auto preset = p->getRoomPresetText();

@@ -162,7 +162,7 @@ export function stemMeters(store, vertical = false) {
     const name = outName(bus), count = host.outputChannels === 2 ? 2 : 1;
     const meter = mixerMeter(store, `out-${bus}`, `${host.outputChannels}:${enabled}`, name, count, vertical, enabled);
     const status = enabled ? `on · ${host.outputChannels} ch` : 'off in host';
-    const note = enabled ? status : `${name} is disabled in the host. Assigned sources play through OUT 1.`;
+    const note = enabled ? status : `${name} is disabled in host (enable aux outputs, e.g. REAPER Pin Connector) — assigned sources play through OUT 1.`;
     const node = element('div', { className: `stem-meter-channel${enabled ? '' : ' stem-off'}`, style: outColour(bus) }, [
       element('span', { className: 'stem-name', text: name }),
       element('span', { className: 'stem-status', text: vertical ? enabled ? `${host.outputChannels} ch` : 'off' : status, title: note, 'aria-label': note }),
