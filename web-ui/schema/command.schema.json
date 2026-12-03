@@ -4,6 +4,236 @@
   "title": "Verb Room WebView contract v1: commands (payload of kind=command)",
   "$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/Command",
   "$defs": {
+    "PortalCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "portal.create"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 64,
+          "default": "Echo portal"
+        },
+        "type": {
+          "enum": [
+            "echo"
+          ],
+          "default": "echo"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "positionM": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 30
+            }
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0,
+            0,
+            2
+          ]
+        },
+        "azimuthDeg": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180,
+          "default": -90
+        },
+        "widthM": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 40,
+          "default": 8
+        },
+        "levelDb": {
+          "type": "number",
+          "minimum": -36,
+          "maximum": 12,
+          "default": -3
+        },
+        "echo": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "delayMode": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/delayMode"
+            },
+            "delayMs": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/delayMs"
+            },
+            "feedback": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/feedback"
+            },
+            "taps": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/taps"
+            },
+            "diffusion": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/diffusion"
+            },
+            "damping": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/damping"
+            },
+            "spread": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/spread"
+            },
+            "modDepth": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/modDepth"
+            }
+          }
+        }
+      },
+      "required": [
+        "op"
+      ]
+    },
+    "PortalSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "portal.set"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 64,
+          "default": "Echo portal"
+        },
+        "type": {
+          "enum": [
+            "echo"
+          ],
+          "default": "echo"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "positionM": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 30
+            }
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0,
+            0,
+            2
+          ]
+        },
+        "azimuthDeg": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180,
+          "default": -90
+        },
+        "widthM": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 40,
+          "default": 8
+        },
+        "levelDb": {
+          "type": "number",
+          "minimum": -36,
+          "maximum": 12,
+          "default": -3
+        },
+        "echo": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "delayMode": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/delayMode"
+            },
+            "delayMs": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/delayMs"
+            },
+            "feedback": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/feedback"
+            },
+            "taps": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/taps"
+            },
+            "diffusion": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/diffusion"
+            },
+            "damping": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/damping"
+            },
+            "spread": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/spread"
+            },
+            "modDepth": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/modDepth"
+            }
+          }
+        }
+      },
+      "required": [
+        "op",
+        "id"
+      ]
+    },
+    "PortalDelete": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "portal.delete"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "op",
+        "id"
+      ]
+    },
     "TransactionBegin": {
       "type": "object",
       "properties": {
@@ -729,7 +959,7 @@
         "count": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 80
+          "maximum": 100
         },
         "minLenM": {
           "type": "number",
@@ -754,12 +984,12 @@
         "minHeightM": {
           "type": "number",
           "minimum": 0.1,
-          "maximum": 3
+          "maximum": 20
         },
         "maxHeightM": {
           "type": "number",
           "minimum": 0.2,
-          "maximum": 4
+          "maximum": 25
         },
         "seed": {
           "type": "integer",
@@ -770,6 +1000,10 @@
           "type": "number",
           "minimum": 0,
           "maximum": 10
+        },
+        "material": {
+          "type": "string",
+          "maxLength": 128
         }
       },
       "additionalProperties": false,
@@ -1001,7 +1235,7 @@
         "layout": {
           "type": "integer",
           "minimum": -1,
-          "maximum": 11
+          "maximum": 13
         },
         "radiusM": {
           "type": "number",
@@ -1025,6 +1259,26 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 7
+        },
+        "deccaSpacingM": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 4
+        },
+        "deccaCenterForwardM": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "deccaCenterTrimDb": {
+          "type": "number",
+          "minimum": -18,
+          "maximum": 6
+        },
+        "abSpacingM": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 3
         }
       },
       "additionalProperties": false,
@@ -1156,6 +1410,14 @@
       "properties": {
         "op": {
           "const": "ir.export"
+        },
+        "mode": {
+          "enum": ["points", "pointsByStem", "stemMix"]
+        },
+        "stem": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 3
         }
       },
       "additionalProperties": false,
@@ -1318,7 +1580,9 @@
           "properties": {
             "sourcesLayout": { "enum": ["rows", "strips"] },
             "updateCheckAuto": { "type": "boolean" },
-            "updateDismissedVersion": { "type": "string", "maxLength": 32 }
+            "updateDismissedVersion": { "type": "string", "maxLength": 32 },
+            "irExportMode": { "enum": ["points", "pointsByStem", "stemMix"] },
+            "irExportStem": { "type": "integer", "minimum": -1, "maximum": 3 }
           }
         }
       },
@@ -1346,7 +1610,7 @@
         "op",
         "slot"
       ],
-      "description": "Unavailable in v1 (ab.compare)."
+      "description": "Session-only A/B comparison (ab.compare)."
     },
     "ComparisonActivate": {
       "type": "object",
@@ -1366,10 +1630,13 @@
         "op",
         "slot"
       ],
-      "description": "Unavailable in v1 (ab.compare)."
+      "description": "Session-only A/B comparison (ab.compare)."
     },
     "Command": {
       "oneOf": [
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/PortalCreate"},
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/PortalSet"},
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/PortalDelete"},
         {
           "$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/TransactionBegin"
         },

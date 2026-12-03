@@ -81,12 +81,13 @@ export function sourceStripColour(source, index = 0) {
   const i = ((index % 6) + 6) % 6;
   return `var(--strip-${i}, ${AUTO_STRIP_COLOURS[i]})`;
 }
-export function sourceMarkerColour(source, roles = viewportPalette({})) {
-  return isValidSourceColorHex(source?.color) ? source.color.toLowerCase() : roles.source;
+export function sourceMarkerColour(source, roles = viewportPalette({}), index = 0, useSourceColours = false) {
+  if (isValidSourceColorHex(source?.color)) return source.color.toLowerCase();
+  return useSourceColours ? sourceResolvedHex(source, index) : roles.source;
 }
-export function sourceLabelColour(source, roles = viewportPalette({})) {
-  if (!isValidSourceColorHex(source?.color)) return roles.labels;
-  const col = source.color.toLowerCase();
+export function sourceLabelColour(source, roles = viewportPalette({}), index = 0, useSourceColours = false) {
+  if (!isValidSourceColorHex(source?.color) && !useSourceColours) return roles.labels;
+  const col = sourceResolvedHex(source, index);
   const fg = hexRgb(col), bg = hexRgb(roles.background || '#100e0b');
   if (!fg || !bg) return col;
   const l1 = relativeLuminance(fg), l2 = relativeLuminance(bg);

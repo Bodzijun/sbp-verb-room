@@ -1,7 +1,7 @@
 import { withPathPoses } from '../viewport/movement-path.js';
 export const FORMATS = ['Mono', 'Stereo', 'LCR', 'Quad', '5.0', '5.1', '7.1', 'Ring'];
 export const COUNTS = [1, 2, 3, 4, 5, 6, 8];
-export const LAYOUTS = ['Match track', 'Mono', 'Stereo (ORTF)', 'Stereo (XY)', 'LCR', 'Quad', '5.1', '7.1', '7.1.4', 'Ring', 'AmbiX (1st order)', 'AmbiX (2nd order)', 'AmbiX (3rd order)'];
+export const LAYOUTS = ['Match track', 'Mono', 'Stereo (ORTF)', 'Stereo (XY)', 'LCR', 'Quad', '5.1', '7.1', '7.1.4', 'Ring', 'AmbiX (1st order)', 'AmbiX (2nd order)', 'AmbiX (3rd order)', 'Decca Tree (LRC)', 'Stereo (Spaced AB)'];
 export const MICS = ['Layout default', 'Omni', 'Subcardioid', 'Cardioid', 'Supercardioid', 'Hypercardioid', 'Figure-8', 'Human ears'];
 export const BANDS = ['125', '250', '500', '1k', '2k', '4k', '8k'];
 export const SOURCES_OUTPUT_HINT =
@@ -16,7 +16,7 @@ export function positionedDryWarning(state) {
   const effLayout = output.layout >= 0 ? output.layout : state.host.effectiveLayout;
   const rendered = state.host.renderedChannels ?? 0;
   const isAmbi = effLayout >= 9 && effLayout <= 11;
-  const isMultiSurround = (effLayout >= 3 && effLayout <= 7) || (effLayout === 8 && (state.host.outputChannels ?? 0) > 2);
+  const isMultiSurround = (effLayout >= 3 && effLayout <= 7) || effLayout === 12 || (effLayout === 8 && (state.host.outputChannels ?? 0) > 2);
   return (isAmbi || isMultiSurround || rendered > 2) ? POSITIONED_DRY_MULTICHANNEL_WARNING : '';
 }
 export const channels = source => source.format === 7 ? source.channels : COUNTS[source.format];

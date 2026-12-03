@@ -42,6 +42,7 @@ export function outputParts(ctx) {
   const { store } = ctx, state = store.state, o = state.document.output, command = patch => store.command({ op: 'output.set', ...patch });
   const effLayout = o.layout >= 0 ? o.layout : state.host.effectiveLayout;
   const ambiOrder = effLayout >= 9 && effLayout <= 11 ? effLayout - 8 : 0;  // AmbiX 1st..3rd order: fixed coincident capsules
+  const isDecca = effLayout === 12, isSpacedAB = effLayout === 13, isHumanEars = o.micPattern === 7;
   const radiusReason = effLayout === 0 ? 'Mono: single point' : ambiOrder ? 'AmbiX: coincident'  : o.micPattern !== 7 && effLayout === 1 ? 'ORTF: fixed 17 cm' : o.micPattern !== 7 && effLayout === 2 ? 'XY: coincident pair' : '';
   const micControl = ambiOrder
     ? select('Microphone pattern', [[o.micPattern, ambiOrder === 1 ? 'Fixed by layout (W omni, Y/Z/X figure-8)' : 'Fixed by layout (spherical harmonics)']], o.micPattern, () => {}, { disabled: true, title: 'Fixed by layout for AmbiX (' + ['1st', '2nd', '3rd'][ambiOrder - 1] + ' order)' })
@@ -59,7 +60,17 @@ export function outputParts(ctx) {
       ] : []),
       row('Microphones', micControl),
       check('Show microphone array to scale', !!store.view.showMic, value => store.setView({ showMic: value })),
-      slider('Radius', o.radiusM, 0, 1, 0.001, radiusM => command({ radiusM }), 'm', { locked: !!radiusReason, reason: radiusReason }),
+      ...(isDecca ? [
+        slider('L–R spacing', o.deccaSpacingM ?? 2.0, 0.5, 4.0, 0.05, deccaSpacingM => command({ deccaSpacingM }), 'm'),
+        slider('Center forward', o.deccaCenterForwardM ?? 1.5, 0.0, 3.0, 0.05, deccaCenterForwardM => command({ deccaCenterForwardM }), 'm'),
+        slider('Center trim', o.deccaCenterTrimDb ?? 0.0, -18, 6, 0.5, deccaCenterTrimDb => command({ deccaCenterTrimDb }), 'dB')
+      ] : []),
+      ...(isSpacedAB ? [
+        slider('L–R spacing', o.abSpacingM ?? 1.0, 0.2, 3.0, 0.05, abSpacingM => command({ abSpacingM }), 'm')
+      ] : []),
+      ...(!(isDecca || (isSpacedAB && !isHumanEars))
+        ? [slider('Radius', o.radiusM, 0, 1, 0.001, radiusM => command({ radiusM }), 'm', { locked: !!radiusReason, reason: radiusReason })]
+        : []),
       ...(ambiOrder && o.ambisonicsNormalization === 2 && state.host.outputChannels < (ambiOrder + 1) ** 2
         ? [element('small', { className: 'warning', text: 'FuMa output is incomplete.',
           title: `FuMa needs ${(ambiOrder + 1) ** 2} host channels. Missing components are silent.`,
@@ -365,6 +376,15 @@ export function scenePartsRoom(ctx) {
     makeBoundField(maxKey, `Automation ${axisLabel[0]} max, m`, ar[axisKey][1], gLo, gHi, minSpan, axisKey, 1)
   ]);
 
+  const clutterMat = s.clutter.material || 'Furniture_clutter';
+  const clutterMats = [['Furniture_clutter', 'Furniture clutter (default)']];
+  const seenClutterMats = new Set(['Furniture_clutter']);
+  if (!seenClutterMats.has('Tree_bark')) { clutterMats.push(['Tree_bark', 'Tree bark']); seenClutterMats.add('Tree_bark'); }
+  for (const [key, label] of materials) {
+    if (!seenClutterMats.has(key)) { clutterMats.push([key, label]); seenClutterMats.add(key); }
+  }
+  if (!seenClutterMats.has(clutterMat)) clutterMats.push([clutterMat, clutterMat.replace(/_/g, ' ')]);
+
   return {
     room: [slider('Ceiling height', s.heightM, 1, 30, 0.001, heightM => store.command({ op: 'room.setHeight', heightM }), 'm'),
       row('Floor', select('Floor material', materials, s.materials[s.floorMaterial]?.name, n => apply('floor', n))),
@@ -373,7 +393,9 @@ export function scenePartsRoom(ctx) {
       check('Open sky (no ceiling)', s.ceilingMaterial === null, open => store.command({ op: 'room.setOpening', ref: { kind: 'ceiling', index: 0 }, open })),
       check('Edge diffraction', s.diffraction, enabled => store.command({ op: 'room.setDiffraction', enabled }))],
     air: [slider('Temperature', s.tempC, -20, 45, 0.1, tempC => store.command({ op: 'room.setAir', tempC }), '°C'), slider('Humidity', s.humidityPct, 5, 100, 0.1, humidityPct => store.command({ op: 'room.setAir', humidityPct }), '%')],
-    clutter: [...[['Count', 'count', 0, 80, 1], ['Min length', 'minLenM', 0.1, 3, 0.1], ['Max length', 'maxLenM', 0.2, 5, 0.1], ['Min height', 'minHeightM', 0.1, 3, 0.1], ['Max height', 'maxHeightM', 0.2, 4, 0.1], ['Min TL', 'tlMinDb', 0, 30, 0.1], ['Max TL', 'tlMaxDb', 0, 40, 0.1]]
+    clutter: [
+      row('Material', select('Clutter material', clutterMats, clutterMat, material => store.command({ op: 'room.setClutter', material }))),
+      ...[['Count', 'count', 0, store.state.limits?.maxClutterUi ?? 100, 1], ['Min length', 'minLenM', 0.1, 3, 0.1], ['Max length', 'maxLenM', 0.2, 5, 0.1], ['Min height', 'minHeightM', 0.1, 20, 0.1], ['Max height', 'maxHeightM', 0.2, 25, 0.1], ['Min TL', 'tlMinDb', 0, 30, 0.1], ['Max TL', 'tlMaxDb', 0, 40, 0.1]]
       .map(([label, key, min, max, step]) => slider(label, s.clutter[key], min, max, step, n => store.command({ op: 'room.setClutter', [key]: n }), key.endsWith('M') ? 'm' : key.endsWith('Db') ? 'dB' : '')), seedRow, slider('Source clearance', s.clutter.minDistM, 0, 10, .01, minDistM => store.command({op:'room.setClutter',minDistM}), 'm')],
     roughness: [slider('Roughness', s.roughness, 0, 1, 0.001, roughness => store.command({ op: 'room.setRoughness', roughness }))],
     autoRangeHint: isDefRange ? '±200 m default' : `X ${Number(ar.xM[0].toFixed(1))}..${Number(ar.xM[1].toFixed(1))} m`,

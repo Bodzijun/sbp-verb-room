@@ -173,7 +173,10 @@ h3 { margin:0 0 4px; font-size:11px; font-weight:600; letter-spacing:.1em; text-
 .source-sum-all[aria-pressed="mixed"] { color:var(--accent); border-color:var(--accent); }
 .source-sum-all[aria-pressed="true"], .strip-sum[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); background:var(--sel); }
 .mixer { flex:1; min-height:51px; display:flex; flex-direction:column; border:1px solid var(--line); border-radius:2px; background:#12191d; }
-.mix-row { --mix-readout-w:54px; display:grid; grid-template-columns:27px minmax(34px,1fr) 45px 22px 13px minmax(100px,1.85fr) repeat(3,17px) 104px; column-gap:2px; align-items:center; height:32px; padding:0 4px 0 0; border-bottom:1px solid var(--line); position:relative; }
+.mix-row { --mix-readout-w:54px; display:grid; grid-template-columns:27px minmax(34px,1fr) 56px 32px 20px minmax(88px,1.75fr) repeat(3,17px) 100px; column-gap:2px; align-items:center; height:32px; padding:0 4px 0 0; border-bottom:1px solid var(--line); position:relative; }
+@container (max-width:440px) {
+  .mix-row { column-gap:1px; padding-right:3px; }
+}
 .mix-row:last-child { border-bottom:0; }
 .mix-head { height:34px; color:var(--muted); font-size:10px; border-bottom:1px solid var(--line); background:#161f24; flex:none; text-transform:uppercase; letter-spacing:.035em; white-space:nowrap; }
 .mix-head .c0 { visibility:hidden; }
@@ -208,8 +211,9 @@ h3 { margin:0 0 4px; font-size:11px; font-weight:600; letter-spacing:.1em; text-
 .mix-head .c9 { padding-left:4px; }
 .mix-head .c4 { text-align:center; }
 .mix-row input.readout.warning { color:var(--warning); }
-.mix-row input.readout { width:100%; text-align:center; }
-.strip-ch { text-align:center; color:var(--muted); }
+.mix-row input.readout { width:100%; text-align:center; padding:0 2px; font-variant-numeric:tabular-nums; }
+.mix-row > input.readout { width:calc(100% + 2px); justify-self:center; }
+.strip-ch { text-align:center; color:var(--muted); font-variant-numeric:tabular-nums; }
 .strip-gain { min-width:0; }
 .strip-gain .slider-row { grid-template-columns:minmax(12px,1fr) 52px; column-gap:4px; min-height:0; }
 .strip-gain .parameter-name,.strip-gain .effective { display:none; }
@@ -500,6 +504,9 @@ h3 { margin:0 0 4px; font-size:11px; font-weight:600; letter-spacing:.1em; text-
 .sources-panel .meter-mode:hover { color:var(--text); border-color:var(--line2); }
 /* V04c trigger zones: Edit → Scene → Zones list + route editor zone picker. */
 .zones-panel { gap:6px; }
+.portals-panel { gap:6px; min-width:0; }
+.portals-panel [aria-label="Echo portals"] button { text-align:left; white-space:normal; }
+.portals-panel input[aria-label="Portal Name"] { width:100%; min-width:0; }
 .zone-tools { display:flex; align-items:center; gap:6px; }
 .zone-tools button { padding:3px 8px; }
 .zone-count { margin-left:auto; color:var(--muted); font-variant-numeric:tabular-nums; }

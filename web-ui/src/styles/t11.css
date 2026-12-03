@@ -876,3 +876,104 @@ dialog.about-dialog::backdrop {
 .path-laps.is-disabled {
   opacity: 0.58;
 }
+
+/* 0.5.2: Header A/B compare & Export IR split menu */
+.ab-compare {
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+  background: #1b2429;
+}
+.ab-compare button {
+  border: 0;
+  border-radius: 0;
+  padding: 5px 7px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+.ab-compare button + button {
+  border-left: 1px solid var(--border);
+}
+.ab-compare button.active {
+  background: #1a3c35;
+  color: var(--text-strong, #edf2f7);
+}
+.ir-export-split {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+}
+.ir-export-split > button {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.ir-export-menu {
+  position: relative;
+  display: flex;
+}
+.ir-export-menu > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 6px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 3px 3px 0;
+  background: #202a30;
+  color: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+.ir-export-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.ir-export-content {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 40;
+  width: 270px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #172126;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 8px 30px #0009;
+}
+.ir-export-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ir-export-heading h3 {
+  margin: 0;
+  font-size: 12px;
+}
+@media (max-width: 1100px) {
+  .ab-compare button {
+    padding: 4px 5px;
+    font-size: 11px;
+  }
+  .ir-export-menu > summary {
+    padding: 4px 5px;
+    font-size: 11px;
+  }
+}
+@media (max-width: 1000px) {
+  .header {
+    gap: 4px;
+  }
+  .header > .dd {
+    width: 118px;
+    min-width: 88px;
+  }
+}

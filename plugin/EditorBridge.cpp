@@ -53,7 +53,7 @@ juce::var sceneJson(const verb::Scene& s, const verbp::AutomationRange& range, c
     for(const auto& p : verb::CeilingPlan(s).polygons) { juce::Array<juce::var> vertices; for(auto v:p.poly) vertices.add(array({v.first,v.second})); footprint.add(vertices); }
     auto r = obj({{"ceilingExtent", s.ceilingInfinite ? "infinite" : "walls"}, {"ceilingFootprint", footprint}, {"heightM", s.height}, {"tempC", s.tempC}, {"humidityPct", s.humidity}, {"floorMaterial", s.floorMat}, {"ceilingMaterial", s.ceilMat < 0 ? juce::var() : juce::var(s.ceilMat)},
         {"materials", mats}, {"walls", walls}, {"floorZones", zones(s.floorZones)}, {"ceilingZones", zones(s.ceilZones)}, {"floorEditor", tagJson(s.floorEditor)}, {"ceilingEditor", tagJson(s.ceilEditor)},
-        {"clutter", obj({{"count", s.clutter.count}, {"minLenM", s.clutter.minLen}, {"maxLenM", s.clutter.maxLen}, {"minHeightM", s.clutter.hMin}, {"maxHeightM", s.clutter.hMax}, {"tlMinDb", s.clutter.tlMin}, {"tlMaxDb", s.clutter.tlMax}, {"minDistM", s.clutter.minDist}, {"seed", s.clutter.seed}})},
+        {"clutter", obj({{"count", s.clutter.count}, {"minLenM", s.clutter.minLen}, {"maxLenM", s.clutter.maxLen}, {"minHeightM", s.clutter.hMin}, {"maxHeightM", s.clutter.hMax}, {"tlMinDb", s.clutter.tlMin}, {"tlMaxDb", s.clutter.tlMax}, {"minDistM", s.clutter.minDist}, {"seed", s.clutter.seed}, {"material", juce::String(s.clutter.material.empty() ? "Furniture_clutter" : s.clutter.material)}})},
         {"roughness", s.roughness}, {"roughSeed", s.roughSeed}, {"diffraction", s.diffraction}, {"preserved", obj({{"sr", s.sr}, {"lengthS", s.length}, {"order", s.order}, {"rays", s.rays}, {"seed", s.seed}, {"detectRadiusM", s.detectRadius}})},
         {"automationRange", obj({{"xM", array({range.xMin, range.xMax})}, {"yM", array({range.yMin, range.yMax})}, {"zM", array({range.zMin, range.zMax})}})}});
     if (home) r.getDynamicObject()->setProperty("home", obj({{"x", home[0]}, {"y", home[1]}, {"z", home[2]}, {"yawDeg", home[3]}}));
@@ -101,7 +101,8 @@ juce::var EditorBridge::document() const {
     juce::Array<juce::var> paths;
     for(int o=0;o<=verbp::kMaxSources;++o){auto p=proc.getMovementPath(o);juce::Array<juce::var> pts;for(auto& q:p.points)pts.add(array({q[0],q[1],q[2]}));auto po=obj({{"points",pts},{"enabled",p.enabled},{"closed",p.closed},{"smooth",p.smooth},{"orient",p.orient},{"laps",p.laps}});if(p.endless)po.getDynamicObject()->setProperty("endless",true);if(p.endless||p.endlessPeriodS!=verbp::kDefaultEndlessPeriodS)po.getDynamicObject()->setProperty("endlessPeriodS",p.endlessPeriodS);if(p.lookAt){po.getDynamicObject()->setProperty("lookAt",true);if(p.lookPoint)po.getDynamicObject()->setProperty("lookPos",array({p.lookPos[0],p.lookPos[1],p.lookPos[2]}));else if(p.lookTarget>=0)po.getDynamicObject()->setProperty("lookTarget",p.lookTarget);}if(p.orientOffset!=0.0)po.getDynamicObject()->setProperty("orientOffset",p.orientOffset);if(p.group>=0)po.getDynamicObject()->setProperty("group",p.group);if(p.start!=0.0)po.getDynamicObject()->setProperty("start",p.start);if(p.end!=100.0)po.getDynamicObject()->setProperty("end",p.end);bool anyTime=false;for(const auto& t:p.times)if(t.has_value()){anyTime=true;break;}if(anyTime&&p.times.size()==p.points.size()){juce::Array<juce::var> ts;for(const auto& t:p.times)ts.add(t.has_value()?juce::var(*t):juce::var());po.getDynamicObject()->setProperty("times",ts);}bool anyEase=false;for(auto e:p.easings)if(e!=verbp::PathEasing::Linear){anyEase=true;break;}if(anyEase&&p.easings.size()==p.points.size()){juce::Array<juce::var> es;for(auto e:p.easings){const char* en="linear";if(e==verbp::PathEasing::EaseIn)en="easeIn";else if(e==verbp::PathEasing::EaseOut)en="easeOut";else if(e==verbp::PathEasing::EaseInOut)en="easeInOut";es.add(juce::String(en));}po.getDynamicObject()->setProperty("easings",es);}if(!p.azKeys.empty()){juce::Array<juce::var> aks;for(const auto& k:p.azKeys){const char* en="linear";if(k.easing==verbp::AzimuthEasing::EaseIn)en="easeIn";else if(k.easing==verbp::AzimuthEasing::EaseOut)en="easeOut";else if(k.easing==verbp::AzimuthEasing::EaseInOut)en="easeInOut";else if(k.easing==verbp::AzimuthEasing::Hold)en="hold";aks.add(obj({{"t",k.t},{"az",k.azDeg},{"easing",juce::String(en)}}));}po.getDynamicObject()->setProperty("azKeys",aks);}if(!p.lfo.isDefault()){po.getDynamicObject()->setProperty("lfo",obj({{"enabled",p.lfo.enabled},{"shape",juce::String(verbp::lfoShapeName(p.lfo.shape))},{"rateHz",p.lfo.rateHz},{"depth",p.lfo.depth},{"phaseDeg",p.lfo.phaseDeg},{"seed",(int)p.lfo.seed}}));}if(!p.wander.isDefault()){po.getDynamicObject()->setProperty("wander",obj({{"enabled",p.wander.enabled},{"ampHorizM",p.wander.ampHorizM},{"ampVertM",p.wander.ampVertM},{"rateHz",p.wander.rateHz},{"smoothness",p.wander.smoothness},{"pinEnds",p.wander.pinEnds},{"horizOnly",p.wander.horizOnly},{"seed",(int)p.wander.seed}}));}if(p.follow.active()){po.getDynamicObject()->setProperty("follow",obj({{"target",p.follow.target},{"offset",array({p.follow.offset[0],p.follow.offset[1],p.follow.offset[2]})},{"followWander",p.follow.followWander},{"frame",juce::String("path")}}));}paths.add(po);}
     auto doc = obj({{"paths",paths},{"sceneName", proc.getSceneName()}, {"scene", sceneJson(scene, proc.getAutomationRange(), home)}, {"sources", sources}, {"output", obj({{"layout", output.layout}, {"radiusM", output.radius}, {"micPattern", output.micPattern},
-          {"ambisonicsNormalization", output.ambisonicsNormalization}, {"ambisonicsLevelDb", output.ambisonicsLevelDb}, {"dryFoldDown", output.dryFoldDown}})},
+          {"ambisonicsNormalization", output.ambisonicsNormalization}, {"ambisonicsLevelDb", output.ambisonicsLevelDb}, {"dryFoldDown", output.dryFoldDown},
+          {"deccaSpacingM", output.deccaSpacingM}, {"deccaCenterForwardM", output.deccaCenterForwardM}, {"deccaCenterTrimDb", output.deccaCenterTrimDb}, {"abSpacingM", output.abSpacingM}})},
         {"tail", obj({{"baseRays", tail.rays}, {"adaptive", tail.adaptive}})}, {"editorFlags", obj({{"navLocked", proc.navigationLocked()}, {"outlinerVisible", proc.outlinerVisible()}, {"mixerCompact", proc.mixerCompactEnabled()}, {"inputMeters", proc.inputMetersEnabled()}, {"keepRouting", proc.keepRoutingEnabled()}, {"keepProcessing", proc.keepProcessingEnabled()},
         {"layerModes", obj({{"walls", layers[0]}, {"floors", layers[1]}, {"ceilings", layers[2]}, {"plates", layers[3]}})}})}});
     if (proc.motionTailEnabled()) doc.getDynamicObject()->setProperty("motionTail", true);
@@ -161,6 +162,19 @@ juce::var EditorBridge::document() const {
         }
         doc.getDynamicObject()->setProperty("zones", zArr);
     }
+    // 0.6 echo portals, omitted when there are none (old documents unchanged).
+    const auto portals = proc.getPortals();
+    if (!portals.empty()) {
+        juce::Array<juce::var> pArr;
+        for (const auto& pt : portals) {
+            const auto& e = pt.echo;
+            pArr.add(obj({{"id", pt.id}, {"name", juce::String::fromUTF8(pt.name.c_str())}, {"type", juce::String(verb::portalTypeName(pt.type))}, {"enabled", pt.enabled},
+                          {"positionM", array({pt.pos.x, pt.pos.y, pt.pos.z})}, {"azimuthDeg", pt.azimuthDeg}, {"widthM", pt.widthM}, {"levelDb", pt.levelDb},
+                          {"echo", obj({{"delayMode", juce::String(verb::echoDelayModeName(e.delayMode))}, {"delayMs", e.delayMs}, {"feedback", e.feedback}, {"taps", e.taps},
+                                        {"diffusion", e.diffusion}, {"damping", e.damping}, {"spread", e.spread}, {"modDepth", e.modDepth}})}}));
+        }
+        doc.getDynamicObject()->setProperty("portals", pArr);
+    }
     return doc;
 }
 static juce::var stemMeterPeaks(VerbProcessor& proc, bool consume) {
@@ -193,6 +207,11 @@ juce::var EditorBridge::snapshotAttempt(int retries) {
     auto payload = obj({{"revision", decimal(revision)}, {"sceneSerial", decimal(sceneSerial)}, {"loadSerial", decimal(loadSerial)}, {"capabilities", caps}, {"limits", juce::JSON::parse(limitJson)},
         {"parameters", params}, {"document", document()}, {"host", host()}, {"stemPeaks", stemMeterPeaks(proc, false)}, {"stemChannelPeaks", stemMeterChannelPeaks(proc, false)}, {"load", obj({{"state", loadState}, {"status", proc.getStatus()}, {"tailCurrent", snapshotTailCurrent}})}, {"preferences", prefs},
         {"jobs", obj({{"export", obj({{"state", proc.getExportState()}, {"message", proc.getExportMessage()}})}, {"rt60", obj({{"state", proc.getTargetRT60State()}})}, {"analysis", analysisRunning ? obj({{"jobId", analysisId}, {"state", "running"}, {"progress", analysisProgress.load()}}) : juce::var()}})}});
+    const auto cmp = proc.getEditorSession().comparisonState();
+    payload.getDynamicObject()->setProperty("comparison", obj({
+        {"active", juce::String::charToString(cmp.active)},
+        {"populated", obj({{"A", cmp.hasA}, {"B", cmp.hasB}})}
+    }));
     if (motion != verb::Engine::MotionTailState::Off)
         prop(payload, "load").getDynamicObject()->setProperty("motionTail", motion == verb::Engine::MotionTailState::Ready ? "ready" : "preparing");
     if (retries > 0 && (revision != proc.getRevision() || sceneSerial != proc.getSceneSerial() || loadSerial != proc.getLoadSerial() || loadState != proc.getLoadState())) return snapshotAttempt(retries - 1);
@@ -307,6 +326,16 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
             if (!dismissed.isString() || dismissed.toString().length() > 32)
                 return result(error(id, "invalid", "Invalid updateDismissedVersion preference"));
         }
+        if (patch.hasProperty("irExportMode")) {
+            const auto m = prop(patch, "irExportMode");
+            if (!m.isString() || (m.toString() != "points" && m.toString() != "pointsByStem" && m.toString() != "stemMix"))
+                return result(error(id, "invalid", "Invalid IR export mode preference"));
+        }
+        if (patch.hasProperty("irExportStem")) {
+            const auto st = prop(patch, "irExportStem");
+            if (!(st.isInt() || st.isInt64()) || (int)st < -1 || (int)st > 3)
+                return result(error(id, "invalid", "Invalid IR export stem preference"));
+        }
         if (!savePreferences(patch)) return result(error(id, "ioError", "Could not write preferences"));
         if (patch.hasProperty("updateCheckAuto") && (bool)prop(patch, "updateCheckAuto")) autoUpdateChecked = false;
         if (patch.hasProperty("ui") && uiSwitch) uiSwitch(prop(patch, "ui").toString() == "native");
@@ -358,6 +387,24 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
         if (chooser) return result(error(id, "notReady", "A file chooser is already open"));
         if ((op == "preset.save" || op == "ir.export") && proc.isRoomLoadPending()) return result(error(id,"notReady","Wait for the room load"));
         if (op == "ir.export" && proc.getExportState() == 1) return result(error(id,"notReady","IR export is already running"));
+        verbp::ExportIrOptions exportOpts;
+        if (op == "ir.export") {
+            if (payload.hasProperty("mode")) {
+                const auto m = prop(payload, "mode");
+                if (!m.isString()) return result(error(id, "invalid", "Invalid IR export mode"));
+                const auto ms = m.toString();
+                if (ms == "points") exportOpts.mode = verbp::ExportIrOptions::Mode::Points;
+                else if (ms == "pointsByStem") exportOpts.mode = verbp::ExportIrOptions::Mode::PointsByStem;
+                else if (ms == "stemMix") exportOpts.mode = verbp::ExportIrOptions::Mode::StemMix;
+                else return result(error(id, "invalid", "Invalid IR export mode"));
+            }
+            if (payload.hasProperty("stem")) {
+                const auto st = prop(payload, "stem");
+                if (!(st.isInt() || st.isInt64()) || (int)st < -1 || (int)st > 3)
+                    return result(error(id, "invalid", "Invalid IR export stem"));
+                exportOpts.stem = (int)st;
+            }
+        }
         if (op == "preset.load" && prop(payload, "source").toString() == "builtin") {
             const auto rooms = verbp::builtinRooms(); const int index = (int)prop(payload, "id");
             if (index < 0 || index >= (int)rooms.size()) return result(error(id, "invalid", "Unknown built-in room"));
@@ -365,7 +412,7 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
         } else if (op == "preset.load" && prop(payload, "source").toString() == "user") {
             const auto wanted = prop(payload, "id").toString(); auto it = std::find_if(userRooms.begin(), userRooms.end(), [&](const juce::File& f) { return f.getFileName() == wanted; });
             if (it == userRooms.end()) return result(error(id, "invalid", "Unknown user preset")); loadFile(*it);
-        } else fileCommand(payload, id);
+        } else fileCommand(payload, id, exportOpts);
         return array({ack(id), snapshot()});
     }
     if (op == "rt60.start") { if (proc.getTargetRT60State() == 1) return result(error(id, "notReady", "RT60 target worker is already running")); const double target = (double)prop(payload, "targetS"); if (!std::isfinite(target) || target <= 0 || target > 20) return result(error(id, "invalid", "Invalid RT60 target")); proc.startTargetRT60(target); return result(ack(id, "rt60")); }
@@ -459,7 +506,7 @@ bool EditorBridge::loadFile(const juce::File& f) {
     } else { if (emit) emit("verb.message", error({}, "invalid", "Use .verbroom or .txt")); return false; }
     return true;
 }
-void EditorBridge::fileCommand(const juce::var& p, const juce::String& requestId) {
+void EditorBridge::fileCommand(const juce::var& p, const juce::String& requestId, verbp::ExportIrOptions exportOpts) {
     if (chooser) { if (emit) emit("verb.message", error(requestId, "notReady", "A file chooser is already open")); return; }
     const auto op = prop(p, "op").toString(); const bool save = op == "preset.save", ir = op == "ir.export";
     emitEvent(obj({{"event","status.file"},{"operation",op},{"state","choosing"},{"message",save ? "Choose a room preset file to save" : ir ? "Choose an IR export folder" : "Choose a room preset to load"}}));
@@ -468,7 +515,7 @@ void EditorBridge::fileCommand(const juce::var& p, const juce::String& requestId
     chooser = std::make_unique<juce::FileChooser>(save ? "Save full room preset (.verbroom)" : ir ? "Folder for impulse responses" : "Load room preset / geometry", save ? libraryDir().getChildFile(name + ".verbroom") : libraryDir(), ir ? "" : save ? "*.verbroom" : "*.verbroom;*.txt", true);
     const std::weak_ptr<int> weak = lifetime;
     const int flags = (save ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting : juce::FileBrowserComponent::openMode) | (ir ? juce::FileBrowserComponent::canSelectDirectories : juce::FileBrowserComponent::canSelectFiles);
-    chooser->launchAsync(flags, [this, weak, op, requestId](const juce::FileChooser& c) {
+    chooser->launchAsync(flags, [this, weak, op, requestId, exportOpts](const juce::FileChooser& c) {
         if (weak.expired()) return; const auto file = c.getResult();
         if (file == juce::File()) { emitEvent(obj({{"event","status.file"},{"operation",op},{"state","cancelled"},{"message","File selection cancelled"}})); }
         else if (op == "preset.save") {
@@ -480,7 +527,7 @@ void EditorBridge::fileCommand(const juce::var& p, const juce::String& requestId
                 juce::ModalCallbackFunction::create([this, weak, write, op](int result) { if (weak.expired()) return; if (result == 1) write(); else emitEvent(obj({{"event","status.file"},{"operation",op},{"state","cancelled"},{"message","Save cancelled"}})); }));
             else write();
         }
-        else if (op == "ir.export") { proc.startExportIR(file); emitEvent(obj({{"event","status.file"},{"operation",op},{"state","done"},{"message","IR export started"}})); }
+        else if (op == "ir.export") { proc.startExportIR(file, exportOpts); emitEvent(obj({{"event","status.file"},{"operation",op},{"state","done"},{"message","IR export started"}})); }
         else { const bool ok = loadFile(file); emitEvent(obj({{"event","status.file"},{"operation",op},{"state",ok ? "loading" : "error"},{"message",ok ? "Loading " + file.getFileName() : "Could not load room preset"}})); }
         chooser.reset(); publishSnapshot(); emitEvent(catalogs(requestId));
     });

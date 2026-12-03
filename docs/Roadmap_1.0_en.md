@@ -50,10 +50,10 @@ need testers.
 
 ## Where we are
 
-**Latest release: [0.5.1](Release_0.5.1_en.md)** for Windows x64, macOS Universal and Linux x86_64 ([0.5.0](Release_0.5.0_en.md)). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
+**Latest release: [0.5.2](Release_0.5.2_en.md)** for Windows x64, macOS Universal and Linux x86_64 ([0.5.1](Release_0.5.1_en.md), [0.5.0](Release_0.5.0_en.md)). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
 
 - **A new interface:** resizable, with a 3D room editor, material inspector, dimensions and scale, outliner, decay
-  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.5.1.
+  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.5.2.
 - **Stem buses and Dry Fold down:** four output stem buses (`Out 1–4`) with shared Duck, Motion-EQ, and Freeze for exact stem summation, up to 32 auxiliary input buses (`Sources`–`Sources 32`), and **Dry Fold down** mixing dry sources into the active output layout while keeping legacy projects in **Pass-through**.
 - **Movement paths:** draw a path for a source or the listener and automate one position parameter. Path timing
   (start / end, per-point time, easing), laps and closed paths, groups that move together, orientation (along the path

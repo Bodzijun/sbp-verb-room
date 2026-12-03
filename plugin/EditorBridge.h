@@ -49,7 +49,7 @@ private:
     juce::String hostSignature() const;
     juce::var history();
     juce::var catalogs(const juce::String& requestId);
-    void fileCommand(const juce::var&, const juce::String&);
+    void fileCommand(const juce::var&, const juce::String&, verbp::ExportIrOptions exportOpts = {});
     bool loadFile(const juce::File&);
     void startAnalysis(const juce::var&);
     void pollAnalysis();

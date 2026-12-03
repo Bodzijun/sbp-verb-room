@@ -10,7 +10,8 @@
 
 namespace verb {
 
-enum class Layout { Mono, StereoORTF, StereoXY, LCR, Quad, Surround51, Surround71, Surround714, Ring, AmbiX1, AmbiX2, AmbiX3 };
+enum class Layout { Mono, StereoORTF, StereoXY, LCR, Quad, Surround51, Surround71, Surround714, Ring, AmbiX1, AmbiX2, AmbiX3, DeccaTree, SpacedAB };
+inline constexpr Layout kLastLayout = Layout::SpacedAB;
 
 struct LayoutDef {
     Layout id;
@@ -24,7 +25,8 @@ inline const std::vector<LayoutDef>& layoutDefs() {
         {Layout::LCR, "LCR", 3},            {Layout::Quad, "Quad", 4},                {Layout::Surround51, "5.1", 6},
         {Layout::Surround71, "7.1", 8},     {Layout::Surround714, "7.1.4", 12},       {Layout::Ring, "Ring (N channels)", 0},
         {Layout::AmbiX1, "AmbiX (1st order)", 4},
-        {Layout::AmbiX2, "AmbiX (2nd order)", 9},   {Layout::AmbiX3, "AmbiX (3rd order)", 16}};
+        {Layout::AmbiX2, "AmbiX (2nd order)", 9},   {Layout::AmbiX3, "AmbiX (3rd order)", 16},
+        {Layout::DeccaTree, "Decca Tree (LRC)", 3}, {Layout::SpacedAB, "Stereo (Spaced AB)", 2}};
     return d;
 }
 
@@ -80,6 +82,8 @@ inline std::vector<SpeakerDef> speakersFor(Layout l, int ringChannels) {
             for (int i = 0; i < ringChannels; ++i) v.push_back({names[(size_t)i].c_str(), 360.0 * i / std::max(1, ringChannels), 0});
             return v;
         }
+        case Layout::DeccaTree: return {{"L", 30, 0}, {"R", -30, 0}, {"C", 0, 0}};
+        case Layout::SpacedAB: return {{"L", 0, 0}, {"R", 0, 0}};
     }
     return {};
 }
@@ -88,7 +92,14 @@ inline std::vector<SpeakerDef> speakersFor(Layout l, int ringChannels) {
 // Any of the fixed-geometry Ambisonic output formats (coincident capsules, no microphone options).
 inline bool isAmbisonicLayout(Layout l) { return l == Layout::AmbiX1 || l == Layout::AmbiX2 || l == Layout::AmbiX3; }
 
-inline std::vector<Transducer> makeReceiverArray(Layout layout, Vec3 center, double radius, int ringChannels = 8) {
+struct ReceiverArrayOptions {
+    double spacingM = 2.0;        // Decca Tree L-R width (0.5..4.0 m) or Spaced AB width (0.2..3.0 m)
+    double centerForwardM = 1.5;  // Decca Tree C forward offset along +x (0.0..3.0 m)
+    double centerTrimDb = 0.0;    // Decca Tree C level trim (-18.0..+6.0 dB)
+};
+
+inline std::vector<Transducer> makeReceiverArray(Layout layout, Vec3 center, double radius, int ringChannels = 8,
+                                                 const ReceiverArrayOptions& opts = {}) {
     std::vector<Transducer> out;
     const auto spk = speakersFor(layout, ringChannels);
     for (const auto& s : spk) {
@@ -107,7 +118,9 @@ inline std::vector<Transducer> makeReceiverArray(Layout layout, Vec3 center, dou
             t.pattern = 0.0;
             t.patternHf = -1.0;
         } else {
-            t.pattern = layout == Layout::Mono ? 0.0 : 0.5;  // cardioid towards the loudspeaker, omni for a mono output
+            // Cardioid towards the loudspeaker for directional formats; omni by default for Mono, Decca Tree and Spaced AB.
+            const bool omniDefault = layout == Layout::Mono || layout == Layout::DeccaTree || layout == Layout::SpacedAB;
+            t.pattern = omniDefault ? 0.0 : 0.5;
         }
         t.gainDb = s.lfe ? -120.0 : 0.0;
         out.push_back(t);
@@ -115,6 +128,20 @@ inline std::vector<Transducer> makeReceiverArray(Layout layout, Vec3 center, dou
     // ORTF is a spaced pair: 17 cm between capsules
     if (layout == Layout::StereoORTF && out.size() == 2) { out[0].pos = {center.x, center.y + 0.085, center.z}; out[1].pos = {center.x, center.y - 0.085, center.z}; }
     if (layout == Layout::StereoXY && out.size() == 2) { out[0].pos = center; out[1].pos = center; }
+    if (layout == Layout::DeccaTree && out.size() == 3) {
+        const double sp = clampTo(opts.spacingM, 0.5, 4.0, 2.0);
+        const double fwd = clampTo(opts.centerForwardM, 0.0, 3.0, 1.5);
+        const double cTrim = clampTo(opts.centerTrimDb, -18.0, 6.0, 0.0);
+        out[0].pos = {center.x, center.y + 0.5 * sp, center.z};
+        out[1].pos = {center.x, center.y - 0.5 * sp, center.z};
+        out[2].pos = {center.x + fwd, center.y, center.z};
+        out[2].gainDb = cTrim;
+    }
+    if (layout == Layout::SpacedAB && out.size() == 2) {
+        const double sp = clampTo(opts.spacingM, 0.2, 3.0, 1.0);
+        out[0].pos = {center.x, center.y + 0.5 * sp, center.z};
+        out[1].pos = {center.x, center.y - 0.5 * sp, center.z};
+    }
     return out;
 }
 

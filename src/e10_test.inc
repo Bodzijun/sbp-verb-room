@@ -31,7 +31,7 @@ static void testE10(){
             }
         }++rooms;
     }
-    check(rooms==17,"E10 covers every built-in room in both modes");
+    check(rooms==19,"E10 covers every built-in room in both modes");
     BakePool rayPool(maximum);
     for(const auto& room:verbp::builtinRooms()){
         Scene sc=withClutter(withRoughness(builtinSceneNamed(room.name.c_str())),128);sc.length=20.;uint64_t expected=0;

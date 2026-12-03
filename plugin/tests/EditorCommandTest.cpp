@@ -3,6 +3,7 @@
 // Everything uses tiny rooms and the cheapest tail settings: the whole test takes seconds, not minutes.
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <set>
 #include <sstream>
 
+#include "../EditorBridge.h"
 #include "../EditorSession.h"
 #include "../PluginProcessor.h"
 #include "../RoomLibrary.h"
@@ -203,6 +205,7 @@ static bool modelEq(const Model& a, const Model& b, std::string* why = nullptr) 
     Model x = a, y = b;
     verbp::normalizeScene(x.scene); verbp::normalizeScene(y.scene);
     if (verb::serializeScene(x.scene) != verb::serializeScene(y.scene)) { if (why) *why = "scene text"; return false; }
+    if (!(a.portals == b.portals)) { if (why) *why = "portals"; return false; }  // 0.6 echo portals (the scene text above carries them too)
     for (const auto& c : verbp::diffModels(a, b)) {
         using verbp::KeyType;
         switch (c.key.type) {
@@ -601,7 +604,7 @@ static void testRejections(Rig& r) {
     expectErr("invalid: Dry routing", R"({"op":"output.set","dryFoldDown":"false"})", "invalid");
     expectErr("invalid: Ambisonics normalization", R"({"op":"output.set","ambisonicsNormalization":3})", "invalid");
     expectErr("invalid: Ambisonics level step", R"({"op":"output.set","ambisonicsLevelDb":-4})", "invalid");
-    expectErr("invalid: output layout after the last format", R"({"op":"output.set","layout":12})", "invalid");
+    expectErr("invalid: output layout after the last format", R"({"op":"output.set","layout":14})", "invalid");
     expectErr("invalid: baseRevision missing in a mutation", R"({"op":"room.setHeight","heightM":3})", "invalid", "-");
     expectErr("unsupported: unknown op", R"({"op":"room.explode"})", "unsupported");
     expectErr("unsupported: history.redo (capability false in contract v1)", R"({"op":"history.redo"})", "unsupported");
@@ -2088,6 +2091,322 @@ static void testV04dLinkCommands(Rig& r) {
     r.reset("V04d end");
 }
 
+static juce::var ackDetails(const CommandResult& res) {
+    return res.messages.empty() ? juce::var() : res.messages.front().getProperty("payload", {}).getProperty("details", {});
+}
+
+// 0.6 P2: echo portals as document commands. Portals are applied through VerbProcessor::editScenePortals only: they never re-trace the world.
+static void testP2PortalCommands(Rig& r) {
+    std::printf("  [0.6 P2: portal.create / portal.set / portal.delete, stable ids, partial echo patch, coalescing, undo / redo, budget, rejections, bridge JSON]\n");
+    r.reset("P2 start");
+    r.validateCommands = true;
+    auto& s = r.session();
+    if (!r.p.getPortals().empty()) r.p.editScenePortals({});  // the room under test starts without portals
+    check(waitReady(r.p, 30), "P2 room is ready");
+    const bool current0 = r.p.isWebSceneCurrent();
+    const Model m0 = r.model();
+    auto stripped = [&] { auto sc = r.p.getDisplayScene(); sc.portals.clear(); return verb::serializeScene(sc); };
+    const std::string geometry0 = stripped();
+    const uint64_t rev0 = r.p.getRevision();
+    const int d0 = s.undoDepth();
+    auto approx = [](double a, double b) { return std::fabs(a - b) < 1e-9; };  // not `near`: windows.h defines that as a macro
+
+    // ---- the model layer: a portal-only change is exactly ONE Portals key (never a scene key: no editScene, no re-trace)
+    {
+        Model ma = r.model(), mb = ma;
+        verb::Portal pp; pp.id = 1;
+        mb.portals.push_back(pp);
+        mb.scene.portals = mb.portals;  // the scene copy is never diffed
+        const auto ch = verbp::diffModels(ma, mb);
+        check(ch.size() == 1 && ch[0].key.type == verbp::KeyType::Portals && ch[0].acoustic && ch[0].key.path() == "document.portals" && !ch[0].key.isList(),
+              "P2 a portal-only change diffs to exactly one Portals key");
+        check(verbp::snapsEqual(*verbp::captureKey(mb, ch[0].key), ch[0].after) && !verbp::snapsEqual(ch[0].before, ch[0].after) && verbp::snapBytes(ch[0].after) > verbp::snapBytes(ch[0].before),
+              "P2 the Portals key captures, compares and sizes its snapshot");
+    }
+
+    // ---- create with every field omitted: the documented defaults, the first free id, details.portalId, one undo step
+    const auto c1 = r.send(R"({"op":"portal.create"})");
+    check(c1.ok && c1.status == "accepted" && r.p.getPortals().size() == 1 && (int)ackDetails(c1).getProperty("portalId", {}) == 1,
+          "P2 portal.create (no fields) accepted, ack details.portalId = 1");
+    {
+        const auto ps = r.p.getPortals();
+        const verb::EchoPortalParams def;
+        check(!ps.empty() && ps[0].id == 1 && ps[0].name == "Echo portal" && ps[0].type == verb::PortalType::Echo && ps[0].enabled
+                  && approx(ps[0].pos.x, 0) && approx(ps[0].pos.y, 0) && approx(ps[0].pos.z, 2) && approx(ps[0].azimuthDeg, -90) && approx(ps[0].widthM, 8) && approx(ps[0].levelDb, -3) && ps[0].echo == def,
+              "P2 defaults: Echo portal, [0,0,2], -90 deg, 8 m, -3 dB, echo 70 ms / 0.34 / 5 taps / 0.6 / 0.58 / 0.65 / 0.2");
+        check(s.undoLabel() == "Create echo portal" && s.undoDepth() == d0 + 1 && r.p.getRevision() > rev0, "P2 portal.create = one undo step 'Create echo portal', revision moved");
+        check(std::find(c1.changed.begin(), c1.changed.end(), "document.portals") != c1.changed.end(), "P2 ack lists document.portals as changed");
+    }
+    check(!current0 || r.p.isWebSceneCurrent(), "P2 portal.create does not re-trace the world (the scene stays current)");
+
+    // ---- create with explicit fields
+    const auto c2 = r.send(R"({"op":"portal.create","name":"North Treeline Echo","enabled":false,"positionM":[0,45,6],"azimuthDeg":-90,"widthM":30,"levelDb":-6,"echo":{"delayMode":"time","delayMs":240,"feedback":0.5,"taps":7,"diffusion":0.8,"damping":0.3,"spread":0.9,"modDepth":0.1}})");
+    check(c2.ok && (int)ackDetails(c2).getProperty("portalId", {}) == 2 && r.p.getPortals().size() == 2, "P2 portal.create with fields: id 2");
+    {
+        const auto p2 = r.p.getPortals().back();
+        check(p2.id == 2 && p2.name == "North Treeline Echo" && !p2.enabled && approx(p2.pos.y, 45) && approx(p2.pos.z, 6) && approx(p2.widthM, 30) && approx(p2.levelDb, -6)
+                  && p2.echo.delayMode == verb::EchoDelayMode::Time && approx(p2.echo.delayMs, 240) && approx(p2.echo.feedback, 0.5) && p2.echo.taps == 7
+                  && approx(p2.echo.diffusion, 0.8) && approx(p2.echo.damping, 0.3) && approx(p2.echo.spread, 0.9) && approx(p2.echo.modDepth, 0.1),
+              "P2 explicit fields stored exactly");
+    }
+
+    // ---- portal.set: a partial echo patch keeps every other field; azimuth wraps; undo / redo keep the id
+    const auto beforeSet = r.p.getPortals();
+    const auto s1 = r.send(R"({"op":"portal.set","id":2,"echo":{"feedback":0.6}})");
+    {
+        const auto p2 = r.p.getPortals()[1];
+        check(s1.ok && s1.status == "accepted" && p2.id == 2 && approx(p2.echo.feedback, 0.6) && p2.echo.delayMode == verb::EchoDelayMode::Time && p2.echo.taps == 7
+                  && approx(p2.echo.delayMs, 240) && approx(p2.echo.diffusion, 0.8) && p2.name == "North Treeline Echo" && !p2.enabled && approx(p2.pos.y, 45) && r.p.getPortals()[0] == beforeSet[0],
+              "P2 portal.set {echo:{feedback}} changes only feedback");
+        check(s.undoLabel() == "Edit portal", "P2 portal.set is labelled 'Edit portal'");
+    }
+    check(s.undo().ok && r.p.getPortals() == beforeSet && s.canRedo(), "P2 undo of portal.set restores the exact list");
+    check(s.redo().ok && approx(r.p.getPortals()[1].echo.feedback, 0.6) && r.p.getPortals()[1].id == 2, "P2 redo re-applies portal.set with the same id");
+    check(r.send(R"({"op":"portal.set","id":2,"azimuthDeg":-180,"type":"echo","name":"Ridge"})").ok && approx(r.p.getPortals()[1].azimuthDeg, 180) && r.p.getPortals()[1].name == "Ridge",
+          "P2 portal.set azimuth -180 wraps to 180; type echo accepted");
+
+    // ---- coalescing: a slider drag on one portal is one undo step; another portal never merges
+    {
+        const int dc = s.undoDepth();
+        check(r.send(R"({"op":"portal.set","id":1,"levelDb":-6})").ok && s.undoDepth() == dc + 1, "P2 coalesce: first portal.set opens a step");
+        check(r.send(R"({"op":"portal.set","id":1,"levelDb":-9})", nullptr, nullptr, nullptr, false).ok
+                  && r.send(R"({"op":"portal.set","id":1,"levelDb":-12})", nullptr, nullptr, nullptr, false).ok,
+              "P2 coalesce: two more portal.set within 750 ms accepted");
+        check(s.undoDepth() == dc + 1 && approx(r.p.getPortals()[0].levelDb, -12), "P2 coalesce: rapid edits of one portal share ONE undo step");
+        check(r.send(R"({"op":"portal.set","id":2,"levelDb":-7})", nullptr, nullptr, nullptr, false).ok && s.undoDepth() == dc + 2, "P2 coalesce: another portal id never merges");
+        check(s.undo().ok && s.undo().ok && approx(r.p.getPortals()[0].levelDb, -3) && approx(r.p.getPortals()[1].levelDb, -6), "P2 coalesce: two undos return the two portals to their original level");
+        check(s.redo().ok && s.redo().ok && approx(r.p.getPortals()[0].levelDb, -12) && approx(r.p.getPortals()[1].levelDb, -7), "P2 coalesce: redo re-applies the merged step");
+    }
+
+    // ---- delete + undo / redo; ids stay stable (max + 1) and a redone create keeps its id
+    const auto beforeDelete = r.p.getPortals();
+    check(r.send(R"({"op":"portal.delete","id":1})").ok && r.p.getPortals().size() == 1 && r.p.getPortals()[0].id == 2 && s.undoLabel() == "Delete portal", "P2 portal.delete accepted ('Delete portal')");
+    check(s.undo().ok && r.p.getPortals() == beforeDelete && r.p.getPortals()[0].id == 1, "P2 undo of delete restores the portal with its id and position in the list");
+    check(s.redo().ok && r.p.getPortals().size() == 1, "P2 redo of delete removes it again");
+    const auto c3 = r.send(R"({"op":"portal.create","name":"Third"})");
+    check(c3.ok && (int)ackDetails(c3).getProperty("portalId", {}) == 3 && r.p.getPortals().back().id == 3, "P2 ids are stable: after deleting id 1 the next create gets max + 1 = 3");
+    check(s.undo().ok && r.p.getPortals().size() == 1 && s.redo().ok && r.p.getPortals().size() == 2 && r.p.getPortals().back().id == 3 && r.p.getPortals().back().name == "Third",
+          "P2 undo / redo of a create keeps its id");
+    check(r.send(R"({"op":"portal.create","id":5,"name":"Replay"})").ok && r.p.getPortals().back().id == 5, "P2 portal.create with an explicit id (replay)");
+    check(!r.send(R"({"op":"portal.create","id":5})").ok, "P2 portal.create with an existing id rejected");
+
+    // ---- portals ride along with geometry edits and are never lost by them (editScene keeps display.portals)
+    {
+        const auto withP = r.p.getPortals();
+        check(r.send(R"({"op":"room.setAir","tempC":26})").ok && r.p.getPortals() == withP, "P2 a scene edit keeps the portals");
+        check(s.undo().ok && r.p.getPortals() == withP, "P2 undo of the scene edit keeps the portals");
+        check(s.undo().ok && r.p.getPortals().size() + 1 == withP.size(), "P2 the next undo removes only the last portal (create id 5)");
+        check(s.redo().ok && r.p.getPortals() == withP, "P2 redo restores that portal with its id");
+    }
+
+    // ---- budget: at most 8 portals
+    while ((int)r.p.getPortals().size() < verb::kMaxPortals)
+        if (!r.send(R"({"op":"portal.create"})").ok) break;
+    check((int)r.p.getPortals().size() == verb::kMaxPortals, "P2 filled to kMaxPortals (8)");
+    {
+        std::set<int> ids;
+        for (const auto& p : r.p.getPortals()) ids.insert(p.id);
+        check(ids.size() == r.p.getPortals().size(), "P2 portal ids are unique");
+        const auto listBefore = r.p.getPortals();
+        const int dOver = s.undoDepth();
+        const auto over = r.send(R"({"op":"portal.create","name":"ninth"})");
+        check(!over.ok && over.code == "budgetExceeded" && over.field == "portals" && over.message == "At most 8 portals." && r.p.getPortals() == listBefore && s.undoDepth() == dOver,
+              "P2 the 9th portal is rejected: budgetExceeded 'At most 8 portals.' (field portals), nothing changed");
+    }
+
+    // ---- rejections change nothing
+    {
+        const auto listBefore = r.p.getPortals();
+        const int dRej = s.undoDepth();
+        const uint64_t revRej = r.p.getRevision();
+        const std::string pid = std::to_string(listBefore.front().id);  // an id that exists
+        r.validateCommands = false;  // deliberately outside the frozen schema
+        auto expectInvalid = [&](const char* label, const std::string& json) {
+            const auto res = r.send(json);
+            check(!res.ok && res.code == "invalid", label);
+        };
+        const auto badType = r.send(std::string(R"({"op":"portal.set","id":)") + pid + R"(,"type":"dispersive"})");
+        check(!badType.ok && badType.code == "invalid" && badType.field == "type", "P2 portal.set type \"dispersive\" is invalid in 0.5.2 / P2 (field type)");
+        expectInvalid("P2 portal.create type \"dispersive\" invalid", R"({"op":"portal.create","type":"dispersive"})");
+        expectInvalid("P2 empty portal.set patch invalid", std::string(R"({"op":"portal.set","id":)") + pid + "}");
+        expectInvalid("P2 portal.set unknown id invalid", R"({"op":"portal.set","id":99,"levelDb":-3})");
+        expectInvalid("P2 portal.delete unknown id invalid", R"({"op":"portal.delete","id":99})");
+        expectInvalid("P2 portal.set without id invalid", R"({"op":"portal.set","levelDb":-3})");
+        expectInvalid("P2 levelDb above 12 invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"levelDb":13})");
+        expectInvalid("P2 widthM below 0.5 invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"widthM":0.1})");
+        expectInvalid("P2 positionM z above 30 invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"positionM":[0,0,31]})");
+        expectInvalid("P2 positionM with 2 numbers invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"positionM":[0,0]})");
+        expectInvalid("P2 echo.feedback above 0.85 invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"echo":{"feedback":0.9}})");
+        expectInvalid("P2 echo.taps above 8 invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"echo":{"taps":9}})");
+        expectInvalid("P2 echo.delayMode unknown invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"echo":{"delayMode":"echoes"}})");
+        expectInvalid("P2 unknown echo field invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"echo":{"bogus":1}})");
+        expectInvalid("P2 empty echo patch invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"echo":{}})");
+        expectInvalid("P2 name longer than 64 invalid", std::string(R"({"op":"portal.set","id":)") + pid + R"(,"name":")" + std::string(65, 'x') + R"("})");
+        const auto noBase = r.send(std::string(R"({"op":"portal.set","id":)") + pid + R"(,"levelDb":-4})", "-");  // baseRevision missing from the envelope
+        check(!noBase.ok && noBase.code == "invalid" && noBase.field == "baseRevision", "P2 a portal command without baseRevision is invalid (field baseRevision)");
+        r.validateCommands = true;
+        check(r.p.getPortals() == listBefore && s.undoDepth() == dRej && r.p.getRevision() == revRej, "P2 every rejection left portals, undo depth and revision untouched");
+    }
+    while (s.canUndo()) s.undo();
+    check(r.p.getPortals().empty(), "P2 undoing everything leaves no portals");
+
+    // ---- the bridge document: `portals` omitted when empty, otherwise schema-valid Portal objects
+    {
+        verbweb::EditorBridge bridge(r.p, {});
+        auto documentOf = [&] { return bridge.snapshot().getProperty("payload", {}).getProperty("document", {}); };
+        const auto emptyDoc = documentOf();
+        check(emptyDoc.getDynamicObject() != nullptr && !emptyDoc.getDynamicObject()->hasProperty("portals"), "P2 document omits `portals` when there are none");
+        check(r.send(R"({"op":"portal.create","name":"North Treeline Echo","positionM":[0,45,6],"widthM":30,"echo":{"delayMode":"time","delayMs":240,"taps":7}})").ok
+                  && r.send(R"({"op":"portal.create","name":"\u00dcn\u00efcode ridge","enabled":false,"azimuthDeg":135.5})").ok,
+              "P2 two portals created for the bridge check");
+        const auto doc = documentOf();
+        auto* arr = doc.getProperty("portals", {}).getArray();
+        check(arr != nullptr && arr->size() == 2, "P2 document.portals has the two portals");
+        if (arr != nullptr && arr->size() == 2) {
+            const juce::var portalSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/Portal"})");
+            bool valid = true;
+            std::string why;
+            for (int i = 0; i < arr->size(); ++i) valid &= schemas.validate(portalSchema, (*arr)[i], "state.schema.json", why, "portals[" + std::to_string(i) + "]");
+            check(valid, "P2 every document.portals entry validates against state.schema.json#/$defs/Portal " + why);
+            const auto& a0 = (*arr)[0];
+            const auto& a1 = (*arr)[1];
+            check((int)a0.getProperty("id", {}) == 1 && a0.getProperty("type", {}).toString() == "echo" && (bool)a0.getProperty("enabled", {}) && a0.getProperty("name", {}).toString() == "North Treeline Echo"
+                      && a0.getProperty("positionM", {}).getArray() && a0.getProperty("positionM", {}).getArray()->size() == 3 && approx((double)(*a0.getProperty("positionM", {}).getArray())[1], 45)
+                      && approx((double)a0.getProperty("widthM", {}), 30) && a0.getProperty("echo", {}).getProperty("delayMode", {}).toString() == "time"
+                      && (int)a0.getProperty("echo", {}).getProperty("taps", {}) == 7 && approx((double)a0.getProperty("echo", {}).getProperty("delayMs", {}), 240),
+                  "P2 document.portals[0] carries id / name / type / position / width / echo exactly");
+            check((int)a1.getProperty("id", {}) == 2 && !(bool)a1.getProperty("enabled", {}) && approx((double)a1.getProperty("azimuthDeg", {}), 135.5) && a1.getProperty("name", {}).toString() == (juce::String::charToString((juce::juce_wchar)0xDC) + "n" + juce::String::charToString((juce::juce_wchar)0xEF) + "code ridge"),
+                  "P2 document.portals[1] carries enabled false, azimuth and a UTF-8 name");
+        }
+        while (s.canUndo()) s.undo();
+        const auto clearedDoc = documentOf();
+        check(clearedDoc.getDynamicObject() != nullptr && !clearedDoc.getDynamicObject()->hasProperty("portals"), "P2 document omits `portals` again after undo");
+    }
+
+    check(stripped() == geometry0, "P2 portal commands never changed the room geometry text");
+    check(modelEq(r.model(), m0), "P2 undoing everything returns the exact starting model");
+    r.reset("P2 end");
+}
+
+static void testWave2Commands(Rig& r) {
+    std::printf("W2: 0.5.2 Decca/AB, clutter material, A/B compare\n");
+    auto& s = r.session();
+    const Model m0 = r.model();
+
+    // 1. DeccaTree apply / undo / redo / undo
+    auto resDecca = r.send(R"({"op":"output.set","layout":12,"deccaSpacingM":2.4,"deccaCenterForwardM":1.8,"deccaCenterTrimDb":-6})");
+    check(resDecca.ok && resDecca.status == "accepted"
+          && r.p.getOutputCfg().layout == 12
+          && std::abs(r.p.getOutputCfg().deccaSpacingM - 2.4) < 1e-9
+          && std::abs(r.p.getOutputCfg().deccaCenterForwardM - 1.8) < 1e-9
+          && std::abs(r.p.getOutputCfg().deccaCenterTrimDb - (-6.0)) < 1e-9,
+          "W2 output.set applies DeccaTree and its three geometry/trim parameters");
+    check(s.undo().ok && modelEq(r.model(), m0), "W2 undo of DeccaTree output.set restores previous state");
+    check(s.redo().ok && r.p.getOutputCfg().layout == 12
+          && std::abs(r.p.getOutputCfg().deccaCenterTrimDb - (-6.0)) < 1e-9,
+          "W2 redo restores DeccaTree output configuration");
+    check(s.undo().ok && modelEq(r.model(), m0), "W2 second undo returns cleanly before SpacedAB");
+
+    // 2. SpacedAB apply / undo / redo / undo
+    auto resAb = r.send(R"({"op":"output.set","layout":13,"abSpacingM":2.2})");
+    check(resAb.ok && resAb.status == "accepted"
+          && r.p.getOutputCfg().layout == 13
+          && std::abs(r.p.getOutputCfg().abSpacingM - 2.2) < 1e-9,
+          "W2 output.set applies SpacedAB and abSpacingM");
+    check(s.undo().ok && modelEq(r.model(), m0), "W2 undo of SpacedAB restores previous state");
+    check(s.redo().ok && r.p.getOutputCfg().layout == 13
+          && std::abs(r.p.getOutputCfg().abSpacingM - 2.2) < 1e-9,
+          "W2 redo restores SpacedAB");
+    check(s.undo().ok && modelEq(r.model(), m0), "W2 unwind SpacedAB cleanly");
+
+    // 3. room.setClutter raised caps + material + normalization of Furniture_clutter -> ""
+    auto resClut = r.send(R"({"op":"room.setClutter","count":100,"minHeightM":12,"maxHeightM":25,"material":"Tree_bark"})");
+    const Model mClut = r.model();
+    check(resClut.ok && resClut.status == "accepted"
+          && mClut.scene.clutter.count == 100
+          && std::abs(mClut.scene.clutter.hMin - 12.0) < 1e-6
+          && std::abs(mClut.scene.clutter.hMax - 25.0) < 1e-6
+          && mClut.scene.clutter.material == "Tree_bark",
+          "W2 room.setClutter accepts count=100, height=12..25 m, material=Tree_bark");
+    check(s.undo().ok && modelEq(r.model(), m0), "W2 undo of room.setClutter restores previous clutter");
+    check(s.redo().ok && r.model().scene.clutter.material == "Tree_bark", "W2 redo restores Tree_bark clutter");
+    auto resNorm = r.send(R"({"op":"room.setClutter","material":"Furniture_clutter"})");
+    check(resNorm.ok && r.model().scene.clutter.material.empty(),
+          "W2 room.setClutter normalizes default Furniture_clutter to empty material string");
+    while (s.canUndo()) s.undo();
+    check(modelEq(r.model(), m0), "W2 undo stack returns to initial state after clutter tests");
+
+    // 4. Rejections for out-of-range Wave 2 output & clutter fields
+    {
+        r.validateCommands = false;
+        auto expectInvalid = [&](const char* label, const std::string& json) {
+            const auto res = r.send(json);
+            check(!res.ok && res.code == "invalid", label);
+        };
+        expectInvalid("W2 reject deccaSpacingM > 4", R"({"op":"output.set","deccaSpacingM":5})");
+        expectInvalid("W2 reject deccaCenterForwardM > 3", R"({"op":"output.set","deccaCenterForwardM":4})");
+        expectInvalid("W2 reject deccaCenterTrimDb < -18", R"({"op":"output.set","deccaCenterTrimDb":-24})");
+        expectInvalid("W2 reject abSpacingM > 3", R"({"op":"output.set","abSpacingM":5})");
+        expectInvalid("W2 reject clutter count > 100", R"({"op":"room.setClutter","count":101})");
+        expectInvalid("W2 reject clutter maxHeightM > 25", R"({"op":"room.setClutter","maxHeightM":26})");
+        expectInvalid("W2 reject unknown clutter material", R"({"op":"room.setClutter","material":"NoSuchMat"})");
+        expectInvalid("W2 reject comparison.activate invalid slot", R"({"op":"comparison.activate","slot":"C"})");
+        expectInvalid("W2 reject comparison.capture invalid slot", R"({"op":"comparison.capture","slot":"C"})");
+        r.validateCommands = true;
+    }
+
+    // 5. comparison.capture & comparison.activate with schema validation
+    const double hOrig = r.model().scene.height;
+    const auto rCapA = r.send(R"({"op":"comparison.capture","slot":"A"})");
+    check(rCapA.ok && s.comparisonState().hasA && s.comparisonState().active == 'A',
+          "W2 comparison.capture(A) schema-validated and populates slot A");
+    const auto rActB = r.send(R"({"op":"comparison.activate","slot":"B"})");
+    check(rActB.ok && s.comparisonState().hasB && s.comparisonState().active == 'B',
+          "W2 comparison.activate(B) switches to B");
+    const auto rHeight = r.send(R"({"op":"room.setHeight","heightM":6.5})");
+    check(rHeight.ok && std::abs(r.model().scene.height - 6.5) < 1e-6,
+          "W2 room.setHeight modified slot B height to 6.5 m");
+    const auto rActA = r.send(R"({"op":"comparison.activate","slot":"A"})");
+    check(rActA.ok && waitReady(r.p, 30) && std::abs(r.model().scene.height - hOrig) < 1e-6
+          && s.comparisonState().active == 'A',
+          "W2 comparison.activate(A) restores original height in slot A");
+    const auto rActB2 = r.send(R"({"op":"comparison.activate","slot":"B"})");
+    check(rActB2.ok && waitReady(r.p, 30) && std::abs(r.model().scene.height - 6.5) < 1e-6
+          && s.comparisonState().active == 'B',
+          "W2 comparison.activate(B) restores 6.5 m height in slot B");
+    const auto rCapB = r.send(R"({"op":"comparison.capture","slot":"B"})");
+    check(rCapB.ok && s.comparisonState().active == 'B', "W2 comparison.capture(B) accepted");
+    check(r.send(R"({"op":"comparison.activate","slot":"A"})").ok && waitReady(r.p, 30),
+          "W2 return to slot A after comparison tests");
+
+    // 6. Scene-local custom material presets (e.g. Forest_treeline / Forest_canopy) in surface.applyPreset & surface.create
+    {
+        const auto forest = verbp::forestRoom(false);
+        check(r.load(forest.text, forest.name.c_str()), "W2 Forest (open clearing) loaded for scene-material preset test");
+        const auto resCanopy = r.send(R"({"op":"surface.applyPreset","refs":[{"kind":"wall","index":0}],"preset":"Forest_canopy"})");
+        const auto scCanopy = r.model().scene;
+        check(resCanopy.ok && scCanopy.mats[(size_t)scCanopy.walls[0].mat].name == "Forest_canopy",
+              "W2 surface.applyPreset accepts scene-local Forest_canopy on a Forest wall");
+        const auto resBark = r.send(R"({"op":"surface.applyPreset","refs":[{"kind":"wall","index":0}],"preset":"Tree_bark"})");
+        const auto scBark = r.model().scene;
+        check(resBark.ok && scBark.mats[(size_t)scBark.walls[0].mat].name == "Tree_bark",
+              "W2 surface.applyPreset accepts built-in Tree_bark on a Forest wall");
+        const auto resRevert = r.send(R"({"op":"surface.applyPreset","refs":[{"kind":"wall","index":0}],"preset":"Forest_treeline"})");
+        const auto scRevert = r.model().scene;
+        check(resRevert.ok && scRevert.mats[(size_t)scRevert.walls[0].mat].name == "Forest_treeline",
+              "W2 surface.applyPreset reverts wall back to scene-local Forest_treeline");
+        const auto resCreate = r.send(R"({"op":"surface.create","kind":"wall","a":[2,2],"b":[4,2],"preset":"Forest_treeline"})");
+        const auto scCreate = r.model().scene;
+        check(resCreate.ok && scCreate.mats[(size_t)scCreate.walls.back().mat].name == "Forest_treeline",
+              "W2 surface.create accepts scene-local Forest_treeline preset");
+        const auto resUnknown = r.send(R"({"op":"surface.applyPreset","refs":[{"kind":"wall","index":0}],"preset":"No_such_forest_preset"})");
+        check(!resUnknown.ok && resUnknown.code == "invalid",
+              "W2 surface.applyPreset still rejects genuinely unknown material preset");
+        while (s.canUndo()) s.undo();
+    }
+    r.reset("W2 end");
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI init;
@@ -2141,6 +2460,8 @@ int main() {
         timed("V04a-2 live shape & spiral & figure8", testV04a2LiveShapeAndSpiralAndFigure8);
         timed("V04c zones", testV04cZoneCommands);
         timed("V04d link to path", testV04dLinkCommands);
+        timed("0.6 P2 echo portals", testP2PortalCommands);
+        timed("W2 0.5.2 Decca/AB, clutter material, A/B compare", testWave2Commands);
     } catch (const std::exception& e) { std::printf("  [FAIL] unexpected exception: %s\n", e.what()); ++fails; }
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::printf("\neditor_commands: %d PASS, %d FAIL, %.1f s\n", passes, fails, sec);

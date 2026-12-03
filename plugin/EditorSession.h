@@ -65,7 +65,14 @@ public:
     void abortTransaction();     // reverts the open transaction (the client resynchronises)
     // Any thread: a room / preset / project state was requested. The history, the open transaction and the view state belong to
     // the old document and are dropped the next time the session is used on the message thread.
+    struct ComparisonState {
+        char active = 'A';  // 'A' or 'B'
+        bool hasA = false;
+        bool hasB = false;
+    };
+    ComparisonState comparisonState();
     void notifyDocumentReplaced() { ++replacedEpoch; }
+    void notifyProjectStateReplaced() { ++projectResetEpoch; }
     void setClock(std::function<double()> nowMs) { clock = std::move(nowMs); }
     void setSessionId(const juce::String& s) {
         if (s == sessionId) return;
@@ -102,6 +109,7 @@ private:
     CommandResult txEnd(bool commit, const juce::String& requestId, const juce::String& transactionId);
     CommandResult setViewStateOp(const juce::var& payload, const juce::String& requestId);
     CommandResult layersOp(const juce::var& payload, const juce::String& requestId, const juce::String& baseRevision, bool envelope);
+    CommandResult comparisonOp(bool activate, const juce::var& payload, const juce::String& requestId, const juce::String& baseRevision, bool envelope);
     CommandResult stepHistory(bool undoDir, const juce::String& requestId);
     bool applyChanges(const std::vector<KeyChange>& changes, bool useAfter, Fail& fail, int* conflicts = nullptr);
     void ensureRevisionMoved(uint64_t before);
@@ -120,7 +128,10 @@ private:
 
     VerbProcessor& proc;
     juce::String sessionId{"editor-session"};
-    std::atomic<uint64_t> replacedEpoch{0};
+    std::atomic<uint64_t> replacedEpoch{0}, projectResetEpoch{0};
+    uint64_t seenProjectResetEpoch = 0;
+    juce::MemoryBlock slotA, slotB;
+    char activeSlot = 'A';
     uint64_t seenEpoch = 0;
     bool redoEnabled = false;
     std::function<double()> clock;

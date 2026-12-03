@@ -3336,7 +3336,585 @@ static void testE8WallAndCapsules() {
 
 #include "f2_rebuild_test.inc"
 
+static void testWave1_052() {
+    std::printf("Wave 1 (0.5.2): Decca Tree, Spaced AB, Tree_bark clutter material, Forest presets\n");
+    const Vec3 ctr{5.0, 4.0, 1.5};
+    {
+        ReceiverArrayOptions opts;
+        opts.spacingM = 2.4;
+        opts.centerForwardM = 1.6;
+        opts.centerTrimDb = -6.0;
+        auto dt = makeReceiverArray(Layout::DeccaTree, ctr, 0.1, 3, opts);
+        check(dt.size() == 3 && dt[0].name == "L" && dt[1].name == "R" && dt[2].name == "C",
+              "DeccaTree creates L/R/C receivers");
+        check(std::fabs(dt[0].pos.y - (ctr.y + 1.2)) < 1e-9 && std::fabs(dt[1].pos.y - (ctr.y - 1.2)) < 1e-9
+                  && std::fabs(dt[2].pos.x - (ctr.x + 1.6)) < 1e-9,
+              "DeccaTree places L/R on L-R line and C forward along +x");
+        check(std::fabs(dt[0].azimuthDeg - 30.0) < 1e-9 && std::fabs(dt[1].azimuthDeg + 30.0) < 1e-9
+                  && std::fabs(dt[2].azimuthDeg) < 1e-9,
+              "DeccaTree uses +-30 and 0 degree capsule orientations");
+        check(dt[0].pattern == 0.0 && dt[1].pattern == 0.0 && dt[2].pattern == 0.0
+                  && std::fabs(dt[2].gainDb + 6.0) < 1e-9,
+              "DeccaTree defaults to Omni with Center trim in gainDb");
+        applyMicPattern(dt, MicPattern::Cardioid, 0.1);
+        check(std::fabs(dt[0].pattern - 0.5) < 1e-9 && std::fabs(dt[2].pattern - 0.5) < 1e-9
+                  && std::fabs(dt[2].gainDb + 6.0) < 1e-9,
+              "DeccaTree pattern override preserves Center trim gainDb");
+
+        auto ab = makeReceiverArray(Layout::SpacedAB, ctr, 0.1, 2, opts);
+        check(ab.size() == 2 && ab[0].name == "L" && ab[1].name == "R"
+                  && std::fabs(ab[0].pos.y - (ctr.y + 1.2)) < 1e-9 && std::fabs(ab[1].pos.y - (ctr.y - 1.2)) < 1e-9
+                  && ab[0].pattern == 0.0 && ab[1].pattern == 0.0,
+              "SpacedAB places Omni L/R pair at requested spacing");
+        applyMicPattern(ab, MicPattern::Cardioid, 0.1);
+        check(std::fabs(ab[0].pattern - 0.5) < 1e-9 && std::fabs(ab[1].pattern - 0.5) < 1e-9,
+              "SpacedAB allows Cardioid pattern override");
+    }
+
+    auto makeRoomForArray = [&](Layout lay, const ReceiverArrayOptions& opts) {
+        Scene sc;
+        sc.sr = 48000;
+        sc.length = 0.8;
+        sc.height = 6.0;
+        sc.order = 1;
+        sc.mats = surfacePresets();
+        const int wood = presetIndexByName("Wood_panel");
+        sc.floorMat = presetIndexByName("Parquet_floor");
+        sc.ceilMat = presetIndexByName("Plaster");
+        sc.walls = {{0, 0, 12, 0, wood}, {12, 0, 12, 10, wood}, {12, 10, 0, 10, wood}, {0, 10, 0, 0, wood}};
+        Transducer src;
+        src.name = "Src";
+        src.pos = {8.5, 4.7, 1.6};
+        src.azimuthDeg = 180.0;
+        sc.sources.push_back(src);
+        sc.hasListener = true;
+        sc.listenerPos = {3.5, 4.7, 1.5};
+        sc.listenerYaw = 0.0;
+        sc.receivers = makeReceiverArray(lay, sc.listenerPos, 0.1, lay == Layout::DeccaTree ? 3 : 2, opts);
+        return sc;
+    };
+
+    auto renderArray = [&](const Scene& sc, double widthPct) {
+        EngineConfig cfg;
+        cfg.erOrder = 1;
+        cfg.tailRays = 4000;
+        cfg.tailThread = false;
+        Engine eng(sc, cfg);
+        eng.setCreativeWet(0.0, widthPct, false, 0.0, 300.0);
+        const int R = eng.numReceivers();
+        const size_t N = 4096;
+        std::vector<float> in(N, 0.f);
+        in[0] = 1.f;
+        std::vector<std::vector<float>> out((size_t)R, std::vector<float>(N, 0.f));
+        for (size_t pos = 0; pos < N; pos += 128) {
+            const float* ipSeg[1] = {in.data() + pos};
+            std::vector<float*> opSeg((size_t)R);
+            for (int r = 0; r < R; ++r) opSeg[(size_t)r] = out[(size_t)r].data() + pos;
+            eng.process(ipSeg, opSeg.data(), 128);
+        }
+        return out;
+    };
+
+    {
+        const auto dt0 = renderArray(makeRoomForArray(Layout::DeccaTree, {2.0, 1.5, 0.0}), 100.0);
+        const auto dt6 = renderArray(makeRoomForArray(Layout::DeccaTree, {2.0, 1.5, -6.0}), 100.0);
+        const auto dtW = renderArray(makeRoomForArray(Layout::DeccaTree, {2.0, 1.5, 0.0}), 150.0);
+        const double eC0 = energy(dt0[2], 0, dt0[2].size()), eC6 = energy(dt6[2], 0, dt6[2].size());
+        const double dbDrop = 10.0 * std::log10((eC6 + 1e-30) / (eC0 + 1e-30));
+        std::vector<float> diff0(dt0[0].size()), diffW(dt0[0].size());
+        for (size_t i = 0; i < diff0.size(); ++i) {
+            diff0[i] = dt0[0][i] - dt0[1][i];
+            diffW[i] = dtW[0][i] - dtW[1][i];
+        }
+        const double lrDiff0 = energy(diff0, 0, diff0.size()), lrDiffW = energy(diffW, 0, diffW.size());
+        std::printf("  DeccaTree C trim (-6 dB): %.2f dB, L-R diff energy width 100->150%%: %.4g -> %.4g\n",
+                    dbDrop, lrDiff0, lrDiffW);
+        check(finite(dt0[0]) && finite(dt0[1]) && finite(dt0[2]) && std::fabs(dbDrop + 6.0) < 0.35,
+              "DeccaTree centerTrimDb = -6 dB attenuates C channel by ~6 dB");
+        check(lrDiffW > lrDiff0 * 1.3, "DeccaTree L-R responds to Stereo Width via widthPairs");
+
+        const auto ab = renderArray(makeRoomForArray(Layout::SpacedAB, {1.4, 1.5, 0.0}), 100.0);
+        check(ab.size() == 2 && finite(ab[0]) && finite(ab[1]) && energy(ab[0], 0, ab[0].size()) > 1e-8,
+              "SpacedAB renders finite non-zero 2-channel impulse");
+    }
+
+    {
+        const auto& presets = surfacePresets();
+        const int tbIdx = presetIndexByName("Tree_bark");
+        check(presets.size() >= 47 && presets[0].name == "Concrete" && presets[1].name == "Brick" && presets[2].name == "Plaster",
+              "surfacePresets preserves initial indices 0..2");
+        check(tbIdx >= 0 && presets[(size_t)tbIdx].cls == SC_Outdoor,
+              "Tree_bark exists in surfacePresets with SC_Outdoor class");
+
+        Scene defSc;
+        defSc.sr = 48000; defSc.length = 1.0; defSc.height = 12.0;
+        defSc.mats = surfacePresets();
+        const int wood = presetIndexByName("Wood_panel");
+        defSc.floorMat = presetIndexByName("Grass");
+        defSc.ceilMat = -1;
+        defSc.walls = {{0, 0, 14, 0, wood}, {14, 0, 14, 14, wood}, {14, 14, 0, 14, wood}, {0, 14, 0, 0, wood}};
+        Transducer src; src.name = "S"; src.pos = {4, 7, 1.5}; defSc.sources.push_back(src);
+        Transducer rcv; rcv.name = "L"; rcv.pos = {10, 7, 1.5}; defSc.receivers.push_back(rcv);
+        defSc.clutter.count = 16; defSc.clutter.seed = 9; defSc.clutter.hMin = 3.0; defSc.clutter.hMax = 10.0;
+        const std::string defTxt = serializeScene(defSc);
+        check(defTxt.find("Furniture_clutter") == std::string::npos,
+              "default clutter material omits 10th token in serializeScene");
+
+        Scene defExplicit = defSc;
+        defExplicit.clutter.material = "Furniture_clutter";
+        sanitizeScene(defExplicit);
+        const Scene modDef = withClutter(defSc, 128), modExp = withClutter(defExplicit, 128);
+        bool defSame = modDef.walls.size() == modExp.walls.size();
+        for (size_t i = 0; defSame && i < modDef.walls.size(); ++i)
+            defSame &= modDef.mats[(size_t)modDef.walls[i].mat].alpha == modExp.mats[(size_t)modDef.walls[i].mat].alpha;
+        check(defSame, "explicit Furniture_clutter stays bit-identical to empty clutter material");
+
+        Scene barkSc = defSc;
+        barkSc.clutter.material = "Tree_bark";
+        const std::string barkTxt = serializeScene(barkSc);
+        std::istringstream barkIn(barkTxt);
+        const Scene barkReload = parseScene(barkIn, "bark_roundtrip");
+        const Scene modBark = withClutter(barkReload, 128);
+        check(barkReload.clutter.material == "Tree_bark" && modBark.walls.size() == defSc.walls.size() + 16,
+              "clutter Tree_bark round-trips through parse/serialize");
+        bool barkPropsOk = true;
+        for (size_t i = defSc.walls.size(); i < modBark.walls.size(); ++i) {
+            const Material& cm = modBark.mats[(size_t)modBark.walls[i].mat];
+            barkPropsOk &= (cm.name == "Clutter" && cm.cls == SC_Outdoor);
+        }
+        bool differsFromDef = modBark.mats[(size_t)modBark.walls.back().mat].alpha[0] != modDef.mats[(size_t)modDef.walls.back().mat].alpha[0];
+        check(barkPropsOk && differsFromDef, "Tree_bark clutter uses Clutter name with SC_Outdoor acoustics distinct from furniture");
+    }
+
+    // ---- 0.6 P1: Echo Portals (scene persistence, scaling, engine DSP) ----
+    auto echoBox = [&](Layout lay, double sr) {
+        Scene sc;
+        sc.sr = sr;
+        sc.length = 0.6;
+        sc.height = 12.0;
+        sc.order = 1;
+        sc.mats = surfacePresets();
+        const int ab = presetIndexByName("Absorber");
+        sc.floorMat = presetIndexByName("Grass");
+        sc.ceilMat = -1;
+        sc.walls = {{0, 0, 40, 0, ab}, {40, 0, 40, 40, ab}, {40, 40, 0, 40, ab}, {0, 40, 0, 0, ab}};
+        Transducer src;
+        src.name = "S";
+        src.pos = {26.0, 20.0, 1.6};
+        src.azimuthDeg = 180.0;
+        sc.sources.push_back(src);
+        sc.hasListener = true;
+        sc.listenerPos = {20.0, 20.0, 1.5};
+        sc.listenerYaw = 0.0;
+        ReceiverArrayOptions opts;
+        opts.spacingM = 2.4;
+        opts.centerForwardM = 1.6;
+        sc.receivers = makeReceiverArray(lay, sc.listenerPos, 0.1, lay == Layout::DeccaTree ? 3 : 2, opts);
+        return sc;
+    };
+    auto leftPortal = [] {
+        Portal p;
+        p.id = 1;
+        p.name = "Left treeline";
+        p.pos = {22.0, 34.0, 2.0};  // listener at (20, 20) facing +x: +y is its left
+        p.azimuthDeg = -90.0;       // facing the listener
+        p.widthM = 10.0;
+        p.levelDb = 0.0;
+        p.echo.delayMs = 40.0;
+        p.echo.feedback = 0.30;
+        p.echo.taps = 4;
+        return p;
+    };
+    auto renderEcho = [&](Engine& eng, size_t N, int block, int mask) {
+        eng.setSoloMask(mask);
+        const int R = eng.numReceivers();
+        std::vector<float> in(N, 0.f);
+        in[0] = 1.f;
+        std::vector<std::vector<float>> out((size_t)R, std::vector<float>(N, 0.f));
+        std::vector<float*> op((size_t)R);
+        for (size_t pos = 0; pos < N; pos += (size_t)block) {
+            const int m = (int)std::min<size_t>((size_t)block, N - pos);
+            const float* ip[1] = {in.data() + pos};
+            for (int r = 0; r < R; ++r) op[(size_t)r] = out[(size_t)r].data() + pos;
+            eng.process(ip, op.data(), m);
+        }
+        return out;
+    };
+    EngineConfig echoCfg;
+    echoCfg.erOrder = 1;
+    echoCfg.tailRays = 4000;
+    echoCfg.tailThread = false;
+    {
+        // .txt persistence: nothing written without portals, full round trip, forward-compatible parsing
+        Scene base = echoBox(Layout::StereoORTF, 48000);
+        const std::string noPortalTxt = serializeScene(base);
+        check(noPortalTxt.find("portal") == std::string::npos, "serializeScene writes no portal line without portals");
+        Portal a = leftPortal();
+        a.id = 3;
+        a.name = "Treeline \"A\" \\ north";
+        a.enabled = false;
+        a.pos = {-4.25, 12.5, 3.3};
+        a.azimuthDeg = -78.5;
+        a.widthM = 13.7;
+        a.levelDb = -4.5;
+        a.echo.delayMode = EchoDelayMode::Time;
+        a.echo.delayMs = 123.456789;
+        a.echo.feedback = 0.41;
+        a.echo.taps = 6;
+        a.echo.diffusion = 0.55;
+        a.echo.damping = 0.61;
+        a.echo.spread = 0.7;
+        a.echo.modDepth = 0.3;
+        Portal b;  // defaults
+        b.id = 7;
+        base.portals = {a, b};
+        const std::string txt = serializeScene(base);
+        std::istringstream rin(txt);
+        const Scene back = parseScene(rin, "portal_roundtrip");
+        check(back.portals.size() == 2 && back.portals[0] == a && back.portals[1] == b && serializeScene(back) == txt,
+              "portal lines round-trip exactly (max_digits10, quoted name, Time mode, disabled flag)");
+        check(txt.find("#@verbroom-editor-v2 portal 3 echo ") != std::string::npos
+                  && txt.find("delayMode=time") != std::string::npos && txt.find("delayMode=distance") != std::string::npos,
+              "portal line uses the frozen '#@verbroom-editor-v2 portal <id> echo' format");
+        const std::string extra = txt
+            + "#@verbroom-editor-v2 portal 9 laser \"Future\" x=1 y=2\n"
+            + "#@verbroom-editor-v2 portal abc\n"
+            + "#@verbroom-editor-v2 portal 4 echo \"Y\" x=2 y=3 foo=7 bar baz=qq delayMode=weird taps=99 feedback=5 width=nan az=270\r\n"
+            + "#@verbroom-editor-v2 portal 3 echo \"Dup\" x=1\n"
+            + "#@verbroom-editor-v2 portal 5 echo \"Bad\" x=nan\n"
+            + "#@verbroom-editor-v2 somethingNew 1 2 3\n";
+        std::istringstream ein(extra);
+        bool parsedOk = true;
+        Scene ext;
+        try { ext = parseScene(ein, "portal_forward"); } catch (...) { parsedOk = false; }
+        bool extOk = parsedOk && ext.portals.size() == 4;
+        if (extOk) {
+            const Portal& y = ext.portals[2];
+            extOk = y.id == 4 && y.name == "Y" && y.pos.x == 2.0 && y.pos.y == 3.0 && y.echo.delayMode == EchoDelayMode::Distance
+                && y.echo.taps == 8 && y.echo.feedback == 0.85 && y.widthM == 8.0 && std::fabs(y.azimuthDeg + 90.0) < 1e-9;
+            extOk &= ext.portals[3].id == 8 && ext.portals[3].name == "Dup";  // duplicate id renumbered, NaN position dropped
+        }
+        check(extOk, "unknown portal type / keys, malformed and non-finite portal lines are ignored, values clamped, ids made unique");
+        std::vector<Portal> many(12, b);
+        for (size_t i = 0; i < many.size(); ++i) many[i].id = (int)i + 1;
+        many[0].name = std::string(80, 'x') + "\r\n";
+        sanitizePortals(many);
+        check(many.size() == (size_t)kMaxPortals && many[0].name.size() == 64, "sanitizePortals keeps at most kMaxPortals and 64-byte names");
+
+        Scene sc = base;
+        scaleRoomGeometry(sc, 1.5, 0.0, 0.0, true);
+        Scene flat = base;
+        scaleRoomGeometry(flat, 2.0, 1.0, 1.0, false);
+        check(std::fabs(sc.portals[0].pos.x + 4.25 * 1.5) < 1e-9 && std::fabs(sc.portals[0].pos.y - 12.5 * 1.5) < 1e-9
+                  && std::fabs(sc.portals[0].pos.z - 3.3 * 1.5) < 1e-9 && std::fabs(sc.portals[0].widthM - 13.7 * 1.5) < 1e-9
+                  && std::fabs(flat.portals[0].pos.x - (1.0 + (-4.25 - 1.0) * 2.0)) < 1e-9 && flat.portals[0].pos.z == 3.3
+                  && flat.portals[0].widthM == 27.4,
+              "scaleRoomGeometry scales portal position, width and (with heights) elevation");
+    }
+    {
+        // engine: empty / disabled portals are bit-identical; an enabled one adds a directional echo
+        const size_t N = (size_t)(1.2 * 48000);
+        for (Layout lay : {Layout::StereoORTF, Layout::DeccaTree}) {
+            const char* ln = lay == Layout::StereoORTF ? "Stereo ORTF" : "Decca Tree";
+            const Scene off = echoBox(lay, 48000);
+            Scene on = off;
+            on.portals = {leftPortal()};
+            Scene dis = on;
+            dis.portals[0].enabled = false;
+            Engine e0(off, echoCfg), e1(on, echoCfg), e2(dis, echoCfg), e3(on, echoCfg);
+            e3.setPortals({});
+            const auto o0 = renderEcho(e0, N, 100, 0), o1 = renderEcho(e1, N, 100, 0), o2 = renderEcho(e2, N, 100, 0), o3 = renderEcho(e3, N, 100, 0);
+            check(o0 == o2 && o0 == o3, lay == Layout::StereoORTF ? "Stereo: disabled or removed portals are bit-identical to no portals"
+                                                                   : "Decca Tree: disabled or removed portals are bit-identical to no portals");
+            double eL = 0, eR = 0;
+            bool fin = true;
+            for (int ch = 0; ch < 2; ++ch) {
+                fin &= finite(o1[(size_t)ch]);
+                std::vector<float> d(N);
+                for (size_t i = 0; i < N; ++i) d[i] = o1[(size_t)ch][i] - o0[(size_t)ch][i];
+                (ch == 0 ? eL : eR) = energy(d, 0, N);
+            }
+            size_t onset = N;
+            for (size_t i = 0; i < N && onset == N; ++i)
+                if (std::fabs(o1[0][i] - o0[0][i]) > 1e-7f) onset = i;
+            std::printf("  %s echo portal: L %.4g R %.4g (L/R %.2f dB), onset %.1f ms, tail %.2f s vs %.2f s\n", ln, eL, eR,
+                        10.0 * std::log10((eL + 1e-30) / (eR + 1e-30)), onset * 1000.0 / 48000.0, e1.tailSeconds(), e0.tailSeconds());
+            check(fin && eL > 1e-6 && eL > eR * 1.10, lay == Layout::StereoORTF ? "Stereo: a portal on the left puts more echo energy on L than R"
+                                                                                   : "Decca Tree: a portal on the left puts more echo energy on L than R");
+            check(onset > (size_t)(0.06 * 48000), lay == Layout::StereoORTF ? "Stereo: the echo arrives after the source-portal-listener travel + depth"
+                                                                             : "Decca Tree: the echo arrives after the source-portal-listener travel + depth");
+            if (lay == Layout::StereoORTF) {
+                Engine s0(off, echoCfg), s1(on, echoCfg), s2(off, echoCfg), s3(on, echoCfg);
+                const auto m0 = renderEcho(s0, N, 128, 1 | 4), m1 = renderEcho(s1, N, 128, 1 | 4);
+                const auto m2 = renderEcho(s2, N, 128, 2), m3 = renderEcho(s3, N, 128, 2);
+                std::vector<float> d(N);
+                for (size_t i = 0; i < N; ++i) d[i] = m3[0][i] - m2[0][i];
+                check(m0 == m1 && energy(d, 0, N) > 1e-6, "solo direct+tail mutes the portal; solo early includes it");
+            }
+        }
+    }
+    {
+        // tail length, decay, sample-rate awareness and zero audio-thread allocation
+        Scene off = echoBox(Layout::StereoORTF, 48000);
+        Scene on = off;
+        Portal p = leftPortal();
+        p.echo.delayMode = EchoDelayMode::Time;
+        p.echo.delayMs = 400.0;
+        p.echo.feedback = 0.6;
+        on.portals = {p};
+        Engine e0(off, echoCfg), e1(on, echoCfg);
+        const double t0 = e0.tailSeconds(), t1 = e1.tailSeconds();
+        const size_t N = (size_t)std::ceil(t1 * 48000.0);
+        const auto o1 = renderEcho(e1, N, 256, 0);
+        const size_t hop = 4800;
+        double peak = 0, last = 0;
+        for (size_t k = 0; k + hop <= N; k += hop) {
+            const double e = energy(o1[0], k, k + hop) + energy(o1[1], k, k + hop);
+            peak = std::max(peak, e);
+            last = e;
+        }
+        std::printf("  long echo feedback: tail %.2f s -> %.2f s, last 100 ms %.1f dB below the loudest\n", t0, t1, 10.0 * std::log10((peak + 1e-30) / (last + 1e-30)));
+        check(t1 > t0 + 1.0 && t1 <= 8.0 + 1e-9 && finite(o1[0]) && finite(o1[1]) && last < peak * 1e-4,
+              "long echo feedback extends tailSeconds (<= 8 s) and the IR decays by its end");
+
+        Scene hi = on;
+        hi.sr = 96000;
+        hi.portals[0].echo.delayMode = EchoDelayMode::Distance;
+        hi.portals[0].echo.delayMs = 1500.0;
+        hi.portals[0].echo.feedback = 0.85;
+        hi.portals[0].echo.modDepth = 1.0;
+        Engine eh(hi, echoCfg);
+        const auto oh = renderEcho(eh, (size_t)(96000 * 2.5), 128, 0);
+        double eh2 = 0;
+        for (const auto& ch : oh) eh2 += energy(ch, (size_t)(96000 * 1.5), ch.size());
+        check(finite(oh[0]) && finite(oh[1]) && eh2 > 0.0, "96 kHz, 1.5 s depth, maximum feedback and modulation stay finite");
+
+        Engine ea(on, echoCfg), eb(off, echoCfg);
+        std::mt19937 rng(5);
+        std::normal_distribution<float> nd(0.f, 0.1f);
+        std::vector<float> in(256), l(256), r(256);
+        auto run = [&](Engine& e, int blocks) {
+            const size_t before = e10Allocations;
+            for (int k = 0; k < blocks; ++k) {
+                for (auto& v : in) v = nd(rng);
+                const float* ip[1] = {in.data()};
+                float* op[2] = {l.data(), r.data()};
+                e10Audio = true;
+                e.process(ip, op, k % 3 == 0 ? 77 : 256);
+                e10Audio = false;
+            }
+            return e10Allocations - before;
+        };
+        run(ea, 20);
+        run(eb, 20);
+        Portal q = p;
+        q.levelDb = -9.0;
+        q.echo.delayMs = 650.0;
+        q.pos.x += 3.0;
+        Portal fresh = leftPortal();
+        fresh.id = 2;
+        ea.setPortals({q, fresh});  // edit + a new id: state allocated here, on the control thread
+        const size_t aPortal = run(ea, 60);
+        ea.setPortals({fresh});
+        const size_t aPortal2 = run(ea, 30);
+        const size_t aBase = run(eb, 90);
+        std::printf("  audio-thread allocations: portals %zu + %zu, no portals %zu\n", aPortal, aPortal2, aBase);
+        check(aPortal == 0 && aPortal2 == 0, "process() allocates nothing with echo portals, across live edits and removal");
+    }
+
+    {
+        const auto rooms = verbp::builtinRooms();
+        check(rooms.size() == 19
+                  && rooms[17].name == "Forest (open clearing)"
+                  && rooms[18].name == "Forest (dense canopy)",
+              "builtinRooms appends the two Forest presets after existing rooms without shifting indices");
+
+        double forestReflEnergy[2] = {0.0, 0.0};
+        double forestTailEnergy[2] = {0.0, 0.0};
+        for (int idx = 0; idx < 2; ++idx) {
+            const auto& r = rooms[(size_t)(17 + idx)];
+            std::istringstream in1(r.text);
+            const Scene sc1 = parseScene(in1, r.name);
+            const std::string rtTxt = serializeScene(sc1);
+            std::istringstream in2(rtTxt);
+            const Scene sc2 = parseScene(in2, r.name);
+
+            const size_t nWalls = sc2.walls.size();
+            double minEdgeAngle = 180.0, minClear = 1e9;
+            std::vector<double> angs(nWalls);
+            for (size_t i = 0; i < nWalls; ++i) {
+                const auto& w = sc2.walls[i];
+                angs[i] = std::fmod(std::atan2(w.by - w.ay, w.bx - w.ax) * 180.0 / kPi + 360.0, 180.0);
+                for (const Vec3 p : {sc2.sources[0].pos, sc2.listenerPos}) {
+                    const double dx = w.bx - w.ax, dy = w.by - w.ay, l2 = dx * dx + dy * dy;
+                    const double t = l2 > 0.0 ? std::clamp(((p.x - w.ax) * dx + (p.y - w.ay) * dy) / l2, 0.0, 1.0) : 0.0;
+                    minClear = std::min(minClear, std::hypot(p.x - (w.ax + t * dx), p.y - (w.ay + t * dy)));
+                }
+            }
+            for (size_t i = 0; i < nWalls; ++i)
+                for (size_t j = i + 1; j < nWalls; ++j) {
+                    const double d = std::fabs(angs[i] - angs[j]);
+                    minEdgeAngle = std::min(minEdgeAngle, std::min(d, 180.0 - d));
+                }
+            auto insideWalls = [&](double px, double py) {
+                int cnt = 0;
+                for (const auto& w : sc2.walls)
+                    if ((w.ay > py) != (w.by > py) && w.ax + (py - w.ay) * (w.bx - w.ax) / (w.by - w.ay) > px) ++cnt;
+                return (cnt & 1) != 0;
+            };
+            bool zonesInside = true;
+            int plateCount = 0;
+            for (const auto& z : sc2.ceilZones) {
+                if (z.z >= 0) ++plateCount;
+                for (const auto& pt : z.poly) zonesInside &= insideWalls(pt.first, pt.second);
+            }
+            for (const auto& z : sc2.floorZones)
+                for (const auto& pt : z.poly) zonesInside &= insideWalls(pt.first, pt.second);
+
+            check(sc2.ceilMat < 0 && sc2.clutter.material == "Tree_bark"
+                      && sc2.walls.size() == sc1.walls.size() && sc2.ceilZones.size() == sc1.ceilZones.size()
+                      && (int)nWalls + sc2.clutter.count <= 128 && plateCount <= kMaxPlates
+                      && minEdgeAngle >= 3.0 && zonesInside && minClear >= 5.0,
+                  idx == 0 ? "Forest (open clearing) geometry, non-parallel walls, materials and budgets valid"
+                           : "Forest (dense canopy) geometry, non-parallel walls, materials and budgets valid");
+
+            // P1: the presets carry their built-in echo portals; the room checks below run with them stripped
+            bool portalsPlaced = sc2.portals.size() == (idx == 0 ? 2u : 1u) && sc1.portals == sc2.portals;
+            for (const auto& p : sc2.portals) {
+                double wallDist = 1e9;
+                for (const auto& w : sc2.walls) {
+                    const double dx = w.bx - w.ax, dy = w.by - w.ay, l2 = dx * dx + dy * dy;
+                    const double t = l2 > 0.0 ? std::clamp(((p.pos.x - w.ax) * dx + (p.pos.y - w.ay) * dy) / l2, 0.0, 1.0) : 0.0;
+                    wallDist = std::min(wallDist, std::hypot(p.pos.x - (w.ax + t * dx), p.pos.y - (w.ay + t * dy)));
+                }
+                const double az = p.azimuthDeg * kPi / 180.0;
+                const double facing = std::cos(az) * (sc2.listenerPos.x - p.pos.x) + std::sin(az) * (sc2.listenerPos.y - p.pos.y);
+                portalsPlaced &= p.enabled && p.type == PortalType::Echo && insideWalls(p.pos.x, p.pos.y) && wallDist <= 3.0 && facing > 0.0;
+            }
+            check(portalsPlaced, idx == 0 ? "Forest (open clearing) carries 2 echo portals just inside the treeline, facing the listener"
+                                          : "Forest (dense canopy) carries 1 echo portal just inside the treeline, facing the listener");
+            Scene scNo = sc2;
+            scNo.portals.clear();
+
+            EngineConfig cfg;
+            cfg.erOrder = 1;
+            cfg.tailRays = 48000;
+            cfg.tailThread = false;
+            Engine eng(scNo, cfg);
+            const auto diag = eng.tailDiagnostics();
+            check(diag && diag->duration > 0.2,
+                  idx == 0 ? "Forest (open clearing) produces tail diagnostics"
+                           : "Forest (dense canopy) produces tail diagnostics");
+
+            eng.setSoloMask(2 | 4);  // reflected energy only (early + tail, excluding direct)
+            const size_t N = (size_t)std::ceil(eng.tailSeconds() * 48000.0);
+            std::vector<float> in(N, 0.f), oL(N, 0.f), oR(N, 0.f);
+            in[0] = 1.f;
+            for (size_t pos = 0; pos < N; pos += 128) {
+                const int m = (int)std::min<size_t>(128, N - pos);
+                const float* ip[1] = {in.data() + pos};
+                float* op[2] = {oL.data() + pos, oR.data() + pos};
+                eng.process(ip, op, m);
+            }
+            const double reflE = energy(oL, 0, oL.size()) + energy(oR, 0, oR.size());
+            Engine engTail(scNo, cfg);
+            engTail.setSoloMask(4);
+            std::vector<float> tL(N, 0.f), tR(N, 0.f);
+            for (size_t pos = 0; pos < N; pos += 128) {
+                const int m = (int)std::min<size_t>(128, N - pos);
+                const float* ip[1] = {in.data() + pos};
+                float* op[2] = {tL.data() + pos, tR.data() + pos};
+                engTail.process(ip, op, m);
+            }
+            const double tailE = energy(tL, 0, tL.size()) + energy(tR, 0, tR.size());
+            forestReflEnergy[idx] = reflE;
+            forestTailEnergy[idx] = tailE;
+
+            const size_t hop = (size_t)(0.05 * 48000.0);
+            std::vector<double> envDb;
+            for (size_t k = 0; k + hop <= N; k += hop) {
+                double e = 0.0;
+                for (size_t i = k; i < k + hop; ++i)
+                    e += (double)oL[i] * oL[i] + (double)oR[i] * oR[i];
+                envDb.push_back(10.0 * std::log10(e / (hop * 2.0) + 1e-30));
+            }
+            double regrowthDb = 0.0;
+            if (!envDb.empty()) {
+                const double floorDb = *std::max_element(envDb.begin(), envDb.end()) - 80.0;
+                double low = 1e9;
+                for (size_t k = (size_t)std::lround(0.3 / 0.05); k < envDb.size(); ++k) {
+                    const double v = std::max(envDb[k], floorDb);
+                    regrowthDb = std::max(regrowthDb, v - low);
+                    low = std::min(low, v);
+                }
+            }
+
+            bool rtRangeOk = diag != nullptr;
+            bool spectralOk = false;
+            double minRel = 0.0;
+            if (diag) {
+                minRel = diag->reliableSeconds[0];
+                for (int b = 0; b < NB; ++b) {
+                    minRel = std::min(minRel, diag->reliableSeconds[b]);
+                    rtRangeOk &= std::isfinite(diag->rt60[b]) && diag->rt60[b] >= 0.10 && diag->rt60[b] <= 2.0;
+                }
+                spectralOk = diag->rt60[0] <= 0.48 && diag->rt60[1] <= 0.48
+                          && diag->rt60[0] < diag->rt60[3] && diag->rt60[1] < diag->rt60[3]
+                          && diag->rt60[3] >= 0.60 && diag->rt60[3] > diag->rt60[6] * 1.20;
+                std::printf("  %s: tail=%.2fs reflE=%.5g tailE=%.5g regrowth=%.2fdB minRel=%.2fs RT60=[125:%.2f 250:%.2f 500:%.2f 1k:%.2f 2k:%.2f 4k:%.2f 8k:%.2f]\n",
+                            r.name.c_str(), eng.tailSeconds(), reflE, tailE, regrowthDb, minRel,
+                            diag->rt60[0], diag->rt60[1], diag->rt60[2], diag->rt60[3], diag->rt60[4], diag->rt60[5], diag->rt60[6]);
+            }
+            const bool energyOk = idx == 0 ? (reflE >= 0.0028 && tailE >= 0.00035) : (reflE >= 0.0030 && tailE >= 0.0010);
+            check(finite(oL) && finite(oR) && energyOk && rtRangeOk && spectralOk && regrowthDb < 3.0,
+                  idx == 0 ? "Forest (open clearing) renders finite realistic outdoor tail with controlled LF (no room boom), natural mid/HF rolloff, and no regrowth"
+                           : "Forest (dense canopy) renders finite realistic outdoor tail with controlled LF (no room boom), natural mid/HF rolloff, and no regrowth");
+
+            // the same room with its echo portals: more reflected and late energy, finite, decaying to the end of the IR
+            Engine engP(sc2, cfg);
+            engP.setSoloMask(2 | 4);
+            const size_t NP = std::max(N, (size_t)std::ceil(engP.tailSeconds() * 48000.0));
+            std::vector<float> inP(NP, 0.f), pL(NP, 0.f), pR(NP, 0.f);
+            inP[0] = 1.f;
+            for (size_t pos = 0; pos < NP; pos += 128) {
+                const int m = (int)std::min<size_t>(128, NP - pos);
+                const float* ip[1] = {inP.data() + pos};
+                float* op[2] = {pL.data() + pos, pR.data() + pos};
+                engP.process(ip, op, m);
+            }
+            const size_t lateFrom = (size_t)(0.15 * 48000.0);
+            const double reflOn = energy(pL, 0, NP) + energy(pR, 0, NP);
+            const double lateOn = energy(pL, lateFrom, NP) + energy(pR, lateFrom, NP);
+            const double lateOff = energy(oL, lateFrom, N) + energy(oR, lateFrom, N);
+            double peakWin = 0.0, lastWin = 0.0;
+            for (size_t k = 0; k + hop <= NP; k += hop) {
+                const double e = energy(pL, k, k + hop) + energy(pR, k, k + hop);
+                peakWin = std::max(peakWin, e);
+                lastWin = e;
+            }
+            std::printf("  %s + echo portals: tail=%.2fs reflE=%.5g (x%.2f) lateE(>150 ms)=%.5g (x%.2f), end %.1f dB below peak\n",
+                        r.name.c_str(), engP.tailSeconds(), reflOn, reflOn / (reflE + 1e-30), lateOn, lateOn / (lateOff + 1e-30),
+                        10.0 * std::log10((peakWin + 1e-30) / (lastWin + 1e-30)));
+            // The dense canopy's semi-transparent leaves let most of the energy escape to the sky, so its bank echo (-4 dB, 45 ms)
+            // stands out clearly after the early field has settled (> 150 ms): reflE > x1.06, lateE > x1.4.
+            check(finite(pL) && finite(pR) && reflOn > reflE * (idx == 0 ? 1.10 : 1.06) && lateOn > lateOff * (idx == 0 ? 1.10 : 1.40) && lastWin < peakWin * 1e-3,
+                  idx == 0 ? "Forest (open clearing) echo portals add finite reflected/late echo energy that decays by the end of the IR"
+                           : "Forest (dense canopy) echo portal adds finite reflected/late echo energy that decays by the end of the IR");
+        }
+        // The leafy canopy no longer traps a ceiling box, so the dense forest's total reflected energy is only just above the clearing's,
+        // while its late (tail) energy stays clearly denser.
+        check(forestReflEnergy[1] > forestReflEnergy[0] * 1.00 && forestTailEnergy[1] > forestTailEnergy[0] * 1.20,
+              "Forest (dense canopy) produces denser reflected & late forest energy than Forest (open clearing)");
+    }
+}
+
 int main(int argc, char** argv) {
+    if (std::getenv("VERB_ONLY_W1_052")) {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        testWave1_052();
+        std::printf(fails ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fails);
+        return fails ? 1 : 0;
+    }
     if (std::getenv("VERB_ONLY_F2")) {
         std::setvbuf(stdout, nullptr, _IONBF, 0);
         testF2Rebuild();
@@ -3407,6 +3985,7 @@ int main(int argc, char** argv) {
         testPresetLibrary(dir);
         testAir();
         testClutter(dir);
+        testWave1_052();
         testTransmission();
         testSharedTail(dir);
         testManySources(dir);

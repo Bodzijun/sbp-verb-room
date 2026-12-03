@@ -90,6 +90,8 @@ public:
     bool testPick3D(juce::Point<float> pos, verbp::Cam3D::Vec& at) { const auto sc = proc.getDisplayScene(); setup3D(sc); const auto r = pick3D(sc, pos); at = r.point; return r.hit; }
     void testSelectObject(int obj) { selectObject(obj); }
     ClassicZoneList& testZoneList() { return zoneListPanel; }
+    void testRefreshPortals() { refreshPortals(); }
+    int testPortalCount() const { return (int)portalIds.size(); }
     void showPage(int tabIndex, int object) {                            // 0 Objects, 1 Surfaces, 2 Mix, 3 Space, 4 Decay
         if (object >= 0) selectObject(object);
         showTab(tabIndex);
@@ -181,7 +183,8 @@ private:
     juce::TextButton loadButton{"Load scene..."};  // (not shown: the room box has "Load from file...")
     juce::ComboBox roomBox;                         // room library: built-in rooms, the user's saved rooms, load from file
     juce::ToggleButton keepRoutingBtn{"Keep I/O"};
-    juce::TextButton saveRoomBtn{"Save room"}, exportBtn{"Export IR"};
+    juce::TextButton saveRoomBtn{"Save room"}, exportBtn{"Export IR"}, exportOptsBtn{"v"};
+    verbp::ExportIrOptions exportOpts;
     std::vector<verbp::BuiltinRoom> builtins;
     std::vector<juce::File> userRooms;
     bool exportShown = false;
@@ -311,6 +314,9 @@ private:
     juce::ToggleButton scaleObjects{"Room scale also moves sources, listener, height"};
     // space tab: air and clutter
     Row tempRow, humRow, cntRow, minLenRow, maxLenRow, tlMinRow, tlMaxRow;
+    juce::ComboBox clutterMatBox;
+    juce::Label clutterMatLabel;
+    std::vector<std::string> clutterMatNames;
     juce::Slider seedSlider;
     juce::Label seedLabel, airInfo, clutterInfo;
     juce::TextButton randomizeBtn{"Randomize"};
@@ -319,6 +325,17 @@ private:
     juce::Label versionLabel;  // the running version and build time (Space tab)
     juce::ToggleButton diffToggle{"Edge diffraction (sound bends round wall ends)"};
     ClassicZoneList zoneListPanel;  // V04e: Space page, minimal trigger-zone list
+    // 0.6 Space page: compact echo-portal row (selector, type badge, Enabled, Level). Only `enabled` and `levelDb` are edited here;
+    // every edit re-reads the processor's latest list first so WebView coordinates / echo settings are never overwritten.
+    juce::Label portalLabel, portalTypeLabel;
+    juce::ComboBox portalBox;
+    juce::ToggleButton portalEnabled{"Enabled"};
+    Row portalLevelRow;
+    std::vector<int> portalIds;     // combo item (index + 1) -> portal id
+    juce::String portalListSig;     // ids + names the combo was built from
+    int selectedPortalId = -1;
+    void refreshPortals();
+    void editSelectedPortal(const std::function<void(verb::Portal&)>& fn);
     void refreshSpace();
     void editClutter(std::function<void(verb::ClutterCfg&)> fn);
     // interaction state
@@ -331,7 +348,7 @@ private:
     juce::ComboBox layoutBox, micBox;  // output layout; microphone pattern (omni ... figure-8, human ears)
     juce::Label micLabel;
     juce::Label layoutLabel, outInfoLabel;
-    Row radiusRow;
+    Row radiusRow, deccaSpacingRow, deccaFwdRow, deccaTrimRow, abSpacingRow;
     void refreshSources();
     void refreshOutputs();
     void updateObjectsVisibility();

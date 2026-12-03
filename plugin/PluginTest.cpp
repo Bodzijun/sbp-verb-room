@@ -194,6 +194,7 @@ static int testVslHallSuite();
 #include "V04eTest.h"
 #include "V04dTest.h"
 #include "R040Test.h"
+#include "Wave2_052Test.h"
 
 static int testMotionTailPlugin() {
     using State = verb::Engine::MotionTailState;
@@ -462,6 +463,7 @@ int main() {
         }},
         {"VERB_ONLY_ST_S5", testDryFoldDown},
         {"VERB_ONLY_R040", testR040Stems},
+        {"VERB_ONLY_W2_052", testWave2_052},
         {"VERB_ONLY_V04B", testV04bPathWander},
         {"VERB_ONLY_V04C", testV04cZones},
         {"VERB_ONLY_V04E", testV04eMidiOut},
@@ -2844,6 +2846,7 @@ receiver R 0 0 1.5 0 0
     testV04dLinkToPath();
     testR040Stems();
     testSourceStems();
+    testWave2_052();
     std::printf(fails ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fails);
     return fails ? 1 : 0;
 }

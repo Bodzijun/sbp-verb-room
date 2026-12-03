@@ -101,11 +101,23 @@ CommandResult EditorSession::remember(const juce::String& requestId, CommandResu
 
 // ============================================================================================ state accessors
 void EditorSession::syncEpoch() {
+    const uint64_t pe = projectResetEpoch.load();
+    if (pe != seenProjectResetEpoch) {
+        seenProjectResetEpoch = pe;
+        slotA.reset();
+        slotB.reset();
+        activeSlot = 'A';
+    }
     const uint64_t e = replacedEpoch.load();
     if (e == seenEpoch) return;
     seenEpoch = e;  // a room / preset / project state replaced the document: the old history cannot apply to it
     undoStack.clear(); redoStack.clear(); tx.reset();
     viewStateVar = juce::var(); viewStateText.clear();
+}
+
+EditorSession::ComparisonState EditorSession::comparisonState() {
+    syncEpoch();
+    return {activeSlot, slotA.getSize() > 0, slotB.getSize() > 0};
 }
 
 bool EditorSession::canUndo() { syncEpoch(); return !undoStack.empty(); }
@@ -399,6 +411,42 @@ CommandResult EditorSession::layersOp(const juce::var& payload, const juce::Stri
     return ok(requestId, "accepted", {"document.editorFlags.layerModes"}, false);
 }
 
+CommandResult EditorSession::comparisonOp(bool activate, const juce::var& payload, const juce::String& requestId, const juce::String& baseRevision, bool envelope) {
+    const juce::var slotVar = payload.getProperty("slot", {});
+    if (!slotVar.isString()) return error(requestId, {"invalid", "slot must be \"A\" or \"B\"", "slot"});
+    const juce::String slotStr = slotVar.toString();
+    if (slotStr != "A" && slotStr != "B") return error(requestId, {"invalid", "slot must be \"A\" or \"B\"", "slot"});
+    const char target = slotStr == "B" ? 'B' : 'A';
+    if (proc.isRoomLoadPending()) return error(requestId, {"notReady", "A room is loading; wait for it before switching A/B.", ""});
+    if (auto f = checkBase(baseRevision, envelope, true); f.bad()) return error(requestId, f, f.code == "staleRevision");
+    if (tx) commitOpenTransaction();
+
+    if (!activate) {
+        juce::MemoryBlock snap;
+        proc.getStateInformation(snap);
+        (target == 'A' ? slotA : slotB) = snap;
+        auto& curSlot = (activeSlot == 'A' ? slotA : slotB);
+        if (curSlot.getSize() == 0) curSlot = snap;
+        return ok(requestId, "accepted", {"comparison"}, false);
+    }
+
+    if (target == activeSlot) return ok(requestId, "noChange", {}, false);
+    juce::MemoryBlock live;
+    proc.getStateInformation(live);
+    (activeSlot == 'A' ? slotA : slotB) = live;
+    auto& dst = (target == 'A' ? slotA : slotB);
+    if (dst.getSize() == 0) {
+        dst = std::move(live);
+        activeSlot = target;
+        return ok(requestId, "accepted", {"comparison"}, false);
+    }
+    activeSlot = target;
+    const juce::MemoryBlock toRestore = dst;
+    proc.restoreComparisonState(toRestore);
+    syncEpoch();
+    return ok(requestId, "accepted", {"comparison", "document"}, true, "structuralChange");
+}
+
 // ============================================================================================ entry points
 CommandResult EditorSession::dispatch(const juce::var& payload, const juce::String& requestId, const juce::String& baseRevision,
                                       const juce::String& transactionId, bool envelope) {
@@ -422,6 +470,8 @@ CommandResult EditorSession::dispatch(const juce::var& payload, const juce::Stri
     }
     else if (op == "session.setViewState") r = setViewStateOp(payload, requestId);
     else if (op == "layers.set") r = layersOp(payload, requestId, baseRevision, envelope);
+    else if (op == "comparison.capture") r = comparisonOp(false, payload, requestId, baseRevision, envelope);
+    else if (op == "comparison.activate") r = comparisonOp(true, payload, requestId, baseRevision, envelope);
     else if(op=="path.recordPass"||op=="path.recordStop"||op=="path.recordClear") {
         if(proc.isRoomLoadPending())return error(requestId,{"notReady","A room is loading",""});
         if(op=="path.recordClear")proc.clearPathRecording();

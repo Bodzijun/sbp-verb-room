@@ -57,3 +57,7 @@ The corrected materials take effect when you reselect the built-in VSL Grand Hal
 ## Ambisonics output
 
 Optional attributes on `VerbState/Output` store `ambisonicsNormalization` (0 SN3D, 1 N3D, 2 FuMa) and `ambisonicsLevelDb` (0, −3, −6 dB). Absent attributes imply SN3D and 0 dB. With **Keep I/O** on, both choices stay local. They apply to Ambisonic layouts.
+
+## Decca Tree, Spaced AB, and session A/B
+
+Optional attributes on `VerbState/Output` store `deccaSpacingM` (default `2.0`), `deccaCenterForwardM` (default `1.5`), `deccaCenterTrimDb` (default `0.0`), and `abSpacingM` (default `1.0`). Each attribute is omitted when equal to its default so existing preset XML remains unchanged. Under **Keep I/O**, output spacing and center-trim choices stay local together with the output layout. Header **A/B compare** snapshots (`comparison.capture` / `comparison.activate`) are session-only and are not serialized to `.verbroom` presets or DAW project state (`ab.persistInProject = false`).

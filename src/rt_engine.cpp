@@ -350,6 +350,7 @@ static bool tailSecondsCache(bool computeIfMiss, Scene s, int order, double abso
     absorption=clampTo(absorption,.3,3.,1.);
     for(auto& m:s.mats)for(int b=0;b<NB;++b)m.alpha[b]=std::clamp(m.alpha[b]*absorption,0.,std::max(0.,1.-m.tau[b]));
     Scene keyScene=s;if(keyScene.sources.size()>1)keyScene.sources.resize(1);
+    keyScene.portals.clear();  // echo portals never change the traced length
     std::ostringstream exact;exact.precision(17);if(!keyScene.sources.empty())exact<<keyScene.sources[0].patternHf;for(const auto&r:keyScene.receivers)exact<<' '<<r.patternHf<<':'<<r.shIndex;
     const auto key=std::to_string(order)+serializeScene(keyScene,17)+exact.str();
     static std::mutex mx;static std::map<std::string,double> cache;
@@ -1091,6 +1092,7 @@ struct Engine::Impl {
         for(int source=0;source<S;++source){buildImages(srcs[source]->t.pos);for(int receiver=0;receiver<initRM;++receiver){if(G().separatedShell(srcs[source]->t.pos,rcvAbs[receiver].pos,false))continue;for(size_t idx=1;idx<nodes.size();++idx)if(nodes[idx].order==1){Found f;validate((int)idx,*srcs[source],rcvAbs[receiver],srcs[source]->t,f,source,receiver);}}}
         warmingSoft=false;
         softSpent=0;softEvals=softHits=0;softProfile={};softCursor=0;softDeferred=false;
+        if (!sc.portals.empty()) setPortalsImpl(sc.portals);  // offline export / a fresh engine starts with its portals active
         cfg.cancelled = {};
         lastLegacy = std::chrono::steady_clock::now();
         if (cfg.tailThread && !cfg.manualWorker) worker = std::thread([this] { BakePool::lowerCurrentThread(false); if (shared) workerLoopShared(); else workerLoop(); });
@@ -2304,6 +2306,379 @@ struct Engine::Impl {
             anchorWall = std::chrono::steady_clock::now(); anchorValid = true;
         }
     }
+    // ---- Echo portals (0.6 P1) ----
+    // A portal is not part of the traced world. It is a small DSP network per (portal, active group), fed from the
+    // per-source band rings (the same history the early taps read) and rendered into the early-reflection bus after the
+    // velvet diffuser: 200 Hz high-pass, damping low-pass, 4 Schroeder all-passes and a feedback loop (modulated, soft
+    // ceiling) inside, multi-tap read-out spread over the aperture, two aperture edges spatialised to every receiver.
+    // State (zeroed) is allocated off the audio thread when a new portal id appears and is kept by id across edits;
+    // without portals nothing is allocated and process() does not touch the output.
+    static constexpr int kPortalAp = 4;
+    static constexpr int kPortalTaps = 8;
+    struct PortalSlot {
+        struct Group {
+            std::vector<float> line, ap, outL, outR;
+            std::vector<float> feedG0, feedG1;   // [S*8] band gains at the start / end of the period
+            std::vector<double> feedD0, feedD1;  // [S] read delay into the source ring, samples
+            double d00 = 1, d01 = 1;             // first-tap read delay into `line`, samples
+            double loop0 = 1, loop1 = 1;         // feedback read delay, samples
+            float hpX = 0.f, hpY = 0.f, lpY = 0.f;
+        };
+        std::vector<Group> grp;
+        size_t lineMask = 0, outMask = 0, apMask = 0;
+        int apLen[kPortalAp] = {};
+        double apTotal = 0;
+        std::vector<float> outG0, outG1;     // [R*2] receiver gain per aperture edge
+        std::vector<double> outD0, outD1;    // [R*2] residual delay per aperture edge, samples
+        std::vector<double> outDist;         // [R*2] scratch: edge distance, metres
+        float tapOff0[kPortalTaps] = {}, tapOff1[kPortalTaps] = {};
+        float tapW0[2][kPortalTaps] = {}, tapW1[2][kPortalTaps] = {};
+        int taps = 1;
+        float fb0 = 0.f, fb1 = 0.f, fade0 = 0.f, fade1 = 0.f, mod0 = 0.f, mod1 = 0.f;
+        float hpA = 0.f, lpA = 1.f, apG = 0.f;
+        bool init = false, active = false;
+    };
+    struct PortalRun { Portal p; std::shared_ptr<PortalSlot> slot; double modRate = 0.3, modPhase = 0.0; };
+    struct PortalSet {
+        uint64_t serial = 0;
+        std::vector<PortalRun> runs;
+        mutable std::vector<float> mix, feed;  // audio scratch: [groupRows*ctrl] portal sum per row, [ctrl] feed of one group
+    };
+    std::mutex portalMx;  // control threads only; never acquired by process()
+    std::vector<std::shared_ptr<const PortalSet>> portalSets;
+    std::shared_ptr<const PortalSet> portalLatest;
+    uint64_t portalSerialCounter = 0;
+    std::atomic<const PortalSet*> portalPending{nullptr};
+    std::atomic<uint64_t> portalAck{0};
+    std::atomic<double> portalTailSec{0.0};
+    const PortalSet* portalCur = nullptr;  // audio thread
+    bool portalsActive = false;            // audio thread: some portal renders in the current period
+
+    static double portalTapOffsetSec(int k, double spread) {
+        if (k <= 0) return 0.0;
+        const double golden = 0.7548776662466927 * k;
+        return k * (0.008 + 0.010 * spread) + 0.004 * (golden - std::floor(golden));
+    }
+    static float portalRead(const float* buf, size_t mask, double pos) {  // linear read at an absolute (fractional) sample index
+        const double fl = std::floor(pos);
+        const int64_t i0 = (int64_t)fl;
+        const float fr = (float)(pos - fl);
+        const float a = buf[(size_t)i0 & mask], b = buf[(size_t)(i0 + 1) & mask];
+        return a + fr * (b - a);
+    }
+    std::shared_ptr<PortalSlot> makePortalSlot() const {
+        auto sl = std::make_shared<PortalSlot>();
+        const int ctrl = cfg.ctrlInterval;
+        const size_t lineLen = nextPow2((size_t)std::ceil(4.0 * sr) + (size_t)ctrl * 4);  // 1.5 s depth + long travel + taps
+        const size_t outLen = nextPow2((size_t)std::ceil(0.25 * sr) + (size_t)ctrl * 2 + 16);
+        static constexpr double kApMs[kPortalAp] = {1.9, 3.1, 4.7, 7.3};
+        int apMax = 1;
+        for (int k = 0; k < kPortalAp; ++k) {
+            sl->apLen[k] = std::max(1, (int)std::lround(kApMs[k] * 1e-3 * sr));
+            apMax = std::max(apMax, sl->apLen[k]);
+            sl->apTotal += sl->apLen[k];
+        }
+        const size_t apSize = nextPow2((size_t)apMax + 2);
+        sl->lineMask = lineLen - 1; sl->outMask = outLen - 1; sl->apMask = apSize - 1;
+        sl->grp.resize(groupIds.size());
+        for (auto& g : sl->grp) {
+            g.line.assign(lineLen, 0.f);
+            g.ap.assign(apSize * kPortalAp, 0.f);
+            g.outL.assign(outLen, 0.f);
+            g.outR.assign(outLen, 0.f);
+            g.feedG0.assign((size_t)S * 8, 0.f); g.feedG1 = g.feedG0;
+            g.feedD0.assign((size_t)S, 1.0); g.feedD1 = g.feedD0;
+        }
+        sl->outG0.assign((size_t)R * 2, 0.f); sl->outG1 = sl->outG0;
+        sl->outD0.assign((size_t)R * 2, 0.0); sl->outD1 = sl->outD0;
+        sl->outDist.assign((size_t)R * 2, 0.0);
+        return sl;
+    }
+    // Deterministic length of the audible echo of one enabled portal (first echo + taps + 60 dB of feedback + travel).
+    double portalTailEstimate(const Portal& p, double speed, Vec3 lis) const {
+        double maxS = 0.0;
+        for (int s = 0; s < S; ++s) {
+            const Vec3 sp{params[s * 4 + 0].load(), params[s * 4 + 1].load(), params[s * 4 + 2].load()};
+            maxS = std::max(maxS, norm(sp - p.pos));
+        }
+        const double dl = norm(lis - p.pos), delay = p.echo.delayMs * 1e-3;
+        const bool timeMode = p.echo.delayMode == EchoDelayMode::Time;
+        const double first = timeMode ? std::max(0.02, delay) : (maxS + dl) / speed + delay;
+        const double loop = timeMode ? std::max(0.02, delay) : std::max(0.02, delay + 2.0 * dl / speed);
+        const double fb = p.echo.feedback;
+        const double decay = fb > 1e-4 ? loop * 3.0 / -std::log10(fb) : 0.0;
+        return first + portalTapOffsetSec(p.echo.taps - 1, p.echo.spread) + decay + 0.1 + p.widthM / speed;
+    }
+    void setPortalsImpl(std::vector<Portal> list) {
+        sanitizePortals(list);
+        double speed;
+        { std::lock_guard<std::mutex> lk(worldMx); speed = latest ? latest->c : speedOfSound(sc.tempC); }
+        const Vec3 lis{params[S * 4 + 0].load(), params[S * 4 + 1].load(), params[S * 4 + 2].load()};
+        std::lock_guard<std::mutex> lk(portalMx);
+        auto ns = std::make_shared<PortalSet>();
+        ns->serial = ++portalSerialCounter;
+        double tail = 0.0;
+        for (const Portal& p : list) {
+            PortalRun run;
+            run.p = p;
+            if (portalLatest)  // same id keeps its DSP state; a portal switched back on starts from silence
+                for (const auto& old : portalLatest->runs)
+                    if (old.p.id == p.id && (old.p.enabled || !p.enabled)) { run.slot = old.slot; break; }
+            if (!run.slot) run.slot = makePortalSlot();
+            const uint32_t h = (uint32_t)p.id * 2654435761u;
+            run.modRate = 0.21 + 0.17 * (double)((h >> 8) & 1023u) / 1023.0;  // Hz
+            run.modPhase = (double)((h >> 20) & 4095u) / 4096.0;
+            ns->runs.push_back(std::move(run));
+            if (p.enabled) tail = std::max(tail, portalTailEstimate(p, speed, lis));
+        }
+        if (!ns->runs.empty()) {
+            ns->mix.assign((size_t)groupRows * cfg.ctrlInterval, 0.f);
+            ns->feed.assign((size_t)cfg.ctrlInterval, 0.f);
+        }
+        portalTailSec.store(std::min(8.0, tail));
+        const uint64_t ack = portalAck.load(std::memory_order_acquire);
+        portalSets.erase(std::remove_if(portalSets.begin(), portalSets.end(), [&](const std::shared_ptr<const PortalSet>& set) {
+            return set->serial < ack && set != portalLatest; }), portalSets.end());
+        portalSets.push_back(ns);
+        portalLatest = ns;
+        portalPending.store(ns.get(), std::memory_order_release);
+    }
+    // Start of a control period (audio thread): accept a new set, glide every parameter from the last period's end value
+    // to this period's target (delays slew-limited), so the output does not depend on the host block size.
+    void portalPeriod(const double* lst) {
+        if (const PortalSet* ps = portalPending.exchange(nullptr, std::memory_order_acq_rel)) {
+            portalCur = ps;
+            portalAck.store(ps->serial, std::memory_order_release);
+        }
+        portalsActive = false;
+        if (!portalCur || portalCur->runs.empty()) return;
+        const int ctrl = cfg.ctrlInterval;
+        const double ringCap = (double)(ringMask + 1) - 2.0 * ctrl - 16.0;
+        const double slew = 0.5 * ctrl;
+        double logAir[NB];
+        for (int b = 0; b < NB; ++b) logAir[b] = std::log(std::max(1e-12, (double)airAmp[(size_t)b]));
+        const Vec3 L0{lst[0], lst[1], lst[2]};
+        const float fadeStep = (float)std::min(1.0, ctrl / (0.02 * sr));
+        Transducer st;
+        for (const PortalRun& run : portalCur->runs) {
+            PortalSlot& sl = *run.slot;
+            const Portal& p = run.p;
+            const float fadeT = p.enabled ? 1.f : 0.f;
+            const bool first = !sl.init;
+            if (first) sl.fade1 = fadeT;
+            sl.fade0 = sl.fade1;
+            sl.fade1 = sl.fade1 < fadeT ? std::min(fadeT, sl.fade1 + fadeStep) : std::max(fadeT, sl.fade1 - fadeStep);
+            sl.active = sl.fade0 > 0.f || sl.fade1 > 0.f;
+            if (!sl.active) continue;
+            portalsActive = true;
+            sl.init = true;
+            auto glide = [&](double prev, double target) { return first ? target : prev + std::min(slew, std::max(-slew, target - prev)); };
+            const EchoPortalParams& e = p.echo;
+            const bool timeMode = e.delayMode == EchoDelayMode::Time;
+            const double az = p.azimuthDeg * kPi / 180.0;
+            const Vec3 nrm{std::cos(az), std::sin(az), 0.0}, tng{-std::sin(az), std::cos(az), 0.0};
+            const double halfAp = 0.5 * p.widthM * e.spread;
+            const Vec3 edge[2] = {p.pos + tng * halfAp, p.pos - tng * halfAp};
+            // filters, feedback, modulation
+            sl.hpA = (float)std::exp(-2.0 * kPi * 200.0 / sr);
+            const double lpHz = std::min(8500.0 * std::pow(1400.0 / 8500.0, e.damping), 0.45 * sr);
+            sl.lpA = (float)(1.0 - std::exp(-2.0 * kPi * lpHz / sr));
+            sl.apG = (float)(0.70 * e.diffusion);
+            sl.fb0 = first ? (float)e.feedback : sl.fb1;
+            sl.fb1 = (float)e.feedback;
+            const double modSmp = e.modDepth * 0.0025 * sr;
+            auto modAt = [&](uint64_t n) {
+                const double ph = run.modPhase + std::fmod(run.modRate * (double)n / sr, 1.0);
+                return (float)(modSmp * std::sin(2.0 * kPi * ph));
+            };
+            sl.mod0 = modAt(gcount);
+            sl.mod1 = modAt(gcount + (uint64_t)ctrl);
+            // taps: positions along the aperture (golden-ratio spread), power-normalised gains, weights to the two edges
+            sl.taps = e.taps;
+            double tg[kPortalTaps], norm2 = 0.0;
+            for (int k = 0; k < e.taps; ++k) { tg[k] = std::pow(0.75, k); norm2 += tg[k] * tg[k]; }
+            const double tn = 1.0 / std::sqrt(norm2);
+            double maxTapOff = 0.0;
+            for (int k = 0; k < kPortalTaps; ++k) {
+                const double fu = 0.5 + 0.6180339887498949 * k;
+                const double u = e.taps == 1 ? 0.0 : 2.0 * (fu - std::floor(fu)) - 1.0;
+                const double off = k < e.taps ? portalTapOffsetSec(k, e.spread) * sr : 0.0;
+                const float w0 = k < e.taps ? (float)(tg[k] * tn * std::sqrt(0.5 * (1.0 + u))) : 0.f;
+                const float w1 = k < e.taps ? (float)(tg[k] * tn * std::sqrt(0.5 * (1.0 - u))) : 0.f;
+                sl.tapOff0[k] = first ? (float)off : sl.tapOff1[k];
+                sl.tapOff1[k] = (float)glide(sl.tapOff1[k], off);
+                sl.tapW0[0][k] = first ? w0 : sl.tapW1[0][k];
+                sl.tapW0[1][k] = first ? w1 : sl.tapW1[1][k];
+                sl.tapW1[0][k] = w0;
+                sl.tapW1[1][k] = w1;
+                maxTapOff = std::max({maxTapOff, (double)sl.tapOff0[k], (double)sl.tapOff1[k]});
+            }
+            // aperture edges -> receivers. An aperture returns the sum of about widthM / 2 m Fresnel-strip-sized patches
+            // (incoherent, so sqrt in amplitude), split over two edges (1/sqrt 2); a long treeline spreads cylindrically.
+            const double level = std::pow(10.0, p.levelDb / 20.0) * 0.7071067811865476 * std::sqrt(p.widthM / 2.0);
+            double dlMin = 1e300;
+            for (int r = 0; r < R; ++r) {
+                const Transducer& rc = rcvBase[(size_t)r];
+                for (int ed = 0; ed < 2; ++ed) {
+                    const Vec3 w = edge[ed] - rc.pos;
+                    const double d = norm(w);
+                    const Vec3 dir = d > 1e-9 ? w * (1.0 / d) : nrm * -1.0;
+                    double rg[NB];
+                    dirGainBands(rc, dir, rg);
+                    const double emit = std::max(0.15, 0.5 - 0.5 * dot(nrm, dir));
+                    const double g = level * (rg[2] + rg[3] + rg[4]) / 3.0 * emit / std::sqrt(std::max(1.0, d / 10.0)) * std::exp(d * logAir[3]);
+                    const size_t i = (size_t)(r * 2 + ed);
+                    sl.outG0[i] = first ? (float)g : sl.outG1[i];
+                    sl.outG1[i] = (float)g;
+                    sl.outDist[i] = d;
+                    dlMin = std::min(dlMin, d);
+                }
+            }
+            const double outCap = (double)(sl.outMask + 1) - 2.0 * ctrl - 8.0;
+            for (size_t i = 0; i < sl.outDist.size(); ++i) {
+                const double res = std::min(outCap, (sl.outDist[i] - dlMin) / c * sr);
+                sl.outD0[i] = first ? res : sl.outD1[i];
+                sl.outD1[i] = glide(sl.outD1[i], res);
+            }
+            // sources -> portal, per group
+            const double delaySmp = e.delayMs * 1e-3 * sr;
+            const double lineCap = (double)(sl.lineMask + 1) - 4.0 * ctrl - maxTapOff - modSmp - 8.0;
+            const double loopT = std::min(lineCap, std::max(1.0, std::max(0.02 * sr, timeMode ? delaySmp : delaySmp + 2.0 * norm(p.pos - L0) / c * sr) - sl.apTotal));
+            for (size_t gi = 0; gi < sl.grp.size(); ++gi) {
+                auto& g = sl.grp[gi];
+                double excess = 0.0;  // travel the source ring cannot hold moves into the portal's own line
+                if (!timeMode)
+                    for (int s : groupSources[gi]) excess = std::max(excess, norm(spPnowCache[(size_t)s] - p.pos) / c * sr - ringCap);
+                for (int s : groupSources[gi]) {
+                    const Src& sp = *srcs[(size_t)s];
+                    const Vec3 v = spPnowCache[(size_t)s] - p.pos;
+                    const double ds = norm(v);
+                    const Vec3 u = ds > 1e-9 ? v * (1.0 / ds) : nrm;
+                    const double recv = std::max(0.15, 0.5 + 0.5 * dot(nrm, u));
+                    st.elevationDeg = sp.t.elevationDeg; st.patternHf = sp.t.patternHf; st.gainDb = sp.t.gainDb;
+                    st.pattern = spPatCache[(size_t)s]; st.instrumentAmount = spAmtCache[(size_t)s];
+                    st.aimAzDeg = spAimAzCache[(size_t)s]; st.aimElDeg = spAimElCache[(size_t)s]; st.aimRollDeg = spAimRollCache[(size_t)s];
+                    st.directivityView = spDirCache[(size_t)s];
+                    st.pos = spPnowCache[(size_t)s];
+                    st.azimuthDeg = sp.solvedPose[3];
+                    double sg[NB];
+                    dirGainBands(st, u * -1.0, sg);
+                    const double base = recv / std::max(ds, 1.0);
+                    float* g0 = &g.feedG0[(size_t)s * 8];
+                    float* g1 = &g.feedG1[(size_t)s * 8];
+                    for (int b = 0; b < NB; ++b) {
+                        const float target = (float)(base * sg[b] * std::exp(ds * logAir[b]));
+                        g0[b] = first ? target : g1[b];
+                        g1[b] = target;
+                    }
+                    const double raw = timeMode ? 1.0 : ds / c * sr;
+                    const double feedD = std::min(ringCap, std::max(1.0, raw - excess));
+                    g.feedD0[(size_t)s] = first ? feedD : g.feedD1[(size_t)s];
+                    g.feedD1[(size_t)s] = glide(g.feedD1[(size_t)s], feedD);
+                }
+                const double d0T = timeMode ? std::max(0.02 * sr, delaySmp) : excess + delaySmp + dlMin / c * sr;
+                const double firstTap = std::min(lineCap - maxTapOff, std::max(1.0, d0T - sl.apTotal));
+                g.d00 = first ? firstTap : g.d01;
+                g.d01 = glide(g.d01, firstTap);
+                g.loop0 = first ? loopT : g.loop1;
+                g.loop1 = glide(g.loop1, loopT);
+            }
+        }
+    }
+    // Renders every active portal for samples [ph, ph+m) of the period into portalCur->mix (audio thread, no allocation).
+    void renderPortals(int ph, int m) {
+        const PortalSet& ps = *portalCur;
+        const int ctrl = cfg.ctrlInterval;
+        float* mix = ps.mix.data();
+        for (int row = 0; row < groupRows; ++row) std::fill_n(mix + (size_t)row * ctrl, m, 0.f);
+        float* x = ps.feed.data();
+        const float invC = 1.f / (float)ctrl;
+        for (const PortalRun& run : ps.runs) {
+            PortalSlot& sl = *run.slot;
+            if (!sl.active) continue;
+            const size_t apSize = sl.apMask + 1;
+            for (size_t gi = 0; gi < sl.grp.size(); ++gi) {
+                auto& g = sl.grp[gi];
+                std::fill_n(x, m, 0.f);
+                for (int s : groupSources[gi]) {
+                    const float* g0 = &g.feedG0[(size_t)s * 8];
+                    const float* g1 = &g.feedG1[(size_t)s * 8];
+                    bool any = false;
+                    for (int b = 0; b < NB; ++b) any |= g0[b] != 0.f || g1[b] != 0.f;
+                    if (!any) continue;
+                    const double dd0 = g.feedD0[(size_t)s], dd1 = g.feedD1[(size_t)s];
+                    const float* ring = srcs[(size_t)s]->ring.data();
+                    for (int j = 0; j < m; ++j) {
+                        const float f = (float)(ph + j + 1) * invC;
+                        const double pos = (double)(gcount + (uint64_t)j) - (dd0 + (dd1 - dd0) * f);
+                        const double fl = std::floor(pos);
+                        const int64_t i0 = (int64_t)fl;
+                        const float fr = (float)(pos - fl);
+                        const float* A = ring + ((size_t)i0 & ringMask) * 8;
+                        const float* Bf = ring + ((size_t)(i0 + 1) & ringMask) * 8;
+                        float v = 0.f;
+                        for (int b = 0; b < NB; ++b) v += (g0[b] + (g1[b] - g0[b]) * f) * (A[b] + fr * (Bf[b] - A[b]));
+                        x[j] += v;
+                    }
+                }
+                float* line = g.line.data();
+                float* ap = g.ap.data();
+                float* oL = g.outL.data();
+                float* oR = g.outR.data();
+                for (int j = 0; j < m; ++j) {
+                    const float f = (float)(ph + j + 1) * invC;
+                    const uint64_t t = gcount + (uint64_t)j;
+                    const double loopD = g.loop0 + (g.loop1 - g.loop0) * f + (sl.mod0 + (sl.mod1 - sl.mod0) * f);
+                    float fbv = portalRead(line, sl.lineMask, (double)t - loopD);
+                    const float afb = std::fabs(fbv);
+                    if (afb > 1.f) fbv = std::copysign(1.f + 0.5f * std::tanh(2.f * (afb - 1.f)), fbv);  // gentle ceiling at 1.5
+                    float u = x[j] + (sl.fb0 + (sl.fb1 - sl.fb0) * f) * fbv;
+                    g.hpY = sl.hpA * (g.hpY + u - g.hpX);
+                    g.hpX = u;
+                    g.lpY += sl.lpA * (g.hpY - g.lpY);
+                    u = g.lpY;
+                    for (int k = 0; k < kPortalAp; ++k) {
+                        float* buf = ap + (size_t)k * apSize;
+                        const float v = buf[(size_t)(t - (uint64_t)sl.apLen[k]) & sl.apMask];
+                        float w = u + sl.apG * v;
+                        if (std::fabs(w) < 1e-25f) w = 0.f;
+                        buf[(size_t)t & sl.apMask] = w;
+                        u = v - sl.apG * w;
+                    }
+                    if (std::fabs(u) < 1e-25f) u = 0.f;
+                    line[(size_t)t & sl.lineMask] = u;
+                    const double d0 = g.d00 + (g.d01 - g.d00) * f;
+                    float yL = 0.f, yR = 0.f;
+                    for (int k = 0; k < sl.taps; ++k) {
+                        const float v = portalRead(line, sl.lineMask, (double)t - (d0 + sl.tapOff0[k] + (sl.tapOff1[k] - sl.tapOff0[k]) * f));
+                        yL += (sl.tapW0[0][k] + (sl.tapW1[0][k] - sl.tapW0[0][k]) * f) * v;
+                        yR += (sl.tapW0[1][k] + (sl.tapW1[1][k] - sl.tapW0[1][k]) * f) * v;
+                    }
+                    const float fade = sl.fade0 + (sl.fade1 - sl.fade0) * f;
+                    oL[(size_t)t & sl.outMask] = yL * fade;
+                    oR[(size_t)t & sl.outMask] = yR * fade;
+                }
+                if (std::fabs(g.hpY) < 1e-25f) g.hpY = 0.f;
+                if (std::fabs(g.hpX) < 1e-25f) g.hpX = 0.f;
+                if (std::fabs(g.lpY) < 1e-25f) g.lpY = 0.f;
+                for (int r = 0; r < R; ++r) {
+                    float* dst = mix + ((size_t)gi * R + r) * ctrl;
+                    for (int ed = 0; ed < 2; ++ed) {
+                        const size_t i = (size_t)(r * 2 + ed);
+                        const float a0 = sl.outG0[i], a1 = sl.outG1[i];
+                        if (a0 == 0.f && a1 == 0.f) continue;
+                        const double r0 = sl.outD0[i], r1 = sl.outD1[i];
+                        const float* src = ed ? oR : oL;
+                        for (int j = 0; j < m; ++j) {
+                            const float f = (float)(ph + j + 1) * invC;
+                            dst[j] += (a0 + (a1 - a0) * f) * portalRead(src, sl.outMask, (double)(gcount + (uint64_t)j) - (r0 + (r1 - r0) * f));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Publishes new walls/materials/floor/ceiling/height (sources, receivers and length stay). Any thread.
     bool setScene(const Scene& ns, double absorption, const std::function<bool()>& cancelled, double constructionPoseScale=1.) {
         if ((int)ns.walls.size() > maxWalls || ns.floorMat < 0 || ns.floorMat >= (int)ns.mats.size() || ns.ceilMat >= (int)ns.mats.size()) return false;
@@ -2332,6 +2707,7 @@ struct Engine::Impl {
         n.floorZones = ns.floorZones; n.ceilZones = ns.ceilZones;
         n.roughness = ns.roughness; n.roughSeed = ns.roughSeed; n.diffraction = ns.diffraction;
         n.length = ns.length;
+        n.portals = ns.portals;
         if (!(motionRequest.load(std::memory_order_acquire) & 1))
             n.length = cachedTailSeconds(n, cfg.erOrder, absorption, cancelled, tailExecution(cancelled));
         roomTailLength.store(n.length, std::memory_order_relaxed);
@@ -2347,6 +2723,7 @@ struct Engine::Impl {
         }
         pendingWorld.store(w.get(), std::memory_order_release);
         geomSerial.store(w->serial);
+        setPortalsImpl(ns.portals);  // portals follow the room (Size scaling); kept by id, never re-traced
         return true;
     }
 
@@ -3308,6 +3685,7 @@ struct Engine::Impl {
         dstats.unitsMax = std::max<long long>(dstats.unitsMax, diffUnitsNow);
         dstats.unitsTotal += (unsigned long long)diffUnitsNow;
         diffUnitsNow = 0;
+        portalPeriod(lst);
         firstSolve = false;
         lastDopK = dopK;
         if (p7Enabled) p7.startPeriodTotalNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sp0).count();
@@ -4572,6 +4950,7 @@ struct Engine::Impl {
                 }
                 if (p7Enabled) p7.lateFeedNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tlf0).count();
             }
+            if (portalsActive) renderPortals(ph, m);  // never runs (and never touches the output) without enabled portals
             for (int j = 0; j < m; ++j)
                 for (int k = 0; k < 3; ++k) {
                     if (componentRamp[k] > 0) {
@@ -4601,6 +4980,10 @@ struct Engine::Impl {
                     float* acc = &tmpOut[(size_t)row * ctrl];
                     float* ear = &tmpEarly[(size_t)row * ctrl];
                     diffuse(r, row, ear, m, diffG);
+                    if (portalsActive) {
+                        const float* pm = portalCur->mix.data() + (size_t)row * ctrl;
+                        for (int j = 0; j < m; ++j) ear[j] += pm[j];
+                    }
                     const auto tdf1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     if (p7Enabled) p7.diffuseNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tdf1 - tdf0).count();
                     const size_t tr = tailMask + 1;
@@ -4632,6 +5015,10 @@ struct Engine::Impl {
                     const auto trt1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     if (p7Enabled) p7.renderTapsNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(trt1 - trt0).count();
                     diffuse(r, row, ear, m, diffG);
+                    if (portalsActive) {
+                        const float* pm = portalCur->mix.data() + (size_t)row * ctrl;
+                        for (int j = 0; j < m; ++j) ear[j] += pm[j];
+                    }
                     const auto tdf1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     if (p7Enabled) p7.diffuseNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tdf1 - trt1).count();
                     const size_t tr = tailMask + 1;
@@ -4751,7 +5138,8 @@ int Engine::numReceivers() const { return p_->R; }
 int Engine::numGroups() const { return p_->cfg.groups; }
 int Engine::groupOf(int source) const { return p_->groupIds[(size_t)p_->sourceGroupIndex[(size_t)source]]; }
 double Engine::sampleRate() const { return p_->sr; }
-double Engine::tailSeconds() const { return p_->renderedSeconds.load(); }
+double Engine::tailSeconds() const { return std::max(p_->renderedSeconds.load(), p_->portalTailSec.load()); }
+void Engine::setPortals(const std::vector<Portal>& portals) { p_->setPortalsImpl(portals); }
 void Engine::setSourcePosition(int s, double x, double y, double z) {
     p_->params[s * 4 + 0].store(x); p_->params[s * 4 + 1].store(y); p_->params[s * 4 + 2].store(z);
 }
@@ -5266,19 +5654,23 @@ Engine::BakeStats Engine::bakeStats() const {
         if(anyRunningStale){s.state=BakeState::Outdated;s.percent=0;s.waitReason=11;}
     }
     bool allBaked=!p_->bakeGroups.empty(),anyInvalidated=false;
-    for(const auto&gr:p_->bakeGroups){
+    for(auto&gr:p_->bakeGroups){
         PathGroupStats gs;
         gs.group=gr.spec.group;gs.movesListener=gr.spec.movesListener;gs.objects=gr.spec.objects;
         gs.state=gr.state;gs.percent=gr.percent;gs.discontinuities=gr.discontinuities;gs.done=gr.done;gs.total=gr.total;
         if(anyRunningStale&&gs.state==BakeState::Baking){gs.state=BakeState::Outdated;gs.percent=0;}
         if((gs.state==BakeState::Baked||gs.state==BakeState::Approximate)&&(!gr.table||!p_->bakeContextTable(*gr.table,true))){
             gs.state=BakeState::Outdated;gs.percent=0;anyInvalidated=true;
+            if(!p_->bakeRequested.load()){gr.state=BakeState::Outdated;gr.percent=0;gr.dirty=true;}
         }
         allBaked&=(gs.state==BakeState::Baked||gs.state==BakeState::Approximate);
         s.groups.push_back(std::move(gs));
     }
     if((s.percent==100||s.state==BakeState::Baked||s.state==BakeState::Approximate)&&(!p_->bakeEnabled.load()||!allBaked||anyInvalidated)){
         s.percent=0;s.state=BakeState::Outdated;s.waitReason=11;
+        if(anyInvalidated&&!p_->bakeRequested.load()){
+            p_->bakePercent=0;p_->bakeState=BakeState::Outdated;p_->bakeWaitReason=11;p_->lastEstEpoch=~0ull;p_->bakeRestored=0;
+        }
     }
     s.discontinuities=p_->bakeDiscontinuities.load();s.hash=p_->bakeHash.load();
     s.lookups=p_->bakeLookups.load();s.milliseconds=p_->bakeMilliseconds.load();

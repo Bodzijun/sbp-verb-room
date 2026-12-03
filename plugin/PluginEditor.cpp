@@ -110,16 +110,44 @@ VerbEditor::VerbEditor(VerbProcessor& p) : AudioProcessorEditor(&p), proc(p) {
     keepRoutingBtn.onClick = [this] { proc.setKeepRoutingEnabled(keepRoutingBtn.getToggleState()); };
     addAndMakeVisible(saveRoomBtn);
     addAndMakeVisible(exportBtn);
+    addAndMakeVisible(exportOptsBtn);
     roomBox.setTextWhenNothingSelected("Room library ...");
     roomBox.onChange = [this] { onRoomChosen(); };
     saveRoomBtn.setTooltip("Save a shareable .verbroom preset: room, positions, source formats and inputs, output, mixer, Solo/Mute and tail quality");
-    exportBtn.setTooltip("Render the impulse responses of the current scene (one WAV per source point, one channel per output) to a folder");
+    exportBtn.setTooltip("Render impulse responses (mode and stem filter via v button next to Export IR) to a folder");
+    exportOptsBtn.setTooltip("Choose IR export mode and stem filter (Out 1-4)");
     saveRoomBtn.onClick = [this] { saveRoomDialog(); };
     exportBtn.onClick = [this] { exportDialog(); };
+    exportOptsBtn.onClick = [this] {
+        juce::PopupMenu menu;
+        using Mode = verbp::ExportIrOptions::Mode;
+        menu.addSectionHeader("IR Export Mode");
+        menu.addItem(1, "Per point (flat)", true, exportOpts.mode == Mode::Points);
+        menu.addItem(2, "Per point by stem folders (Out 1-4)", true, exportOpts.mode == Mode::PointsByStem);
+        menu.addItem(3, "Per stem mix WAV (Out 1-4)", true, exportOpts.mode == Mode::StemMix);
+        menu.addSeparator();
+        menu.addSectionHeader("Stem Filter");
+        menu.addItem(10, "All stems", true, exportOpts.stem < 0);
+        for (int sb = 0; sb < VerbProcessor::kStemBusCount; ++sb)
+            menu.addItem(11 + sb, "Out " + juce::String(sb + 1) + " only", true, exportOpts.stem == sb);
+        menu.addSeparator();
+        menu.addItem(20, "Export now...");
+        juce::Component::SafePointer<VerbEditor> self(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&exportOptsBtn), [self](int res) {
+            if (self == nullptr || res == 0) return;
+            if (res == 1) self->exportOpts.mode = Mode::Points;
+            else if (res == 2) self->exportOpts.mode = Mode::PointsByStem;
+            else if (res == 3) self->exportOpts.mode = Mode::StemMix;
+            else if (res == 10) self->exportOpts.stem = -1;
+            else if (res >= 11 && res <= 14) self->exportOpts.stem = res - 11;
+            else if (res == 20) self->exportDialog();
+        });
+    };
     refreshRoomBox();
     for (auto* b : {&tabObjects, &tabSurfaces, &tabMix, &tabSpace, &tabDecay, &tabEnergy}) b->getProperties().set("style", "tab");
     saveRoomBtn.getProperties().set("style", "ghost");
     exportBtn.getProperties().set("style", "primary");
+    exportOptsBtn.getProperties().set("style", "ghost");
     addAndMakeVisible(statusLabel);
     statusLabel.setJustificationType(juce::Justification::topLeft);
     statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
@@ -545,16 +573,25 @@ VerbEditor::VerbEditor(VerbProcessor& p) : AudioProcessorEditor(&p), proc(p) {
     };
 
     // ---- space tab: air and clutter ----
-    for (auto* c : std::initializer_list<juce::Component*>{&seedSlider, &seedLabel, &airInfo, &clutterInfo, &randomizeBtn, &showClutter, &showMeters, &versionLabel}) addAndMakeVisible(*c);
+    for (auto* c : std::initializer_list<juce::Component*>{&clutterMatBox, &clutterMatLabel, &seedSlider, &seedLabel, &airInfo, &clutterInfo, &randomizeBtn, &showClutter, &showMeters, &versionLabel}) addAndMakeVisible(*c);
+    clutterMatLabel.setText("Clutter material", juce::dontSendNotification);
+    clutterMatBox.onChange = [this] {
+        if (updatingUI) return;
+        const int idx = clutterMatBox.getSelectedId() - 1;
+        if (idx >= 0 && idx < (int)clutterMatNames.size()) {
+            const std::string chosen = clutterMatNames[(size_t)idx];
+            editClutter([chosen](verb::ClutterCfg& c) { c.material = chosen; });
+        }
+    };
     setupRow(tempRow, "Temperature", -20, 45, 0.5, " C");
     setupRow(humRow, "Humidity", 5, 100, 1, " %");
-    setupRow(cntRow, "Clutter objects", 0, 80, 1, "");
+    setupRow(cntRow, "Clutter objects", 0, 100, 1, "");
     setupRow(minLenRow, "Min length", 0.1, 3.0, 0.05, " m");
     setupRow(maxLenRow, "Max length", 0.2, 5.0, 0.05, " m");
     setupRow(tlMinRow, "Min pass loss", 0, 30, 0.5, " dB");
     setupRow(tlMaxRow, "Max pass loss", 0, 40, 0.5, " dB");
-    setupRow(hMinRow, "Object min height", 0.1, 3.0, 0.05, " m");
-    setupRow(hMaxRow, "Object max height", 0.2, 4.0, 0.05, " m");
+    setupRow(hMinRow, "Object min height", 0.1, 20.0, 0.1, " m");
+    setupRow(hMaxRow, "Object max height", 0.2, 25.0, 0.1, " m");
     hMinRow.slider.onValueChange = [this] { if (!updatingUI) { const double v = hMinRow.slider.getValue(); editClutter([v](verb::ClutterCfg& c) { c.hMin = v; c.hMax = std::max(c.hMax, v); }); } };
     hMaxRow.slider.onValueChange = [this] { if (!updatingUI) { const double v = hMaxRow.slider.getValue(); editClutter([v](verb::ClutterCfg& c) { c.hMax = v; c.hMin = std::min(c.hMin, v); }); } };
     seedLabel.setText("Seed", juce::dontSendNotification);
@@ -585,6 +622,24 @@ VerbEditor::VerbEditor(VerbProcessor& p) : AudioProcessorEditor(&p), proc(p) {
     zoneListPanel.getZones = [this] { return proc.getTriggerZones(); };
     zoneListPanel.setZones = [this](const std::vector<verbp::TriggerZone>& z) { return proc.setTriggerZones(z); };
     addChildComponent(zoneListPanel);
+    // 0.6 echo portals: selector + type badge + Enabled + Level (shown on the Space page only; see showTab / resized)
+    portalLabel.setText("Portal", juce::dontSendNotification);
+    portalTypeLabel.setText("Echo", juce::dontSendNotification);
+    portalTypeLabel.setJustificationType(juce::Justification::centred);
+    portalTypeLabel.setTooltip("Portal type");
+    portalBox.setTooltip("Echo portals of this room. Place and shape them in the WebView editor; Enabled and Level are editable here.");
+    setupRow(portalLevelRow, "Level (dB)", -36.0, 12.0, 0.1, " dB");
+    portalLevelRow.slider.setNumDecimalPlacesToDisplay(1);
+    portalLevelRow.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 62, 20);
+    for (auto* c : std::initializer_list<juce::Component*>{&portalLabel, &portalTypeLabel, &portalBox, &portalEnabled, &portalLevelRow.label, &portalLevelRow.slider}) { addChildComponent(*c); c->setVisible(false); }
+    portalBox.onChange = [this] {
+        if (updatingUI) return;
+        const int idx = portalBox.getSelectedId() - 1;
+        if (idx >= 0 && idx < (int)portalIds.size()) selectedPortalId = portalIds[(size_t)idx];
+        refreshPortals();
+    };
+    portalEnabled.onClick = [this] { if (!updatingUI) editSelectedPortal([on = portalEnabled.getToggleState()](verb::Portal& p) { p.enabled = on; }); };
+    portalLevelRow.slider.onValueChange = [this] { if (!updatingUI) editSelectedPortal([v = portalLevelRow.slider.getValue()](verb::Portal& p) { p.levelDb = v; }); };
     diffToggle.onClick = [this] { if (!updatingUI) proc.editScene([on = diffToggle.getToggleState()](verb::Scene& s) { s.diffraction = on; }); };
     showClutter.setToggleState(true, juce::dontSendNotification);
     showClutter.onClick = [this] { repaint(); };
@@ -734,6 +789,14 @@ VerbEditor::VerbEditor(VerbProcessor& p) : AudioProcessorEditor(&p), proc(p) {
         soloAttachments[k] = std::make_unique<juce::ButtonParameterAttachment>(*proc.apvts.getParameter(soloIds[k]), *soloButtons[k]);
     }
     setupRow(radiusRow, "Mic radius", 0, 1, 0.0025, " m");
+    setupRow(deccaSpacingRow, "L-R spacing", 0.5, 4.0, 0.05, " m");
+    setupRow(deccaFwdRow, "C forward", 0.0, 3.0, 0.05, " m");
+    setupRow(deccaTrimRow, "C trim", -18.0, 6.0, 0.5, " dB");
+    setupRow(abSpacingRow, "L-R spacing", 0.2, 3.0, 0.05, " m");
+    for (auto* r : {&deccaSpacingRow, &deccaFwdRow, &deccaTrimRow, &abSpacingRow}) {
+        addAndMakeVisible(r->label);
+        addAndMakeVisible(r->slider);
+    }
     layoutLabel.setText("Output layout (virtual microphone array)", juce::dontSendNotification);
     outInfoLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
     outInfoLabel.setJustificationType(juce::Justification::topLeft);
@@ -784,6 +847,19 @@ VerbEditor::VerbEditor(VerbProcessor& p) : AudioProcessorEditor(&p), proc(p) {
     };
     radiusRow.slider.onDragEnd = commitRadius;
     radiusRow.slider.onValueChange = [this, commitRadius] { if (!radiusRow.slider.isMouseButtonDown()) commitRadius(); };
+    auto commitArrayOpts = [this] {
+        if (updatingUI) return;
+        verbp::OutputCfg o = proc.getOutputCfg();
+        o.deccaSpacingM = deccaSpacingRow.slider.getValue();
+        o.deccaCenterForwardM = deccaFwdRow.slider.getValue();
+        o.deccaCenterTrimDb = deccaTrimRow.slider.getValue();
+        o.abSpacingM = abSpacingRow.slider.getValue();
+        proc.setOutputCfg(o);
+    };
+    for (auto* r : {&deccaSpacingRow, &deccaFwdRow, &deccaTrimRow, &abSpacingRow}) {
+        r->slider.onDragEnd = commitArrayOpts;
+        r->slider.onValueChange = [s = &r->slider, commitArrayOpts] { if (!s->isMouseButtonDown()) commitArrayOpts(); };
+    }
 
     tabObjects.setToggleState(true, juce::dontSendNotification);
     selectObject(0);
@@ -906,12 +982,14 @@ void VerbEditor::showTab(int t) {
     for (auto* c : std::initializer_list<juce::Component*>{&classBox, &classLabel, &scaleRoomBtn, &scaleObjects, &scaleRow.label, &scaleRow.slider,
                                                            &wallBotRow.label, &wallBotRow.slider, &wallTopRow.label, &wallTopRow.slider, &zoneZRow.label, &zoneZRow.slider})
         c->setVisible(s);
-    for (auto* c : std::initializer_list<juce::Component*>{&tempRow.label, &tempRow.slider, &humRow.label, &humRow.slider, &cntRow.label, &cntRow.slider,
+    for (auto* c : std::initializer_list<juce::Component*>{&clutterMatBox, &clutterMatLabel, &tempRow.label, &tempRow.slider, &humRow.label, &humRow.slider, &cntRow.label, &cntRow.slider,
                                                            &minLenRow.label, &minLenRow.slider, &maxLenRow.label, &maxLenRow.slider, &tlMinRow.label, &tlMinRow.slider,
                                                            &tlMaxRow.label, &tlMaxRow.slider, &hMinRow.label, &hMinRow.slider, &hMaxRow.label, &hMaxRow.slider, &seedSlider, &seedLabel, &airInfo, &clutterInfo, &randomizeBtn, &showClutter, &showMeters, &versionLabel})
         c->setVisible(sp);
     zoneListPanel.setVisible(sp);
     if (sp) zoneListPanel.refresh();
+    for (auto* c : std::initializer_list<juce::Component*>{&portalLabel, &portalTypeLabel, &portalBox, &portalEnabled, &portalLevelRow.label, &portalLevelRow.slider}) c->setVisible(sp);
+    if (sp) refreshPortals();
     // The outliner reserves map space only on editing pages. Tab clicks must
     // update geometry immediately, including when returning from Mix/Decay.
     resized();
@@ -932,9 +1010,19 @@ void VerbEditor::updateObjectsVisibility() {
         c->setVisible(src);
     // the listener owns the output configuration: layout, microphone radius, what the track carries
     const bool lis = o && selected == verbp::kListener;
-    const bool ambisonic = verb::isAmbisonicLayout((verb::Layout)proc.effectiveLayout());
+    const int effLay = proc.effectiveLayout();
+    const bool ambisonic = verb::isAmbisonicLayout((verb::Layout)effLay);
+    const bool decca = effLay == (int)verb::Layout::DeccaTree;
+    const bool spacedAb = effLay == (int)verb::Layout::SpacedAB;
+    const bool ears = proc.getOutputCfg().micPattern == (int)verb::MicPattern::HumanEars;
+    const bool showRadius = lis && !ambisonic && !decca && (!spacedAb || ears);
     for (auto* c : std::initializer_list<juce::Component*>{&layoutBox, &layoutLabel, &outInfoLabel, &showMic}) c->setVisible(lis);
-    for (auto* c : std::initializer_list<juce::Component*>{&micBox, &micLabel, &radiusRow.label, &radiusRow.slider}) c->setVisible(lis && !ambisonic);
+    for (auto* c : std::initializer_list<juce::Component*>{&micBox, &micLabel}) c->setVisible(lis && !ambisonic);
+    for (auto* c : std::initializer_list<juce::Component*>{&radiusRow.label, &radiusRow.slider}) c->setVisible(showRadius);
+    for (auto* c : std::initializer_list<juce::Component*>{&deccaSpacingRow.label, &deccaSpacingRow.slider,
+                                                           &deccaFwdRow.label, &deccaFwdRow.slider,
+                                                           &deccaTrimRow.label, &deccaTrimRow.slider}) c->setVisible(lis && decca);
+    for (auto* c : std::initializer_list<juce::Component*>{&abSpacingRow.label, &abSpacingRow.slider}) c->setVisible(lis && spacedAb);
     for (auto* c : std::initializer_list<juce::Component*>{&ambisonicsNormBox, &ambisonicsNormLabel, &ambisonicsLevelBox, &ambisonicsLevelLabel}) c->setVisible(lis && ambisonic);
     chBox.setVisible(src && uiRing);
     chLabel.setVisible(src && uiRing);
@@ -993,6 +1081,29 @@ void VerbEditor::editClutter(std::function<void(verb::ClutterCfg&)> fn) {
 void VerbEditor::refreshSpace() {
     const verb::Scene sc = proc.getDisplayScene();
     updatingUI = true;
+    const std::string curMat = (sc.clutter.material.empty() || sc.clutter.material == "Furniture_clutter")
+        ? std::string{} : sc.clutter.material;
+    const bool known = std::find(clutterMatNames.begin(), clutterMatNames.end(), curMat) != clutterMatNames.end();
+    if (clutterMatNames.empty() || !known) {
+        clutterMatBox.clear(juce::dontSendNotification);
+        clutterMatNames.clear();
+        auto addClutMat = [&](const std::string& raw, const juce::String& label) {
+            for (const auto& existing : clutterMatNames) if (existing == raw) return;
+            clutterMatNames.push_back(raw);
+            clutterMatBox.addItem(label, (int)clutterMatNames.size());
+        };
+        addClutMat("", "Furniture clutter (default)");
+        addClutMat("Tree_bark", "Tree bark");
+        for (const auto& m : verb::surfacePresets()) {
+            if (m.name != "Furniture_clutter")
+                addClutMat(m.name, juce::String(m.name).replaceCharacter('_', ' '));
+        }
+        if (!curMat.empty()) addClutMat(curMat, juce::String(curMat).replaceCharacter('_', ' '));
+    }
+    int selId = 1;
+    for (size_t i = 0; i < clutterMatNames.size(); ++i)
+        if (clutterMatNames[i] == curMat) { selId = (int)i + 1; break; }
+    clutterMatBox.setSelectedId(selId, juce::dontSendNotification);
     tempRow.slider.setValue(sc.tempC, juce::dontSendNotification);
     humRow.slider.setValue(sc.humidity, juce::dontSendNotification);
     cntRow.slider.setValue(sc.clutter.count, juce::dontSendNotification);
@@ -1009,6 +1120,55 @@ void VerbEditor::refreshSpace() {
                         juce::String(verb::airAbsDbPerM(8000, sc.tempC, sc.humidity), 3) + " dB/m (" + juce::String(verb::airAbsDbPerM(8000, sc.tempC, sc.humidity) * 20, 1) + " dB over 20 m)",
                     juce::dontSendNotification);
     updatingUI = false;
+}
+
+// 0.6: mirrors the processor's portal list into the Space page row. Called from showTab and the timer; never notifies.
+void VerbEditor::refreshPortals() {
+    const auto portals = proc.getPortals();
+    juce::String sig = juce::String((int)portals.size()) + "|";
+    for (const auto& p : portals) sig << p.id << ':' << juce::String::fromUTF8(p.name.c_str()) << '\n';
+    const bool old = updatingUI;
+    updatingUI = true;
+    if (sig != portalListSig) {
+        portalListSig = sig;
+        portalIds.clear();
+        portalBox.clear(juce::dontSendNotification);
+        for (const auto& p : portals) {
+            portalIds.push_back(p.id);
+            portalBox.addItem(juce::String(p.id) + ": " + juce::String::fromUTF8(p.name.c_str()), (int)portalIds.size());
+        }
+        if (portals.empty()) {
+            portalBox.addItem("None", 1);
+            portalBox.setItemEnabled(1, false);
+        }
+    }
+    const verb::Portal* cur = nullptr;
+    for (const auto& p : portals) if (p.id == selectedPortalId) { cur = &p; break; }
+    if (!cur && !portals.empty()) cur = &portals.front();
+    selectedPortalId = cur ? cur->id : -1;
+    int item = 1;
+    for (size_t i = 0; cur && i < portalIds.size(); ++i) if (portalIds[i] == cur->id) { item = (int)i + 1; break; }
+    portalBox.setSelectedId(item, juce::dontSendNotification);
+    const bool has = cur != nullptr;
+    for (auto* c : std::initializer_list<juce::Component*>{&portalBox, &portalEnabled, &portalLevelRow.slider, &portalLevelRow.label, &portalTypeLabel, &portalLabel}) c->setEnabled(has);
+    if (has) {
+        portalEnabled.setToggleState(cur->enabled, juce::dontSendNotification);
+        if (!portalLevelRow.slider.isMouseButtonDown()) portalLevelRow.slider.setValue(cur->levelDb, juce::dontSendNotification);
+    } else {
+        portalEnabled.setToggleState(false, juce::dontSendNotification);
+    }
+    updatingUI = old;
+}
+
+// Re-reads the processor's LATEST list, changes only the field the control owns and writes the list back, so this row never
+// overwrites a position / width / echo setting the WebView changed after the row was last refreshed.
+void VerbEditor::editSelectedPortal(const std::function<void(verb::Portal&)>& fn) {
+    if (selectedPortalId < 0) return;
+    auto list = proc.getPortals();
+    bool found = false;
+    for (auto& p : list)
+        if (p.id == selectedPortalId) { fn(p); found = true; break; }
+    if (found) proc.editScenePortals(std::move(list));
 }
 
 void VerbEditor::editSource(std::function<void(verbp::SourceCfg&)> fn) {
@@ -1031,6 +1191,10 @@ void VerbEditor::refreshOutputs() {
         layoutBox.addItem(juce::String(defs[i].name) + (defs[i].channels > 0 ? "  (" + juce::String(defs[i].channels) + " ch)" : ""), (int)defs[i].id + 1);
     layoutBox.setSelectedId(o.layout < 0 ? 1000 : o.layout + 1, juce::dontSendNotification);
     radiusRow.slider.setValue(o.radius, juce::dontSendNotification);
+    deccaSpacingRow.slider.setValue(o.deccaSpacingM, juce::dontSendNotification);
+    deccaFwdRow.slider.setValue(o.deccaCenterForwardM, juce::dontSendNotification);
+    deccaTrimRow.slider.setValue(o.deccaCenterTrimDb, juce::dontSendNotification);
+    abSpacingRow.slider.setValue(o.abSpacingM, juce::dontSendNotification);
     micBox.clear(juce::dontSendNotification);
     for (const auto& d : verb::micPatternDefs()) micBox.addItem(d.name, (int)d.id + 1);
     micBox.setSelectedId(std::min(std::max(o.micPattern, 0), (int)verb::MicPattern::HumanEars) + 1, juce::dontSendNotification);
@@ -1261,7 +1425,7 @@ void VerbEditor::exportDialog() {
         const auto dir = fc.getResult();
         if (dir == juce::File()) return;
         self->exportShown = true;
-        self->proc.startExportIR(dir);
+        self->proc.startExportIR(dir, self->exportOpts);
     });
 }
 
@@ -1593,6 +1757,7 @@ void VerbEditor::timerCallback() {
     const int st = proc.getLoadState();
     const uint64_t ser = proc.getSceneSerial();
     if (tab == 3) zoneListPanel.refresh();  // V04e: zones edited elsewhere (state load, automation of the WebView) show up here
+    if (tab == 3) refreshPortals();         // 0.6: portals edited by the WebView / a preset or project load show up here
     if (tab == 2) {
         using State = verb::Engine::MotionTailState;
         const auto motion = proc.webMotionTailState();
@@ -1889,21 +2054,38 @@ void VerbEditor::paint(juce::Graphics& g) {
     // the output layout's virtual microphones around the listener (schematic, or to scale when asked)
     {
         (void)home;
+        const auto ocfg = proc.getOutputCfg();
+        const auto effLay = (verb::Layout)proc.effectiveLayout();
         const double ly = lis[3] * verb::kPi / 180.0, c2 = std::cos(ly), s2 = std::sin(ly);
         const bool toScale = showMic.getToggleState();
-        const double micR = toScale ? std::max(0.005, proc.getOutputCfg().radius) : 0.45;
-        if (toScale) {
+        const double micR = toScale ? std::max(0.005, ocfg.radius) : 0.45;
+        const bool spacedArray = effLay == verb::Layout::DeccaTree
+            || (effLay == verb::Layout::SpacedAB && ocfg.micPattern != (int)verb::MicPattern::HumanEars);
+        if (toScale && !spacedArray) {
             const auto cp = view.toScreen(lis[0], lis[1]);
             const float rpx = (float)(micR * view.scale);
             g.setColour(kLis.withAlpha(0.35f));
             g.drawEllipse(cp.x - rpx, cp.y - rpx, 2 * rpx, 2 * rpx, 1.f);
         }
-        auto arr = verb::makeReceiverArray((verb::Layout)proc.effectiveLayout(), {0, 0, 0}, micR, std::max(1, proc.numOutputChannels()));
-        if (!verb::isAmbisonicLayout((verb::Layout)proc.effectiveLayout()))
-            verb::applyMicPattern(arr, (verb::MicPattern)proc.getOutputCfg().micPattern, proc.getOutputCfg().radius);  // human ears: the capsules move to the ears
+        auto arr = verb::makeReceiverArray(effLay, {0, 0, 0}, micR, std::max(1, proc.numOutputChannels()), ocfg.receiverArrayOptions());
+        if (!verb::isAmbisonicLayout(effLay))
+            verb::applyMicPattern(arr, (verb::MicPattern)ocfg.micPattern, ocfg.radius);  // human ears: the capsules move to the ears
+        auto screenOf = [&](const verb::Transducer& tr) {
+            return view.toScreen(lis[0] + tr.pos.x * c2 - tr.pos.y * s2, lis[1] + tr.pos.x * s2 + tr.pos.y * c2);
+        };
+        if (effLay == verb::Layout::DeccaTree && arr.size() == 3) {
+            const auto pL = screenOf(arr[0]), pR = screenOf(arr[1]), pC = screenOf(arr[2]);
+            g.setColour(kLis.withAlpha(0.45f));
+            g.drawLine({pL, pC}, 1.f);
+            g.drawLine({pC, pR}, 1.f);
+            g.drawLine({pR, pL}, 1.f);
+        } else if (effLay == verb::Layout::SpacedAB && arr.size() == 2 && ocfg.micPattern != (int)verb::MicPattern::HumanEars) {
+            g.setColour(kLis.withAlpha(0.45f));
+            g.drawLine({screenOf(arr[0]), screenOf(arr[1])}, 1.f);
+        }
         for (auto& r : arr) {
             if (r.gainDb < -100) continue;  // LFE placeholder
-            const auto p = view.toScreen(lis[0] + r.pos.x * c2 - r.pos.y * s2, lis[1] + r.pos.x * s2 + r.pos.y * c2);
+            const auto p = screenOf(r);
             const double az = (r.azimuthDeg + lis[3]) * verb::kPi / 180.0;
             g.setColour((r.elevationDeg > 0 ? skin::gold : kLis).withAlpha(0.6f));
             const auto dv = view.dir(az);
@@ -2044,9 +2226,10 @@ void VerbEditor::resized() {
 
     {
         auto row = panel.removeFromTop(28);
-        exportBtn.setBounds(row.removeFromRight(70));
+        exportOptsBtn.setBounds(row.removeFromRight(22));
+        exportBtn.setBounds(row.removeFromRight(66));
         row.removeFromRight(4);
-        saveRoomBtn.setBounds(row.removeFromRight(84));
+        saveRoomBtn.setBounds(row.removeFromRight(80));
         row.removeFromRight(4);
         roomBox.setBounds(row);
     }
@@ -2144,11 +2327,24 @@ void VerbEditor::resized() {
             area.removeFromTop(compactH ? 3 : 4);
         };
         if (selected == verbp::kListener) {  // output configuration of the listener
+            const int effLay = proc.effectiveLayout();
+            const bool ambisonic = verb::isAmbisonicLayout((verb::Layout)effLay);
+            const bool decca = effLay == (int)verb::Layout::DeccaTree;
+            const bool spacedAb = effLay == (int)verb::Layout::SpacedAB;
+            const bool ears = proc.getOutputCfg().micPattern == (int)verb::MicPattern::HumanEars;
             header(0, a, "OUTPUT", 8);
             layoutLabel.setBounds(a.removeFromTop(16));
             layoutBox.setBounds(a.removeFromTop(26));
             a.removeFromTop(6);
-            if (verb::isAmbisonicLayout((verb::Layout)proc.effectiveLayout())) {
+            auto placeRow = [&](Row& r) {
+                auto rr = a.removeFromTop(22);
+                r.label.setBounds(rr.removeFromLeft(86));
+                r.slider.setBounds(rr);
+                a.removeFromTop(2);
+            };
+            auto clearRow = [](Row& r) { r.label.setBounds({}); r.slider.setBounds({}); };
+            clearRow(radiusRow); clearRow(deccaSpacingRow); clearRow(deccaFwdRow); clearRow(deccaTrimRow); clearRow(abSpacingRow);
+            if (ambisonic) {
                 ambisonicsNormLabel.setBounds(a.removeFromTop(16));
                 ambisonicsNormBox.setBounds(a.removeFromTop(24));
                 a.removeFromTop(4);
@@ -2158,9 +2354,16 @@ void VerbEditor::resized() {
                 micLabel.setBounds(a.removeFromTop(16));
                 micBox.setBounds(a.removeFromTop(26));
                 a.removeFromTop(6);
-                auto rr = a.removeFromTop(24);
-                radiusRow.label.setBounds(rr.removeFromLeft(80));
-                radiusRow.slider.setBounds(rr);
+                if (decca) {
+                    placeRow(deccaSpacingRow);
+                    placeRow(deccaFwdRow);
+                    placeRow(deccaTrimRow);
+                } else if (spacedAb) {
+                    placeRow(abSpacingRow);
+                    if (ears) placeRow(radiusRow);
+                } else {
+                    placeRow(radiusRow);
+                }
             }
             a.removeFromTop(4);
             showMic.setBounds(a.removeFromTop(24));
@@ -2169,7 +2372,12 @@ void VerbEditor::resized() {
             outInfoLabel.setBounds(a.removeFromTop(compactH ? 56 : 82));
         } else {
             layoutPathRow(a);
-            for (auto* c : std::initializer_list<juce::Component*>{&layoutBox, &layoutLabel, &micBox, &micLabel, &outInfoLabel, &radiusRow.label, &radiusRow.slider, &showMic}) c->setBounds({});
+            for (auto* c : std::initializer_list<juce::Component*>{&layoutBox, &layoutLabel, &micBox, &micLabel, &outInfoLabel,
+                                                                   &radiusRow.label, &radiusRow.slider,
+                                                                   &deccaSpacingRow.label, &deccaSpacingRow.slider,
+                                                                   &deccaFwdRow.label, &deccaFwdRow.slider,
+                                                                   &deccaTrimRow.label, &deccaTrimRow.slider,
+                                                                   &abSpacingRow.label, &abSpacingRow.slider, &showMic}) c->setBounds({});
         }
     }
     // surfaces
@@ -2239,6 +2447,12 @@ void VerbEditor::resized() {
         a.removeFromTop(2);
         airInfo.setBounds(a.removeFromTop(34));
         header(3, a, "CLUTTER");
+        {
+            auto rr = a.removeFromTop(24);
+            clutterMatLabel.setBounds(rr.removeFromLeft(112));
+            clutterMatBox.setBounds(rr);
+            a.removeFromTop(2);
+        }
         layoutRow(cntRow);
         layoutRow(minLenRow);
         layoutRow(maxLenRow);
@@ -2257,9 +2471,22 @@ void VerbEditor::resized() {
         showClutter.setBounds(a.removeFromTop(24));
         showMeters.setBounds(a.removeFromTop(24));
         a.removeFromTop(4);
-        clutterInfo.setBounds(a.removeFromTop(70));
+        clutterInfo.setBounds(a.removeFromTop(56));
         versionLabel.setBounds(a.removeFromTop(18));
         a.removeFromTop(4);
+        {  // 0.6 echo portals: a fixed 54 px block reserved BEFORE the zone list, which takes (and may hide into) what is left
+            auto r1 = a.removeFromTop(24);
+            portalLabel.setBounds(r1.removeFromLeft(52));
+            portalTypeLabel.setBounds(r1.removeFromRight(46));
+            r1.removeFromRight(4);
+            portalBox.setBounds(r1);
+            a.removeFromTop(2);
+            auto r2 = a.removeFromTop(24);
+            portalEnabled.setBounds(r2.removeFromLeft(86));
+            portalLevelRow.label.setBounds(r2.removeFromLeft(74));
+            portalLevelRow.slider.setBounds(r2);
+            a.removeFromTop(4);
+        }
         zoneListPanel.setBounds(a.getHeight() >= 60 ? a : juce::Rectangle<int>{});
     }
     // mix

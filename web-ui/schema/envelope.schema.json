@@ -248,6 +248,9 @@
                       "source.setPointOffset",
                       "output.set",
                       "tail.setQuality",
+                      "portal.create",
+                      "portal.set",
+                      "portal.delete",
                       "history.undo",
                       "history.redo"
                     ]

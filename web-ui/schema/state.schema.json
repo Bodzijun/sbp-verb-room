@@ -4,6 +4,155 @@
   "title": "Verb Room WebView contract v1: structural state snapshot",
   "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/SnapshotPayload",
   "$defs": {
+    "EchoPortalParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "delayMode": {
+          "enum": [
+            "distance",
+            "time"
+          ],
+          "default": "distance"
+        },
+        "delayMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1500,
+          "default": 70
+        },
+        "feedback": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.85,
+          "default": 0.34
+        },
+        "taps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 5
+        },
+        "diffusion": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.6
+        },
+        "damping": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.58
+        },
+        "spread": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.65
+        },
+        "modDepth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.2
+        }
+      },
+      "required": [
+        "delayMode",
+        "delayMs",
+        "feedback",
+        "taps",
+        "diffusion",
+        "damping",
+        "spread",
+        "modDepth"
+      ]
+    },
+    "Portal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 64,
+          "default": "Echo portal"
+        },
+        "type": {
+          "enum": [
+            "echo"
+          ],
+          "default": "echo"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "positionM": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 30
+            }
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0,
+            0,
+            2
+          ]
+        },
+        "azimuthDeg": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180,
+          "default": -90
+        },
+        "widthM": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 40,
+          "default": 8
+        },
+        "levelDb": {
+          "type": "number",
+          "minimum": -36,
+          "maximum": 12,
+          "default": -3
+        },
+        "echo": {
+          "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "type",
+        "enabled",
+        "positionM",
+        "azimuthDeg",
+        "widthM",
+        "levelDb",
+        "echo"
+      ]
+    },
     "SurfaceTag": {
       "type": "object",
       "properties": {
@@ -210,6 +359,10 @@
         },
         "seed": {
           "type": "integer"
+        },
+        "material": {
+          "type": "string",
+          "maxLength": 128
         }
       },
       "additionalProperties": false,
@@ -584,7 +737,7 @@
         "layout": {
           "type": "integer",
           "minimum": -1,
-          "maximum": 11
+          "maximum": 13
         },
         "radiusM": {
           "type": "number",
@@ -608,6 +761,26 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 7
+        },
+        "deccaSpacingM": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 4
+        },
+        "deccaCenterForwardM": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "deccaCenterTrimDb": {
+          "type": "number",
+          "minimum": -18,
+          "maximum": 6
+        },
+        "abSpacingM": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 3
         }
       },
       "additionalProperties": false,
@@ -731,6 +904,14 @@
         },
         "modulation": {
           "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/ModulationConfig"
+        },
+        "portals": {
+          "type": "array",
+          "items": {
+            "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/Portal"
+          },
+          "maxItems": 8,
+          "description": "Omitted when empty."
         },
         "zones": {
           "type": "array",
@@ -939,7 +1120,7 @@
         "effectiveLayout": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 11
+          "maximum": 13
         },
         "numPoints": {
           "type": "integer",
@@ -1266,8 +1447,27 @@
           "properties": {
             "sourcesLayout": { "enum": ["rows", "strips"] },
             "updateCheckAuto": { "type": "boolean" },
-            "updateDismissedVersion": { "type": "string", "maxLength": 32 }
+            "updateDismissedVersion": { "type": "string", "maxLength": 32 },
+            "irExportMode": { "enum": ["points", "pointsByStem", "stemMix"] },
+            "irExportStem": { "type": "integer", "minimum": -1, "maximum": 3 }
           }
+        },
+        "comparison": {
+          "type": "object",
+          "properties": {
+            "active": { "enum": ["A", "B"] },
+            "populated": {
+              "type": "object",
+              "properties": {
+                "A": { "type": "boolean" },
+                "B": { "type": "boolean" }
+              },
+              "additionalProperties": false,
+              "required": ["A", "B"]
+            }
+          },
+          "additionalProperties": false,
+          "required": ["active", "populated"]
         },
         "jobs": {
           "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/Jobs"

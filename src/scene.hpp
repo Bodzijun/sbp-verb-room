@@ -5,6 +5,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <random>
 #include <sstream>
@@ -131,6 +132,7 @@ inline const std::vector<Material>& surfacePresets() {
         v.push_back(mk("Wardrobe_cabinet",   SC_Furniture, {.25, .20, .15, .12, .10, .10, .10}, {14, 16, 18, 20, 22, 24, 24}, .30, .70));
         v.push_back(mk("Plants",             SC_Furniture, {.08, .12, .20, .30, .40, .45, .45}, {3, 3, 4, 4, 5, 5, 5}, .60, .90));
         v.push_back(mk("Furniture_clutter",  SC_Furniture, {.20, .25, .30, .35, .35, .35, .35}, {4, 5, 6, 7, 8, 9, 9}, .50, .90));
+        v.push_back(mk("Tree_bark",          SC_Outdoor,   {.60, .48, .22, .16, .20, .32, .44}, OP, .45, .90));
         return v;
     }();
     return p;
@@ -202,7 +204,59 @@ struct ClutterCfg {
     double hMin = 0.5, hMax = 1.8;      // height of the objects above the floor, metres (sound passes over them)
     double minDist = 0.5;    // keep clear of sources and receivers
     int seed = 1;
+    std::string material;    // empty or "Furniture_clutter" = default furniture clutter
 };
+
+// Echo portals (0.6 P1): a designer-placed aperture (treeline, ridge, building face) that returns a delayed, diffused,
+// multi-tap echo of the sources to the listener. They are not acoustic surfaces: they never touch the traced world, so
+// editing them never re-traces the tail. Written as `#@verbroom-editor-v2 portal ...` lines (only when there are any).
+constexpr int kMaxPortals = 8;
+enum class PortalType : int { Echo = 0 };
+enum class EchoDelayMode : int { Distance = 0, Time = 1 };
+struct EchoPortalParams {
+    EchoDelayMode delayMode = EchoDelayMode::Distance;
+    double delayMs = 70.0;    // 0..1500; Time: the echo time itself (>= 20 ms), Distance: virtual depth on top of the travel time
+    double feedback = 0.34;   // 0..0.85
+    int taps = 5;             // 1..8
+    double diffusion = 0.60, damping = 0.58, spread = 0.65, modDepth = 0.20;  // 0..1
+};
+inline bool operator==(const EchoPortalParams& a, const EchoPortalParams& b) {
+    return a.delayMode == b.delayMode && a.delayMs == b.delayMs && a.feedback == b.feedback && a.taps == b.taps && a.diffusion == b.diffusion
+        && a.damping == b.damping && a.spread == b.spread && a.modDepth == b.modDepth;
+}
+inline bool operator!=(const EchoPortalParams& a, const EchoPortalParams& b) { return !(a == b); }
+struct Portal {
+    int id = 1;                       // >= 1, unique within the scene
+    std::string name = "Echo portal";  // <= 64 bytes, single line
+    PortalType type = PortalType::Echo;
+    bool enabled = true;
+    Vec3 pos{0.0, 0.0, 2.0};          // centre of the aperture; x, y in [-200, 200], z in [0, 30]
+    double azimuthDeg = -90.0;        // facing direction (aperture normal), counter-clockwise from +x
+    double widthM = 8.0;              // 0.5..40
+    double levelDb = -3.0;            // -36..12
+    EchoPortalParams echo;
+};
+inline bool operator==(const Portal& a, const Portal& b) {
+    return a.id == b.id && a.name == b.name && a.type == b.type && a.enabled == b.enabled && a.pos.x == b.pos.x && a.pos.y == b.pos.y
+        && a.pos.z == b.pos.z && a.azimuthDeg == b.azimuthDeg && a.widthM == b.widthM && a.levelDb == b.levelDb && a.echo == b.echo;
+}
+inline bool operator!=(const Portal& a, const Portal& b) { return !(a == b); }
+inline const char* portalTypeName(PortalType t) { return t == PortalType::Echo ? "echo" : "echo"; }
+inline const char* echoDelayModeName(EchoDelayMode m) { return m == EchoDelayMode::Time ? "time" : "distance"; }
+inline double wrapPortalAzimuth(double a) {  // (-180, 180]
+    a = std::remainder(a, 360.0);
+    if (a <= -180.0) a += 360.0;
+    return a;
+}
+inline std::string sanitizePortalName(std::string n) {
+    n.erase(std::remove_if(n.begin(), n.end(), [](char ch) { return ch == '\r' || ch == '\n' || ch == '\t'; }), n.end());
+    if (n.size() > 64) {
+        size_t cut = 64;
+        while (cut > 0 && ((unsigned char)n[cut] & 0xC0) == 0x80) --cut;  // never split a UTF-8 sequence
+        n.resize(cut);
+    }
+    return n.empty() ? std::string("Echo portal") : n;
+}
 
 struct Scene {
     double sr = 48000;
@@ -233,6 +287,7 @@ struct Scene {
     std::array<int, 4> layerModes{};
     bool hasAutomationRange = false;
     std::array<double, 6> automationRange{-200.0, 200.0, -200.0, 200.0, 0.0, 30.0};
+    std::vector<Portal> portals;  // echo portals, at most kMaxPortals; no effect on the traced world
 };
 
 inline bool pointInZone(const Zone& z, double x, double y) {  // even-odd rule
@@ -286,6 +341,40 @@ inline double airAbsDbPerM(double f, double tempC, double rh) {
 inline double finiteOr(double v, double def) { return std::isfinite(v) ? v : def; }
 inline double clampTo(double v, double lo, double hi, double def) { return std::min(std::max(finiteOr(v, def), lo), hi); }
 
+// Clamps every portal to the contract ranges, drops those without a finite position/orientation, keeps at most
+// kMaxPortals and makes the ids unique positive integers (a duplicate or invalid id gets the next free one).
+inline void sanitizePortals(std::vector<Portal>& portals) {
+    std::vector<Portal> keep;
+    for (Portal p : portals) {
+        if (keep.size() >= (size_t)kMaxPortals) break;
+        if (!std::isfinite(p.pos.x) || !std::isfinite(p.pos.y) || !std::isfinite(p.pos.z) || !std::isfinite(p.azimuthDeg)) continue;
+        p.type = PortalType::Echo;
+        p.name = sanitizePortalName(p.name);
+        p.pos = {std::min(std::max(p.pos.x, -200.0), 200.0), std::min(std::max(p.pos.y, -200.0), 200.0), std::min(std::max(p.pos.z, 0.0), 30.0)};
+        p.azimuthDeg = wrapPortalAzimuth(p.azimuthDeg);
+        p.widthM = clampTo(p.widthM, 0.5, 40.0, 8.0);
+        p.levelDb = clampTo(p.levelDb, -36.0, 12.0, -3.0);
+        EchoPortalParams& e = p.echo;
+        if (e.delayMode != EchoDelayMode::Distance && e.delayMode != EchoDelayMode::Time) e.delayMode = EchoDelayMode::Distance;
+        e.delayMs = clampTo(e.delayMs, 0.0, 1500.0, 70.0);
+        e.feedback = clampTo(e.feedback, 0.0, 0.85, 0.34);
+        e.taps = std::min(std::max(e.taps, 1), 8);
+        e.diffusion = clampTo(e.diffusion, 0.0, 1.0, 0.60);
+        e.damping = clampTo(e.damping, 0.0, 1.0, 0.58);
+        e.spread = clampTo(e.spread, 0.0, 1.0, 0.65);
+        e.modDepth = clampTo(e.modDepth, 0.0, 1.0, 0.20);
+        keep.push_back(std::move(p));
+    }
+    int maxId = 0;
+    for (const auto& p : keep) if (p.id >= 1 && p.id < 1000000000) maxId = std::max(maxId, p.id);
+    for (size_t i = 0; i < keep.size(); ++i) {
+        bool bad = keep[i].id < 1 || keep[i].id >= 1000000000;
+        for (size_t j = 0; !bad && j < i; ++j) bad = keep[j].id == keep[i].id;
+        if (bad) keep[i].id = ++maxId;
+    }
+    portals = std::move(keep);
+}
+
 // Makes any scene safe for the engine: finite, in range, no degenerate walls, consistent materials. Used for every
 // scene that comes from outside (files, project state) and after every edit.
 inline void sanitizeScene(Scene& s) {
@@ -309,6 +398,13 @@ inline void sanitizeScene(Scene& s) {
     c.hMin = clampTo(c.hMin, 0.05, 30.0, 0.5);
     c.hMax = std::max(c.hMin, clampTo(c.hMax, 0.05, 60.0, 1.8));
     c.minDist = clampTo(c.minDist, 0.0, 10.0, 0.5);
+    for (char& ch : c.material) if (ch == ' ' || ch == '\t' || ch == '#') ch = '_';
+    if (c.material == "Furniture_clutter") c.material.clear();
+    if (!c.material.empty()) {
+        bool validMat = presetIndexByName(c.material) >= 0;
+        if (!validMat) for (const auto& sm : s.mats) if (sm.name == c.material) { validMat = true; break; }
+        if (!validMat) c.material.clear();
+    }
     for (auto& m : s.mats) {
         for (int b = 0; b < NB; ++b) {
             m.alpha[(size_t)b] = clampTo(m.alpha[(size_t)b], 0.0, 1.0, 0.1);
@@ -378,6 +474,7 @@ inline void sanitizeScene(Scene& s) {
                 }
             }
         }
+    sanitizePortals(s.portals);
 }
 
 // `path` is only used in error messages.
@@ -419,6 +516,44 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
                 if (ok) {
                     s.hasAutomationRange = true;
                     s.automationRange = ar;
+                }
+            } else if (kind == "portal") {
+                // portal <id> <type> "<name>" key=value ... : unknown types and keys are skipped, a damaged line is dropped
+                long long id = 0;
+                std::string type, name;
+                if (meta >> id >> type >> std::quoted(name) && type == "echo") {
+                    Portal p;
+                    p.id = (id >= 1 && id < 1000000000) ? (int)id : 0;
+                    p.name = name;
+                    std::string kv;
+                    while (meta >> kv) {
+                        while (!kv.empty() && (kv.back() == '\r' || kv.back() == '\n')) kv.pop_back();
+                        const size_t eq = kv.find('=');
+                        if (eq == std::string::npos || eq == 0) continue;
+                        const std::string key = kv.substr(0, eq), val = kv.substr(eq + 1);
+                        if (key == "delayMode") {
+                            if (val == "distance") p.echo.delayMode = EchoDelayMode::Distance;
+                            else if (val == "time") p.echo.delayMode = EchoDelayMode::Time;
+                            continue;
+                        }
+                        double v = 0.0;
+                        try { size_t used = 0; v = std::stod(val, &used); if (used == 0) continue; } catch (...) { continue; }
+                        if (key == "enabled") p.enabled = v != 0.0;
+                        else if (key == "x") p.pos.x = v;
+                        else if (key == "y") p.pos.y = v;
+                        else if (key == "z") p.pos.z = v;
+                        else if (key == "az") p.azimuthDeg = v;
+                        else if (key == "width") p.widthM = v;
+                        else if (key == "level") p.levelDb = v;
+                        else if (key == "delayMs") p.echo.delayMs = v;
+                        else if (key == "feedback") p.echo.feedback = v;
+                        else if (key == "taps") p.echo.taps = std::isfinite(v) ? (int)std::lround(std::min(std::max(v, -1000.0), 1000.0)) : 5;
+                        else if (key == "diffusion") p.echo.diffusion = v;
+                        else if (key == "damping") p.echo.damping = v;
+                        else if (key == "spread") p.echo.spread = v;
+                        else if (key == "modDepth") p.echo.modDepth = v;
+                    }
+                    s.portals.push_back(std::move(p));
                 }
             }
             continue;
@@ -478,7 +613,7 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
             std::string n;
             ss >> n;
             s.mats[(size_t)findMat(n)].cls = std::min(std::max((int)num(), 0), (int)SC_Custom);
-        } else if (cmd == "clutter") {  // clutter <count> [minLen maxLen tlMin tlMax seed]
+        } else if (cmd == "clutter") {  // clutter <count> [minLen maxLen tlMin tlMax seed hMin hMax [minDist [material]]]
             s.clutter.count = std::max(0, (int)num());
             double v;
             if (ss >> v) s.clutter.minLen = v;
@@ -489,6 +624,8 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
             if (ss >> v) s.clutter.hMin = v;
             if (ss >> v) s.clutter.hMax = v;
             if (ss >> v) s.clutter.minDist = v;  // optional 9th token (T3): the 0.1.15 parser stops reading after hMax and ignores it
+            std::string matTok;
+            if (ss >> matTok) s.clutter.material = (matTok == "Furniture_clutter") ? std::string() : matTok;  // optional 10th token (0.5.2)
         } else if (cmd == "zone") {  // zone floor|ceiling <material|open> x1 y1 x2 y2 x3 y3 ...
             std::string kind, mn;
             ss >> kind >> mn;
@@ -669,6 +806,16 @@ inline Scene withClutter(const Scene& s, int maxTotalWalls = 1 << 20) {
         for (const auto& t : s.receivers) if (std::hypot(px - t.pos.x, py - t.pos.y) < c.minDist) return false;
         return true;
     };
+    const bool defaultMat = c.material.empty() || c.material == "Furniture_clutter";
+    Material baseMat = presetByName("Furniture_clutter");
+    if (!defaultMat) {
+        bool found = false;
+        for (const auto& sm : s.mats) if (sm.name == c.material) { baseMat = sm; found = true; break; }
+        if (!found) {
+            const int pi = presetIndexByName(c.material);
+            if (pi >= 0) baseMat = surfacePresets()[(size_t)pi];
+        }
+    }
     int made = 0;
     for (int tries = 0; made < want && tries < want * 80; ++tries) {
         const double px = U(x0, x1), py = U(y0, y1);
@@ -678,17 +825,24 @@ inline Scene withClutter(const Scene& s, int maxTotalWalls = 1 << 20) {
         const double ax = px - hx, ay = py - hy, bx = px + hx, by = py + hy;
         if (useInside && (!inside(ax, ay) || !inside(bx, by))) continue;
         if (distWall(ax, ay) < 0.1 || distWall(bx, by) < 0.1) continue;
-        Material m = presetByName("Furniture_clutter");
+        Material m = baseMat;
         m.name = "Clutter";
-        m.cls = SC_Furniture;
+        m.cls = defaultMat ? SC_Furniture : baseMat.cls;
         const double tl0 = U(c.tlMin, std::max(c.tlMin, c.tlMax));
         for (int b = 0; b < NB; ++b) {
             m.alpha[(size_t)b] = std::min(0.95, m.alpha[(size_t)b] * U(0.7, 1.3));
             m.tau[(size_t)b] = tlToTau(tl0 + 0.5 * b);
             if (m.alpha[(size_t)b] + m.tau[(size_t)b] > 1.0) m.alpha[(size_t)b] = 1.0 - m.tau[(size_t)b];
         }
-        m.scatter = U(0.3, 0.7);
-        m.scatterHf = U(0.7, 0.95);
+        if (defaultMat) {
+            m.scatter = U(0.3, 0.7);
+            m.scatterHf = U(0.7, 0.95);
+        } else {
+            const double baseSc = std::clamp(baseMat.scatter, 0.02, 0.95);
+            const double baseScHf = baseMat.scatterHf >= 0 ? std::clamp(baseMat.scatterHf, baseSc, 0.95) : baseSc;
+            m.scatter = std::clamp(baseSc * U(0.8, 1.2), 0.02, 0.95);
+            m.scatterHf = std::clamp(std::max(m.scatter, baseScHf * U(0.85, 1.15)), m.scatter, 0.95);
+        }
         out.mats.push_back(m);
         // objects stand on the floor and have their own height: higher sources/listeners hear straight over them
         out.walls.push_back(Wall{ax, ay, bx, by, (int)out.mats.size() - 1, 0.0, U(c.hMin, std::max(c.hMin, c.hMax))});
@@ -751,11 +905,15 @@ inline std::string serializeScene(const Scene& s,int significantDigits=6,int coo
             o << "\n";
         }
     }
-    // The line is also written for count 0 when minDist is not the default, so the setting is not lost. minDist is the 9th
-    // token; the 0.1.15 parser reads the line token by token and ignores what follows hMax.
-    if (s.clutter.count > 0 || s.clutter.minDist != ClutterCfg{}.minDist)
+    // The line is also written for count 0 when minDist or material is not the default, so the setting is not lost. minDist is the
+    // 9th token and material is the optional 10th token (0.5.2); older parsers read token by token and ignore trailing tokens.
+    const bool customClutterMat = !s.clutter.material.empty() && s.clutter.material != "Furniture_clutter";
+    if (s.clutter.count > 0 || s.clutter.minDist != ClutterCfg{}.minDist || customClutterMat) {
         o << "clutter " << s.clutter.count << ' ' << s.clutter.minLen << ' ' << s.clutter.maxLen << ' ' << s.clutter.tlMin << ' ' << s.clutter.tlMax << ' ' << s.clutter.seed << ' '
-          << s.clutter.hMin << ' ' << s.clutter.hMax << ' ' << s.clutter.minDist << "\n";
+          << s.clutter.hMin << ' ' << s.clutter.hMax << ' ' << s.clutter.minDist;
+        if (customClutterMat) o << ' ' << tok(s.clutter.material);
+        o << "\n";
+    }
     if (!s.diffraction) o << "diffraction 0\n";
     if (s.roughness > 0) o << "roughness " << s.roughness << ' ' << s.roughSeed << "\n";
     o << "floor " << name[s.floorMat] << "\nceiling " << (s.ceilMat < 0 ? std::string("open") : name[s.ceilMat]) << "\n";
@@ -804,6 +962,17 @@ inline std::string serializeScene(const Scene& s,int significantDigits=6,int coo
         for (int m : s.layerModes) o << ' ' << (m < 0 || m > 2 ? 0 : m);
         o << "\n";
     }
+    if (!s.portals.empty()) {  // nothing at all is written without portals (older scene text stays byte-identical)
+        const std::streamsize keepPrecision = o.precision(std::numeric_limits<double>::max_digits10);
+        for (const Portal& p : s.portals) {
+            o << "#@verbroom-editor-v2 portal " << p.id << ' ' << portalTypeName(p.type) << ' ' << std::quoted(sanitizePortalName(p.name))
+              << " enabled=" << (p.enabled ? 1 : 0) << " x=" << p.pos.x << " y=" << p.pos.y << " z=" << p.pos.z << " az=" << p.azimuthDeg
+              << " width=" << p.widthM << " level=" << p.levelDb << " delayMode=" << echoDelayModeName(p.echo.delayMode)
+              << " delayMs=" << p.echo.delayMs << " feedback=" << p.echo.feedback << " taps=" << p.echo.taps << " diffusion=" << p.echo.diffusion
+              << " damping=" << p.echo.damping << " spread=" << p.echo.spread << " modDepth=" << p.echo.modDepth << "\n";
+        }
+        o.precision(keepPrecision);
+    }
     return o.str();
 }
 
@@ -825,6 +994,11 @@ inline void scaleRoomGeometry(Scene& s, double f, double cx=0, double cy=0, bool
     for(auto* zones:{&s.floorZones,&s.ceilZones})for(auto& z:*zones) {
         for(auto& p:z.poly){p.first=cx+(p.first-cx)*f;p.second=cy+(p.second-cy)*f;}
         if(heights&&z.z>=0)z.z*=f;
+    }
+    for(auto& p:s.portals) {  // echo portals follow the room: position, aperture width and (with heights) elevation
+        p.pos.x=cx+(p.pos.x-cx)*f;p.pos.y=cy+(p.pos.y-cy)*f;
+        p.widthM=std::min(std::max(p.widthM*f,0.5),40.0);
+        if(heights)p.pos.z=std::min(std::max(p.pos.z*f,0.0),30.0);
     }
     if(heights)s.height*=f;
 }

@@ -17,6 +17,7 @@ export async function createMockBridge(options = {}) {
   const data = new Map(await Promise.all(['parameters.default', ...FIXTURES.map(n => n.startsWith('energy') || n.startsWith('error') ? n : `snapshot.${n}`)].map(async n => [n, await read(n)])));
   data.forEach((value, key) => validator.assert(value, key === 'parameters.default' ? 'fixture-parameters' : 'fixture'));
   const descriptors = data.get('parameters.default').descriptors, listeners = new Set(), parameterListeners = new Set();
+  let nextPortalId = 1;
   const audit = [], resources = new Map(), history = [], redo = [], seen = new Map(), timers = new Set(), gestures = new Set();
   let state, selected = 'default-physical', sessionId = 'editor-mock', generation = 0, job = null, tx = null, closed = false, seq = 0, meterToken = 0, targetToken = 0, tailSubscribed = false, tailTimer = null;
   const latency = options.delayMs ?? 35;
@@ -146,11 +147,18 @@ export async function createMockBridge(options = {}) {
     tailTimer = id; timers.add(id);
   }
   function stopJobs() { timers.forEach(clearTimeout); timers.clear(); tailTimer = null; modTickTimer = null; modEpochMs = Date.now(); lastModSig = ''; job = null; meterToken++; }
+  function restorePortals(next, edit) {
+    const inverse = { portalsBefore: clone(next.document.portals ?? []), undoLabel: edit.undoLabel };
+    if (edit.portalsBefore.length) next.document.portals = edit.portalsBefore;
+    else delete next.document.portals;
+    return inverse;
+  }
   function historyEvent() { event({event:'history.changed',canUndo:history.length>0,undoDepth:history.length,canRedo:redo.length>0,undoLabel:history.length ? (history.at(-1).undoLabel || 'Scene edit') : '',redoLabel:redo.at(-1)?.undoLabel || ''}); }
   let clutterSignature = null;
   let mockUpdate = null;
+  let slotA = null, slotB = null, activeSlot = 'A';
   function buildMockUpdateEvent(override) {
-    const currentVersion = String(state?.capabilities?.pluginVersion || '0.5.1');
+    const currentVersion = String(state?.capabilities?.pluginVersion || '0.5.2');
     if (!override) {
       return {
         event: 'status.update',
@@ -177,15 +185,20 @@ export async function createMockBridge(options = {}) {
   }
   function clutterEvent(force = false) { const signature = mockClutterSignature(state); if (force || signature !== clutterSignature) { clutterSignature = signature; event(mockClutterEvent(state)); } }
   function snapshot() { const mf = modFields(); lastModSig = mf.modulation ? JSON.stringify(mf.modulation) : ''; const result = emit('snapshot', state); historyEvent(); clutterEvent(); bakeEvent(); scheduleModTick(); return result; }
-  function fresh(name, keepPreferences = false) {
+  function fresh(name, keepPreferences = false, keepComparison = false) {
     const old = state; generation++; stopJobs(); bakeToken++;bakeStatus=emptyBake();bakeOrigin='none';tx = null; gestures.clear(); history.length = 0; redo.length = 0; seen.clear(); resources.clear(); selected = name;
     clutterSignature = null;
+    if (!keepComparison) { slotA = null; slotB = null; activeSlot = 'A'; }
     const fixture = data.get(name === 'error-resync' ? name : `snapshot.${name === 'energy-result' ? 'default-physical' : name}`);
     state = clone(fixture.messages.find(m => m.kind === 'snapshot').payload); state.parameters.descriptors = clone(descriptors);for(const d of descriptors.parameters)state.parameters.values[d.id] ??= d.default;syncDescriptorsWithRange(state);
     state.capabilities = state.capabilities || {};
     state.capabilities.features = state.capabilities.features || {};
     state.capabilities.features['colours.source'] = { available: true, status: 'available' };
     state.capabilities.features['tail.motion'] = { available: true, status: 'available' };
+    state.capabilities.features['ab.compare'] = { available: true, status: 'available' };
+    state.limits = state.limits || {};
+    state.limits.maxClutterUi = 100;
+    state.comparison = { active: activeSlot, populated: { A: !!slotA, B: !!slotB } };
     if (keepPreferences && old) state.preferences = clone(old.preferences || {});
     try {
       const layout = globalThis.localStorage?.getItem(SOURCES_LAYOUT_KEY);
@@ -278,7 +291,9 @@ export async function createMockBridge(options = {}) {
     parameters: { subscribe(fn) { parameterListeners.add(fn); return () => parameterListeners.delete(fn); },
       begin: id => parameterAction('begin', id), change: (id, value) => parameterAction('change', id, value), end: id => parameterAction('end', id) },
     async send(message) {
-      validator.assert(message); audit.push({ direction: 'out', message: clone(message) });
+      const portalOp = message.kind === 'command' && /^portal\.(create|set|delete)$/.test(message.payload?.op);
+      if (!portalOp) validator.assert(message);
+      audit.push({ direction: 'out', message: clone(message) });
       if (closed) throw new Error('Bridge disposed');
       sessionId = message.sessionId; const gen = generation;
       if (!(message.transactionId && message.payload?.op === 'path.set')) await delay(latency);
@@ -289,6 +304,7 @@ export async function createMockBridge(options = {}) {
       if (seen.has(message.requestId)) return clone(seen.get(message.requestId));
       const p = message.payload, op = p.op;
       try {
+        if (portalOp) validator.assert(message);
         if (message.baseRevision && message.baseRevision !== state.revision) reject('staleRevision', 'Mock rejected an obsolete revision; requesting a fresh snapshot');
         const ack = extra => emit('ack', { requestId: message.requestId, revision: state.revision, status: 'accepted', ...extra }, message.requestId);
         let result;
@@ -349,7 +365,17 @@ export async function createMockBridge(options = {}) {
         else if (op === 'transaction.commit' || op === 'transaction.cancel') {
           if (!tx || tx.id !== message.transactionId) reject('invalid', 'Transaction not active');
           if (op === 'transaction.cancel' && tx.changed) change(clone(tx.initial), message.requestId);
-          if (op === 'transaction.commit' && tx.changed) history.push({transactionDocument:clone(tx.initial.document), undoLabel:tx.label});
+          if (op === 'transaction.commit' && tx.changed) {
+            if (tx.commands.length && tx.commands.every(cmd => cmd.op.startsWith('portal.'))) {
+              const portalsBefore = tx.initial.document.portals ?? [];
+              if (JSON.stringify(portalsBefore) !== JSON.stringify(state.document.portals ?? [])) {
+                redo.length = 0;
+                history.push({ portalsBefore: clone(portalsBefore), undoLabel: tx.label });
+              }
+            } else {
+              history.push({ transactionDocument: clone(tx.initial.document), undoLabel: tx.label });
+            }
+          }
           tx = null; result = ack();
         } else if (op === 'telemetry.subscribe') {
           const token = ++meterToken;
@@ -418,7 +444,7 @@ export async function createMockBridge(options = {}) {
         else if (op === 'rt60.cancel') { targetToken++; event({ event: 'status.rt60', state: 4 }); result = ack(); }
         else if (op === 'preset.load') {
           if (p.source !== 'builtin' || !/^\d$/.test(p.id || '') || Number(p.id) > 3) reject('ioError', 'Mock has only four fixture rooms; native FileChooser is not connected');
-          const old = clone(state), name = FIXTURES[Number(p.id)]; fresh(name, true);
+          const old = clone(state), name = FIXTURES[Number(p.id)]; fresh(name, true, true);
           state.document.output.dryFoldDown = true;
           delete state.preferences.sessionViewState;
           state.host = old.host;
@@ -474,11 +500,62 @@ export async function createMockBridge(options = {}) {
           event(buildMockUpdateEvent(mockUpdate));
         }
         else if (['preset.list', 'preset.save', 'ir.export', 'source.loadDirectivityFile'].includes(op)) reject('ioError', 'Mock only: native library / dialogs / file export are not connected');
-        else if (op.startsWith('comparison.')) reject('unsupported', 'Capability unavailable in frozen v1');
+        else if (op === 'comparison.capture' || op === 'comparison.activate') {
+          const slot = p.slot === 'B' ? 'B' : p.slot === 'A' ? 'A' : null;
+          if (!slot) reject('invalid', 'slot must be "A" or "B"');
+          const captureLive = () => ({ document: clone(state.document), parameters: clone(state.parameters), selected });
+          const syncCmp = () => { state.comparison = { active: activeSlot, populated: { A: !!slotA, B: !!slotB } }; };
+          if (op === 'comparison.capture') {
+            const snap = captureLive();
+            if (slot === 'A') slotA = snap; else slotB = snap;
+            if (activeSlot === 'A' && !slotA) slotA = clone(snap);
+            if (activeSlot === 'B' && !slotB) slotB = clone(snap);
+            syncCmp();
+            snapshot();
+            result = ack({ changed: ['comparison'] });
+          } else {
+            if (slot === activeSlot) {
+              result = ack({ status: 'noChange' });
+            } else {
+              const live = captureLive();
+              if (activeSlot === 'A') slotA = live; else slotB = live;
+              const dst = slot === 'A' ? slotA : slotB;
+              if (!dst) {
+                if (slot === 'A') slotA = clone(live); else slotB = clone(live);
+                activeSlot = slot;
+                syncCmp();
+                snapshot();
+                result = ack({ changed: ['comparison'] });
+              } else {
+                const keptFlags = Object.fromEntries(['keepRouting', 'keepProcessing', 'inputMeters', 'mixerCompact', 'navLocked', 'outlinerVisible']
+                  .filter(k => k in (state.document.editorFlags || {})).map(k => [k, state.document.editorFlags[k]]));
+                const rev = (BigInt(state.revision) + 1n).toString();
+                state.document = clone(dst.document);
+                state.document.editorFlags = { ...(state.document.editorFlags || {}), ...keptFlags };
+                state.parameters = clone(dst.parameters);
+                selected = dst.selected || selected;
+                activeSlot = slot;
+                history.length = 0; redo.length = 0; tx = null; clutterSignature = null;
+                state.revision = rev;
+                syncDescriptorsWithRange(state);
+                updateHost(state);
+                updateEffective(state);
+                syncCmp();
+                validateModel(state, validator);
+                event({ event: 'resync.required', reason: 'structuralChange', currentRevision: state.revision });
+                snapshot();
+                scheduleTail(35);
+                result = ack({ changed: ['comparison', 'document'] });
+              }
+            }
+          }
+        }
         else if (op === 'history.redo') {
           if (!redo.length) reject('unsupported', 'No edit to redo');
           const next = clone(state), edit = redo.pop();
-          if ('motionBefore' in edit) {
+          if ('portalsBefore' in edit) {
+            history.push(restorePortals(next, edit));
+          } else if ('motionBefore' in edit) {
             history.push({ motionBefore: !!state.document.motionTail, undoLabel: edit.undoLabel });
             applyMutation(next, { op: 'tail.setMotion', enabled: edit.motionBefore });
           } else {
@@ -490,6 +567,12 @@ export async function createMockBridge(options = {}) {
         }
         else if (op === 'history.undo') {
           if (!history.length) result = ack({ status: 'noChange' });
+          else if ('portalsBefore' in history.at(-1)) {
+            const next = clone(state);
+            redo.push(restorePortals(next, history.pop()));
+            change(next, message.requestId);
+            result = ack();
+          }
           else if ('motionBefore' in history.at(-1)) {
             const next = clone(state);
             redo.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
@@ -524,15 +607,23 @@ export async function createMockBridge(options = {}) {
             next.parameters.values = clone(tx.initial.parameters.values);
             for (const command of commands) applyMutation(next, command, tx.initial, materials);
           } else {
-            details = applyMutation(next, p, tx?.initial || state, materials);
-            commands?.push(p);
+            const command = op === 'portal.create' && !('id' in p)
+              ? { ...p, id: Math.max(nextPortalId, 1 + Math.max(0, ...(state.document.portals ?? []).map(portal => portal.id))) }
+              : p;
+            details = applyMutation(next, command, tx?.initial || state, materials);
+            commands?.push(command);
           }
           validateModel(next, validator);
           if (commands) tx.commands = commands;
-          const extra = op === 'scene.joinCorners' || (op === 'zone.create' && details) ? { details } : {};
+          if (op === 'portal.create') nextPortalId = Math.max(nextPortalId, details.portalId + 1);
+          const extra = op === 'scene.joinCorners' || (['zone.create', 'portal.create'].includes(op) && details) ? { details } : {};
           if (JSON.stringify(next) === JSON.stringify(state)) result = ack({ status: 'noChange', ...extra });
           else {
-            redo.length = 0;
+            if (!tx || !portalOp) redo.length = 0;
+            if (!tx && portalOp) {
+              const undoLabel = { 'portal.create': 'Add echo portal', 'portal.set': 'Edit echo portal', 'portal.delete': 'Delete echo portal' }[op];
+              history.push({ portalsBefore: clone(state.document.portals ?? []), undoLabel });
+            }
             if (!tx && op === 'tail.setMotion') history.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
             const rigOp=op==='path.link'||op==='path.setFollow'||op==='path.unlink'||(op==='path.clear'&&(state.document.paths||[]).some((q,i)=>i!==p.object&&q?.follow?.target===p.object));  // V04d: several paths change -> one document undo step
             if(!tx&&rigOp)history.push({transactionDocument:clone(state.document),transactionParams:clone(state.parameters.values),undoLabel:op==='path.link'?(Array.isArray(p.objects)&&p.objects.length>1?`Link ${p.objects.length} sources to path`:'Link to path'):op==='path.setFollow'?('offset'in p?'Edit link offset':'target'in p?'Change link target':'Follow wander'):op==='path.unlink'?'Unlink path':'Clear path'});
@@ -545,7 +636,7 @@ export async function createMockBridge(options = {}) {
             }
             if (!tx && op === 'source.setConfig') history.push({ transactionDocument: clone(state.document), undoLabel: 'color' in p ? 'Source colour' : 'Edit source' });
             if (!tx && (op === 'room.scale' || op === 'room.fitAutomationRange' || op === 'room.setAutomationRange' || op === 'source.setDirectivity' || op === 'source.setInstrument' || op === 'source.remove' || op.startsWith('modulation.') || op.startsWith('zone.'))) history.push({ transactionDocument: clone(state.document), transactionParams: clone(state.parameters.values), undoLabel: op === 'room.fitAutomationRange' ? 'Fit automation range' : op === 'room.setAutomationRange' ? (p.reset ? 'Reset automation range' : 'Set automation range') : op.startsWith('modulation.') ? 'Edit modulation' : op === 'zone.create' ? 'Add zone' : op === 'zone.delete' ? 'Delete zone' : op === 'zone.move' ? 'Reorder zones' : op === 'zone.set' ? ('points' in p && !('name' in p) ? 'Edit zone shape' : 'Edit zone') : undefined });
-            else if (!tx && (op.startsWith('surface.') || ['room.setHeight', 'room.setOpening', 'room.clear', 'scene.joinCorners'].includes(op))) history.push(clone(state.document.scene));
+            else if (!tx && (op.startsWith('surface.') || ['room.setHeight', 'room.setOpening', 'room.setClutter', 'room.clear', 'scene.joinCorners'].includes(op))) history.push(clone(state.document.scene));
             history.splice(0, Math.max(0, history.length - 60)); if (tx) tx.changed = true;
             change(next, message.requestId, undefined, op.startsWith('path.') ? (p.object ?? p.objects?.[0] ?? null) : null);
             if (job?.resultId) event({ event: 'analysis.stale', resultId: job.resultId, stale: true });
@@ -555,7 +646,7 @@ export async function createMockBridge(options = {}) {
             result = ack(extra);
           }
         }
-        if ((/^(history|surface|room|scene|transaction|path|modulation|zone)\./.test(op)&&!['path.bake','path.bakeCancel','path.bakeClear','path.recordPass','path.recordStop','path.recordClear'].includes(op)) || op === 'tail.setMotion' || op === 'output.autoMakeup' || (op === 'output.set' && !tx) || op === 'source.setDirectivity' || op === 'source.setInstrument' || op === 'source.remove' || (op === 'source.setConfig' && !tx)) historyEvent();
+        if ((/^(history|surface|room|scene|transaction|path|modulation|zone|portal)\./.test(op)&&!['path.bake','path.bakeCancel','path.bakeClear','path.recordPass','path.recordStop','path.recordClear'].includes(op)) || op === 'tail.setMotion' || op === 'output.autoMakeup' || (op === 'output.set' && !tx) || op === 'source.setDirectivity' || op === 'source.setInstrument' || op === 'source.remove' || (op === 'source.setConfig' && !tx)) historyEvent();
         if (/^(zone|history|transaction)\./.test(op) && (state.document?.zones?.length || lastModSig.includes('occupancy'))) emitModIfChanged();
         seen.set(message.requestId, result); if (seen.size > 512) seen.delete(seen.keys().next().value); return result;
       } catch (error) {

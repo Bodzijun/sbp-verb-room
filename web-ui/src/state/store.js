@@ -4,10 +4,14 @@ export function createStore(bridge) {
   const listeners = new Set(), sessionId = `web-${Date.now()}-${Math.random().toString(36).slice(2)}`, transactions = new Map();
   let state = null, serial = 0, queue = Promise.resolve(), ready = false, epoch = 0, queued = 0;
   let telemetry = {}, error = null, cornerJoinResult = null;
-  const view = { page: 'main', tab: 'decay', projection: 'plan', selection: [], energy: false, rays: false, tool: 'move', snap: true, autoLink: true, bands: [true, true, true, true, true, true, true] };
+  const view = { page: 'main', tab: 'decay', projection: 'plan', selection: [], portalEdit: null, energy: false, rays: false, tool: 'move', snap: true, autoLink: true, bands: [true, true, true, true, true, true, true] };
   const persistedViewState = v => {
-    const { pathOldGhost, pathShapePreview, pathShapeLast, pathPointsOpen, ...rest } = clone(v);
+    const { pathOldGhost, pathShapePreview, pathShapeLast, pathPointsOpen, portalEdit, ...rest } = clone(v);
     return rest;
+  };
+  const clearMissingPortal = () => {
+    if (view.portalEdit != null && !state?.document.portals?.some(portal => portal.id === view.portalEdit))
+      view.portalEdit = null;
   };
   const notify = reason => listeners.forEach(fn => fn({ state, telemetry, error, ready, view, reason }));
   let resyncPending = false;
@@ -29,6 +33,7 @@ export function createStore(bridge) {
       }
       state = freeze(clone(p)); ready = true;
       if (first && p.preferences?.sessionViewState) Object.assign(view, persistedViewState(p.preferences.sessionViewState));
+      clearMissingPortal();
       notify('snapshot');
     } else if (message.kind === 'patch') {
       if (!state || p.fromRevision !== state.revision) { resync(); return; }
@@ -40,7 +45,7 @@ export function createStore(bridge) {
         if (op.op === 'remove') { if (Array.isArray(parent)) parent.splice(Number(key), 1); else delete parent[key]; }
         else parent[key] = clone(op.value);
       }
-      next.revision = p.toRevision; state = freeze(next); notify('patch');
+      next.revision = p.toRevision; state = freeze(next); clearMissingPortal(); notify('patch');
     } else if (message.kind === 'error') { error = p; if (p.resync) resync(); notify('error'); }
     else if (message.kind === 'event') {
       if (p.event === 'resync.required') { view.selection = []; resync(); }
@@ -151,7 +156,10 @@ export function createStore(bridge) {
         );
         if (!stillSelected) patch.pathOldGhost = null;
       }
+      if (patch.portalEdit != null) patch.zoneEdit = null;
+      if (patch.zoneEdit != null || patch.selection?.length || (patch.tool && patch.tool !== 'move')) patch.portalEdit = null;
       Object.assign(view, patch);
+      clearMissingPortal();
       // Sticky ray source: clearing the selection (orbit, click on empty space, selecting the listener) keeps the rays of the last selected source.
       const selectedSource=view.selection.find(s=>s.kind==='source'), raySourceChanged=!!selectedSource&&selectedSource.index!==store.raySource;
       if(selectedSource)store.raySource=selectedSource.index;
@@ -164,10 +172,13 @@ export function createStore(bridge) {
       if (layerModes) for (const [key, mode] of Object.entries(layerModes)) reply = await store.command({ op: 'layers.set', layer: ['walls','floors','ceilings','plates'].indexOf(key), mode });
       return reply;
     },
-    recover(error) {
+    recover(err) {
       for(const [id,tx] of transactions)if(tx.open)store.command({op:'transaction.cancel'},id);
-      view.selection=[];view.pathOldGhost=null;notify('transactionfailed');
-      store.command({op:'session.setViewState',viewState:persistedViewState(view)});
+      view.pathOldGhost=null;
+      const resetSelection = !err || err.resync || err.code === 'internal' || err instanceof Error;
+      if (resetSelection) view.selection=[];
+      notify('transactionfailed');
+      if (resetSelection) store.command({op:'session.setViewState',viewState:persistedViewState(view)});
     },
     clearError() { error = null; notify('dismiss'); },
     async fixture(name) { epoch++; ready = false; telemetry = {}; error = null; view.selection = []; view.camera = null; await bridge.selectFixture(name); await store.command({ op: 'telemetry.subscribe', topics: ['meters', 'tail', 'status', 'analysis'] }); },

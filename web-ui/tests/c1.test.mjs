@@ -13,6 +13,7 @@ import {
   normalizeSourceColor,
   contrastTextColour,
   sourceStripColour,
+  sourceResolvedHex,
   sourceMarkerColour,
   sourceLabelColour
 } from '../src/viewport/colour.js';
@@ -62,6 +63,16 @@ test('C1 colour helpers: palette, normalization, contrast, markers, labels, time
   assert.equal(sourceLabelColour({ color: '#4fb074' }, roles), '#4fb074');
   // Unreadable dark colour falls back to theme label colour
   assert.equal(sourceLabelColour({ color: '#050505' }, roles), roles.labels);
+
+  const automatic = sourceResolvedHex({}, 1);
+  assert.equal(sourceMarkerColour({}, roles, 1, true), automatic);
+  assert.equal(sourceLabelColour({}, roles, 1, true), automatic);
+  assert.equal(sourceLabelColour({}, { ...roles, background: automatic }, 1, true), roles.labels);
+  for (const useSourceColours of [false, true]) {
+    const source = { color: '#4FB074' };
+    assert.equal(sourceMarkerColour(source, roles, 1, useSourceColours), '#4fb074');
+    assert.equal(sourceLabelColour(source, roles, 1, useSourceColours), '#4fb074');
+  }
 
   assert.equal(objectColour(0), 'var(--strip-0, #d9a05b)');
   const state = {

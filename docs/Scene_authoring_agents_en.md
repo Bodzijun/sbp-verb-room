@@ -80,7 +80,7 @@ diffraction 1
 clutter 12 0.4 1.6 2 10 123 0.5 1.8 0.5
 ```
 
-The `clutter` line is `count minLen maxLen tlMin tlMax seed hMin hMax [minDist]`. The last token, `minDist` (minimum distance from sources and receivers, metres, default 0.5), is optional: older files without it load exactly as before, and the 0.1.15 parser reads the line token by token and simply ignores the extra one. The plug-in also writes the line for `count 0` when `minDist` is not 0.5.
+The `clutter` line is `count minLen maxLen tlMin tlMax seed hMin hMax [minDist [materialName]]`. Supported UI/authoring ranges are `count` `0..100`, `hMin` `0.1..20 m`, and `hMax` `0.2..25 m`. Token 9 (`minDist`, minimum clearance from sources and receivers in metres, default `0.5`) and token 10 (`materialName`, omitted when default `Furniture_clutter`; e.g. `Tree_bark` for bark) are optional: older files without them load exactly as before, and the `.txt` parser ignores extra unknown tokens gracefully. The plug-in omits token 10 when using `Furniture_clutter` and writes the `clutter` line for `count 0` when `minDist` is not `0.5` or a non-default material is set.
 
 `source` and `receiver` take `NAME x y z azimuth pattern gainDb elevationDeg`; the final four numbers are optional. `pattern`: 0 = omni, 0.5 = cardioid, 1 = figure-8. `listener` takes `x y z yaw`. In the plug-in, output receivers are generated from the Output layout and listener position. The file's `receiver` coordinates are also used by the CLI and do not replace the plug-in's Output configuration.
 
@@ -146,3 +146,11 @@ Fields: type (`wall`, `floor-zone`, `ceiling-zone`, `floor`, `ceiling`), zero-ba
 These flags do not change acoustics: hidden does not mean an absent wall, and locked does not replace absorption. Do not remove geometry when hiding it. Surfaces retain their individual materials; Link only organizes them and enables joint movement. Use unique group names for independent constructions.
 
 `spatialDry` is a plug-in parameter, not a scene command. New instances enable it: the direct field stays positioned while Wet adds reflections/tail without duplicating direct sound. Older projects and format 1 presets retain the original bypass. Use format 2 for complete exchange of this mode, rather than partial XML.
+
+## 8. Outdoor and forest spaces
+
+Because generated clutter obstacles are scattered inside the room perimeter, outdoor and forest scenes should start from an open-sky perimeter rather than a small enclosed reflective box:
+
+- Use `ceiling open` (open sky / no ceiling) and enclose the clearing with a wide irregular polygon using high-absorption treeline wall materials (such as `Forest_treeline`) so early reflections from artificial walls/ceiling do not dominate.
+- Set floor absorption to natural terrain (`Soil`, `Grass`, or `Forest_meadow`, plus optional `floor_zone` patches), add optional high `ceil_zone` canopy plates (`Forest_canopy`) for overhead leaf scatter, and enable `clutter` with `materialName` set to `Tree_bark`, higher `count` (`0..100`), tall trunks (`hMin` up to `20 m`, `hMax` up to `25 m`), and `minDist` source clearance.
+- Reference the two built-in presets `Forest (open clearing)` and `Forest (dense canopy)` when authoring outdoor scenes.

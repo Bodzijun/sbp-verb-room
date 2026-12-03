@@ -35,7 +35,7 @@ bool eqSource(const SourceCfg& a, const SourceCfg& b) {
 }
 bool eqClutter(const verb::ClutterCfg& a, const verb::ClutterCfg& b) {
     return a.count == b.count && a.minLen == b.minLen && a.maxLen == b.maxLen && a.tlMin == b.tlMin && a.tlMax == b.tlMax && a.hMin == b.hMin
-           && a.hMax == b.hMax && a.minDist == b.minDist && a.seed == b.seed;
+           && a.hMax == b.hMax && a.minDist == b.minDist && a.seed == b.seed && a.material == b.material;
 }
 
 size_t matBytes(const verb::Material& m) { return sizeof(verb::Material) + m.name.capacity(); }
@@ -264,6 +264,7 @@ std::string Key::path() const {
     case KeyType::AutomationRange: return "document.scene.automationRange";
     case KeyType::Modulation: return "document.modulation";
     case KeyType::Zones: return "document.zones";
+    case KeyType::Portals: return "document.portals";
     case KeyType::Param: return "parameters." + id;
     }
     return {};
@@ -274,6 +275,7 @@ Model readModel(VerbProcessor& p) {
     for(int o=0;o<=kMaxSources;++o)m.paths[(size_t)o]=p.getMovementPath(o);
     m.modRoutes = p.getModulationRoutes();
     m.zones = p.getTriggerZones();
+    m.portals = p.getPortals();  // source of truth for portals; m.scene.portals (a copy of display.portals) is never diffed or applied
     m.scene = p.getDisplayScene();
     m.sources = p.getSources();
     m.output = p.getOutputCfg();
@@ -348,6 +350,8 @@ std::vector<KeyChange> diffModels(const Model& a, const Model& b) {
     for(int o=0;o<=kMaxSources;++o)if(!(a.paths[(size_t)o]==b.paths[(size_t)o])) {Key k;k.type=KeyType::Path;k.index=o;add(k,a.paths[(size_t)o],b.paths[(size_t)o],false);}
     if (a.modRoutes != b.modRoutes) { Key k; k.type = KeyType::Modulation; add(k, a.modRoutes, b.modRoutes, false); }
     if (a.zones != b.zones) { Key k; k.type = KeyType::Zones; add(k, a.zones, b.zones, false); }
+    // Portals produce audio (the engine adds their echo) but never change the traced world: applied by editScenePortals, never by editScene.
+    if (a.portals != b.portals) { Key k; k.type = KeyType::Portals; add(k, a.portals, b.portals, true); }
     return out;
 }
 
@@ -382,6 +386,7 @@ std::optional<Snap> captureKey(const Model& m, const Key& k) {
     case KeyType::AutomationRange: return Snap(m.automationRange);
     case KeyType::Modulation: return Snap(m.modRoutes);
     case KeyType::Zones: return Snap(m.zones);
+    case KeyType::Portals: return Snap(m.portals);
     case KeyType::Param: {
         auto it = m.params.find(k.id);
         if (it == m.params.end()) return std::nullopt;
@@ -419,6 +424,7 @@ bool snapsEqual(const Snap& a, const Snap& b) {
     if (auto* x = std::get_if<MovementPath>(&a)) return *x==std::get<MovementPath>(b);
     if (auto* x = std::get_if<std::vector<ModulationRoute>>(&a)) return *x == std::get<std::vector<ModulationRoute>>(b);
     if (auto* x = std::get_if<std::vector<TriggerZone>>(&a)) return *x == std::get<std::vector<TriggerZone>>(b);
+    if (auto* x = std::get_if<std::vector<verb::Portal>>(&a)) return *x == std::get<std::vector<verb::Portal>>(b);
     if (auto* x = std::get_if<float>(&a)) return std::fabs(*x - std::get<float>(b)) < 1e-4f;  // parameters are quantised to 0.001
     return false;
 }
@@ -427,6 +433,7 @@ size_t snapBytes(const Snap& s) {
     if(auto* x=std::get_if<MovementPath>(&s))return sizeof(*x)+x->points.capacity()*sizeof(PathPoint)+x->times.capacity()*sizeof(std::optional<double>)+x->easings.capacity()*sizeof(PathEasing)+x->azKeys.capacity()*sizeof(AzimuthKey);
     if (auto* x = std::get_if<std::vector<ModulationRoute>>(&s)) return sizeof(*x) + x->capacity() * sizeof(ModulationRoute);
     if (auto* x = std::get_if<std::vector<TriggerZone>>(&s)) { size_t n = sizeof(*x) + x->capacity() * sizeof(TriggerZone); for (const auto& z : *x) n += z.name.capacity() + z.colour.capacity() + z.points.capacity() * sizeof(z.points[0]); return n; }
+    if (auto* x = std::get_if<std::vector<verb::Portal>>(&s)) { size_t n = sizeof(*x) + x->capacity() * sizeof(verb::Portal); for (const auto& pt : *x) n += pt.name.capacity(); return n; }
     if (auto* x = std::get_if<SurfaceSnap>(&s)) return surfBytes(*x);
     if (auto* x = std::get_if<std::vector<SurfaceSnap>>(&s)) { size_t n = sizeof(*x); for (auto& e : *x) n += surfBytes(e); return n; }
     if (auto* x = std::get_if<SourceCfg>(&s)) return sourceBytes(*x);
@@ -494,8 +501,13 @@ Fail applyTargets(VerbProcessor& proc, const std::vector<Target>& targets, int* 
     for(const auto& t:targets)if(t.key.type==KeyType::Path)proc.setMovementPath(t.key.index,std::get<MovementPath>(*t.snap));
     for (const auto& t : targets) if (t.key.type == KeyType::Modulation) proc.setModulationRoutes(std::get<std::vector<ModulationRoute>>(*t.snap));
     for (const auto& t : targets) if (t.key.type == KeyType::Zones) proc.setTriggerZones(std::get<std::vector<TriggerZone>>(*t.snap));
+    // Portals: their own setter, NEVER editScene (that would bump the geometry epoch and re-trace the tail).
+    Fail portalFail;
+    for (const auto& t : targets)
+        if (t.key.type == KeyType::Portals && !proc.editScenePortals(std::get<std::vector<verb::Portal>>(*t.snap)))
+            portalFail = {"notReady", proc.isRoomLoadPending() ? "A room is loading; the edit was discarded." : "The portal edit was rejected.", ""};
     if (conflicts) *conflicts = skipped;
-    return {};
+    return portalFail;
 }
 
 Fail normalizeAndValidate(Model& cand, const Model& before) {
@@ -928,6 +940,14 @@ int findPreset(const std::string& name) {
     return -1;
 }
 
+std::optional<verb::Material> resolvePreset(const verb::Scene& s, const std::string& name) {
+    const int pi = findPreset(name);
+    if (pi >= 0) return verb::surfacePresets()[(size_t)pi];
+    for (const auto& m : s.mats)
+        if (juce::String(m.name).equalsIgnoreCase(juce::String(name))) return m;
+    return std::nullopt;
+}
+
 std::string cleanText(std::string t);
 
 Fail opCreate(const juce::var& p, Model& m, const Ctx&) {
@@ -957,9 +977,9 @@ Fail opCreate(const juce::var& p, Model& m, const Ctx&) {
     } else if (a.has("preset")) {
         auto n = a.optStr("preset", 128);
         if (a.bad()) return a.f;
-        const int pi = findPreset(*n);
-        if (pi < 0) return {"invalid", "unknown material preset", "preset"};
-        mat = verb::surfacePresets()[(size_t)pi];
+        const auto found = resolvePreset(s, *n);
+        if (!found) return {"invalid", "unknown material preset", "preset"};
+        mat = *found;
     }
     if (kind == 1) {
         if (a.has("vertices") || a.has("heightM")) return {"invalid", "a wall takes a, b, zBottomM and zTopM", "vertices"};
@@ -1029,10 +1049,10 @@ Fail opApplyPreset(const juce::var& p, Model& m, const Ctx&) {
     auto name = a.optStr("preset", 128);
     if (!name && !a.bad()) a.err("invalid", "preset is required", "preset");
     if (a.bad()) return a.f;
-    const int pi = findPreset(*name);
-    if (pi < 0) return {"invalid", "unknown material preset", "preset"};
+    const auto found = resolvePreset(m.scene, *name);
+    if (!found) return {"invalid", "unknown material preset", "preset"};
     if (auto f = checkLocked(m.scene, refs, false); f.bad()) return f;
-    const verb::Material preset = verb::surfacePresets()[(size_t)pi];
+    const verb::Material preset = *found;
     for (auto r : refs) { const int mi = ownMat(m.scene, r); if (mi >= 0) m.scene.mats[(size_t)mi] = preset; }
     return {};
 }
@@ -1256,7 +1276,7 @@ Fail opFitAutomationRange(const juce::var& p, Model& m, const Ctx& c) {
         auto it = m.params.find(id);
         return it != m.params.end() ? (double)it->second : 0.0;
     };
-    const auto fitted = computeFitAutomationRange(m.scene, m.sources, m.output.layout, m.output.radius, m.paths, readParam, margin ? *margin : -1.0);
+    const auto fitted = computeFitAutomationRange(m.scene, m.sources, m.output.layout, m.output.arrayExtentM(), m.paths, readParam, margin ? *margin : -1.0);
     m.automationRange = fitted;
     clampAllPositionParams(m, c.proc);
     return {};
@@ -1343,13 +1363,15 @@ Fail opSetAir(const juce::var& p, Model& m, const Ctx&) {
 
 Fail opSetClutter(const juce::var& p, Model& m, const Ctx&) {
     Args a(p);
-    auto count = a.optInt("count", 0, 80);
+    auto count = a.optInt("count", 0, 100);
     auto minLen = a.optNum("minLenM", 0.1, 3), maxLen = a.optNum("maxLenM", 0.2, 5);
     auto tlMin = a.optNum("tlMinDb", 0, 30), tlMax = a.optNum("tlMaxDb", 0, 40);
-    auto hMin = a.optNum("minHeightM", 0.1, 3), hMax = a.optNum("maxHeightM", 0.2, 4);
+    auto hMin = a.optNum("minHeightM", 0.1, 20), hMax = a.optNum("maxHeightM", 0.2, 25);
     auto seed = a.optInt("seed", 1, 9999);
     auto minDist = a.optNum("minDistM", 0, 10);  // extension: persisted since T3 (see CONTRACT_ISSUES)
-    if (!a.bad() && !count && !minLen && !maxLen && !tlMin && !tlMax && !hMin && !hMax && !seed && !minDist) a.err("invalid", "give at least one clutter field", "count");
+    auto matOpt = a.optStr("material", 128);
+    if (!a.bad() && !count && !minLen && !maxLen && !tlMin && !tlMax && !hMin && !hMax && !seed && !minDist && !matOpt)
+        a.err("invalid", "give at least one clutter field", "count");
     if (a.bad()) return a.f;
     verb::ClutterCfg& c = m.scene.clutter;
     if (count) c.count = *count;
@@ -1361,6 +1383,18 @@ Fail opSetClutter(const juce::var& p, Model& m, const Ctx&) {
     if (hMax) c.hMax = *hMax;
     if (minDist) c.minDist = *minDist;
     if (seed) { c.seed = *seed; m.scene.roughSeed = *seed; }
+    if (matOpt) {
+        std::string mat = *matOpt;
+        for (char& ch : mat) if (ch == ' ' || ch == '\t' || ch == '#') ch = '_';
+        if (mat.empty() || mat == "Furniture_clutter") {
+            c.material.clear();
+        } else {
+            bool okMat = verb::presetIndexByName(mat) >= 0;
+            if (!okMat) for (const auto& sm : m.scene.mats) if (sm.name == mat) { okMat = true; break; }
+            if (!okMat) return {"invalid", "Unknown clutter material", "material"};
+            c.material = mat;
+        }
+    }
     if (c.minLen > c.maxLen) return {"invalid", "minLenM is above maxLenM", "minLenM"};
     if (c.tlMin > c.tlMax) return {"invalid", "tlMinDb is above tlMaxDb", "tlMinDb"};
     if (c.hMin > c.hMax) return {"invalid", "minHeightM is above maxHeightM", "minHeightM"};
@@ -1730,19 +1764,29 @@ Fail opSourcePointOffset(const juce::var& p, Model& m, const Ctx&) {
 
 Fail opOutputSet(const juce::var& p, Model& m, const Ctx&) {
     Args a(p);
-    auto layout = a.optInt("layout", -1, 11);
+    auto layout = a.optInt("layout", -1, (int)verb::kLastLayout);
     auto radius = a.optNum("radiusM", 0, 1);
     auto mic = a.optInt("micPattern", 0, 7);
     auto normalization = a.optInt("ambisonicsNormalization", 0, 2);
     auto levelDb = a.optInt("ambisonicsLevelDb", -6, 0);
     auto foldDown = a.optBool("dryFoldDown");
+    auto deccaSpacing = a.optNum("deccaSpacingM", 0.5, 4.0);
+    auto deccaForward = a.optNum("deccaCenterForwardM", 0.0, 3.0);
+    auto deccaTrim = a.optNum("deccaCenterTrimDb", -18.0, 6.0);
+    auto abSpacing = a.optNum("abSpacingM", 0.2, 3.0);
     if (levelDb && *levelDb % 3 != 0) a.err("invalid", "choose 0, -3 or -6 dB", "ambisonicsLevelDb");
-    if (!a.bad() && !layout && !radius && !mic && !normalization && !levelDb && !foldDown) a.err("invalid", "give at least one output setting", "layout");
+    if (!a.bad() && !layout && !radius && !mic && !normalization && !levelDb && !foldDown
+        && !deccaSpacing && !deccaForward && !deccaTrim && !abSpacing)
+        a.err("invalid", "give at least one output setting", "layout");
     if (a.bad()) return a.f;
     if (layout) m.output.layout = *layout;
     if (normalization) m.output.ambisonicsNormalization = *normalization;
     if (levelDb) m.output.ambisonicsLevelDb = *levelDb;
     if (foldDown) m.output.dryFoldDown = *foldDown;
+    if (deccaSpacing) m.output.deccaSpacingM = *deccaSpacing;
+    if (deccaForward) m.output.deccaCenterForwardM = *deccaForward;
+    if (deccaTrim) m.output.deccaCenterTrimDb = *deccaTrim;
+    if (abSpacing) m.output.abSpacingM = *abSpacing;
     if (mic) m.output.micPattern = *mic;
     if (radius) m.output.radius = *radius;
     else if (mic && *mic == (int)verb::MicPattern::HumanEars) m.output.radius = 0.0875;  // ears at the head half-width, as the native editor
@@ -2454,6 +2498,116 @@ Fail opZone(const juce::var& p, Model& m, const Ctx& c) {
     }
     return {"unsupported", "Unknown zone operation", "op"};
 }
+// 0.6 echo portals. Ids are stable (max + 1 on create; undo / redo replay a create with its own id). Every range is the
+// contract's, so editScenePortals (which sanitises the list) never changes an accepted edit. A portal is not an acoustic
+// surface: these commands never touch the walls and never re-trace the world.
+constexpr int kMaxPortalId = 999999999;  // verb::sanitizePortals renumbers ids >= 1e9
+// Reads the fields present in `p` onto `pt` (a partial patch). `given` counts the top-level fields that were present.
+Fail readPortalFields(const juce::var& p, verb::Portal& pt, int& given) {
+    Args a(p);
+    given = 0;
+    auto name = a.optStr("name", 64);
+    auto enabled = a.optBool("enabled");
+    auto az = a.optNum("azimuthDeg", -180.0, 180.0);
+    auto width = a.optNum("widthM", 0.5, 40.0);
+    auto level = a.optNum("levelDb", -36.0, 12.0);
+    if (a.bad()) return a.f;
+    if (a.has("type")) {
+        const auto t = a.get("type");
+        if (!t.isString() || t.toString() != "echo") return {"invalid", "type must be \"echo\"", "type"};
+        ++given;
+    }
+    if (name) { pt.name = verb::sanitizePortalName(*name); ++given; }
+    if (enabled) { pt.enabled = *enabled; ++given; }
+    if (az) { pt.azimuthDeg = verb::wrapPortalAzimuth(*az); ++given; }
+    if (width) { pt.widthM = *width; ++given; }
+    if (level) { pt.levelDb = *level; ++given; }
+    if (a.has("positionM")) {
+        auto* arr = a.get("positionM").getArray();
+        if (!arr || arr->size() != 3) return {"invalid", "positionM must be [x, y, z]", "positionM"};
+        double v[3];
+        for (int i = 0; i < 3; ++i) {
+            const auto& e = (*arr)[i];
+            const double lo = i == 2 ? 0.0 : -200.0, hi = i == 2 ? 30.0 : 200.0;
+            if (!Args::isNum(e) || !std::isfinite((double)e) || (double)e < lo || (double)e > hi) return {"invalid", "positionM is out of range (x, y in [-200, 200], z in [0, 30])", "positionM"};
+            v[i] = (double)e;
+        }
+        pt.pos = {v[0], v[1], v[2]};
+        ++given;
+    }
+    if (a.has("echo")) {
+        const juce::var ev = a.get("echo");
+        auto* eo = ev.getDynamicObject();
+        if (!eo) return {"invalid", "echo must be an object", "echo"};
+        static const char* const known[] = {"delayMode", "delayMs", "feedback", "taps", "diffusion", "damping", "spread", "modDepth"};
+        for (const auto& nv : eo->getProperties()) {
+            bool ok = false;
+            for (const char* k : known) ok = ok || nv.name.toString() == k;
+            if (!ok) return {"invalid", "echo has no field " + nv.name.toString().toStdString(), "echo"};
+        }
+        Args e(ev);
+        if (e.has("delayMode")) {
+            const auto dm = e.get("delayMode");
+            if (!dm.isString() || (dm.toString() != "distance" && dm.toString() != "time")) return {"invalid", "echo.delayMode must be \"distance\" or \"time\"", "echo.delayMode"};
+            pt.echo.delayMode = dm.toString() == "time" ? verb::EchoDelayMode::Time : verb::EchoDelayMode::Distance;
+        }
+        if (auto x = e.optNum("delayMs", 0.0, 1500.0)) pt.echo.delayMs = *x;
+        if (auto x = e.optNum("feedback", 0.0, 0.85)) pt.echo.feedback = *x;
+        if (auto x = e.optInt("taps", 1, 8)) pt.echo.taps = *x;
+        if (auto x = e.optNum("diffusion", 0.0, 1.0)) pt.echo.diffusion = *x;
+        if (auto x = e.optNum("damping", 0.0, 1.0)) pt.echo.damping = *x;
+        if (auto x = e.optNum("spread", 0.0, 1.0)) pt.echo.spread = *x;
+        if (auto x = e.optNum("modDepth", 0.0, 1.0)) pt.echo.modDepth = *x;
+        if (e.bad()) return {e.f.code, e.f.message, "echo." + e.f.field};
+        if (eo->getProperties().size() > 0) ++given;
+    }
+    return {};
+}
+Fail opPortal(const juce::var& p, Model& m, const Ctx& c) {
+    Args a(p);
+    const auto op = a.get("op").toString();
+    auto findPortal = [&](int id) -> int { for (size_t i = 0; i < m.portals.size(); ++i) if (m.portals[i].id == id) return (int)i; return -1; };
+    if (op == "portal.create") {
+        verb::Portal pt;
+        int given = 0;
+        if (auto f = readPortalFields(p, pt, given); f.bad()) return f;
+        if ((int)m.portals.size() >= verb::kMaxPortals) return {"budgetExceeded", "At most 8 portals.", "portals"};
+        int next = 1;
+        for (const auto& o : m.portals) next = std::max(next, o.id + 1);
+        if (a.has("id")) {  // replay / undo-redo of a create keeps its id
+            const int id = a.integer("id", 1, kMaxPortalId);
+            if (a.bad()) return a.f;
+            if (findPortal(id) >= 0) return {"invalid", "A portal with this id exists", "id"};
+            next = id;
+        }
+        if (next > kMaxPortalId) return {"budgetExceeded", "No free portal id", "id"};
+        pt.id = next;
+        m.portals.push_back(pt);
+        if (c.details) *c.details = juce::var(new juce::DynamicObject()), c.details->getDynamicObject()->setProperty("portalId", pt.id);
+        return {};
+    }
+    if (op == "portal.set") {
+        const int id = a.integer("id", 1, kMaxPortalId);
+        if (a.bad()) return a.f;
+        const int i = findPortal(id);
+        if (i < 0) return {"invalid", "Portal does not exist", "id"};
+        verb::Portal pt = m.portals[(size_t)i];
+        int given = 0;
+        if (auto f = readPortalFields(p, pt, given); f.bad()) return f;
+        if (given == 0) return {"invalid", "give at least one field to change", "name"};
+        m.portals[(size_t)i] = pt;
+        return {};
+    }
+    if (op == "portal.delete") {
+        const int id = a.integer("id", 1, kMaxPortalId);
+        if (a.bad()) return a.f;
+        const int i = findPortal(id);
+        if (i < 0) return {"invalid", "Portal does not exist", "id"};
+        m.portals.erase(m.portals.begin() + i);
+        return {};
+    }
+    return {"unsupported", "Unknown portal operation", "op"};
+}
 // ============================================================================================ labels / coalescing
 std::string lbl(const char* s) { return s; }
 std::string refsCount(const juce::var& p, const char* one, const char* many) {
@@ -2523,6 +2677,9 @@ static const Descriptor kDescriptors[] = {
     {"zone.set",true,[](const juce::var& p){return (p.hasProperty("points")&&!p.hasProperty("name")) ? lbl("Edit zone shape") : lbl("Edit zone");},[](const juce::var& p){return std::string("zone/")+p.getProperty("id",{}).toString().toStdString();},opZone},
     {"zone.delete",true,[](const juce::var&){return lbl("Delete zone");},noKey,opZone},
     {"zone.move",true,[](const juce::var&){return lbl("Reorder zones");},noKey,opZone},
+    {"portal.create",true,[](const juce::var&){return lbl("Create echo portal");},noKey,opPortal},
+    {"portal.set",true,[](const juce::var&){return lbl("Edit portal");},[](const juce::var& p){return std::string("portal:")+p.getProperty("id",{}).toString().toStdString();},opPortal},
+    {"portal.delete",true,[](const juce::var&){return lbl("Delete portal");},noKey,opPortal},
     {"output.autoMakeup", true, [](const juce::var&) {return lbl("Auto makeup");}, noKey,
         [](const juce::var&, Model& m, const Ctx& c)->Fail { float v=0; if(!c.proc.autoMakeupDb(v))return {"notReady","No complete energy result or enabled source", ""}; m.params["makeup"]=v; return {}; }},
     {"surface.translate", true, labelMove, keyRefs, opTranslate},
@@ -2569,7 +2726,7 @@ const Descriptor* findDescriptor(const std::string& op) {
 
 bool isOtherServiceOp(const std::string& op) {
     static const char* ops[] = {"preset.list", "preset.load", "preset.save", "ir.export", "analysis.start", "analysis.cancel", "rt60.start", "rt60.cancel",
-                                "telemetry.subscribe", "preferences.set", "comparison.capture", "comparison.activate", "source.loadDirectivityFile"};
+                                "telemetry.subscribe", "preferences.set", "source.loadDirectivityFile"};
     for (auto* o : ops) if (op == o) return true;
     return false;
 }

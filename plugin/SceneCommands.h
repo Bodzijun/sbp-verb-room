@@ -28,6 +28,7 @@ struct Model {
     std::array<MovementPath,kMaxSources+1> paths;
     std::vector<ModulationRoute> modRoutes;
     std::vector<TriggerZone> zones;  // V04c trigger zones (scene document)
+    std::vector<verb::Portal> portals;  // 0.6 echo portals (scene document; never re-trace the world). scene.portals is NOT diffed: this is the source of truth
     verb::Scene scene;
     std::vector<SourceCfg> sources;
     OutputCfg output;
@@ -43,7 +44,7 @@ struct Fail {
 };
 
 // ---- keyed changes ----
-enum class KeyType { Surface, SurfaceList, Height, Air, Clutter, Rough, Diffraction, Source, SourceList, Output, Tail, Param, Path, AutomationRange, Modulation, MotionTail, Zones };
+enum class KeyType { Surface, SurfaceList, Height, Air, Clutter, Rough, Diffraction, Source, SourceList, Output, Tail, Param, Path, AutomationRange, Modulation, MotionTail, Zones, Portals };
 struct Key {
     KeyType type = KeyType::Height;
     int kind = 0;   // Surface / SurfaceList: 1 wall, 2 floor, 3 ceiling, 4 floor zone, 5 ceiling zone
@@ -73,7 +74,7 @@ struct AirSnap { double tempC = 20, humidity = 50; };
 struct RoughSnap { double roughness = 0; int seed = 1; };
 struct DiffSnap { bool on = true; };
 using Snap = std::variant<SurfaceSnap, std::vector<SurfaceSnap>, HeightSnap, AirSnap, verb::ClutterCfg, RoughSnap, DiffSnap, SourceCfg,
-                          std::vector<SourceCfg>, OutputCfg, TailSettings, float, MovementPath, AutomationRange, std::vector<ModulationRoute>, bool, std::vector<TriggerZone>>;
+                          std::vector<SourceCfg>, OutputCfg, TailSettings, float, MovementPath, AutomationRange, std::vector<ModulationRoute>, bool, std::vector<TriggerZone>, std::vector<verb::Portal>>;
 
 struct KeyChange {
     Key key;

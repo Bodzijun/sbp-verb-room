@@ -414,8 +414,8 @@ static void testThreadedFuzz() {
             }
             case 7: {
                 verbp::OutputCfg o;
-                o.layout = rnd(11) - 1;
-                if (o.layout > (int)verb::Layout::AmbiX3) o.layout = (int)verb::Layout::AmbiX3;
+                o.layout = rnd((int)verb::kLastLayout + 2) - 1;
+                if (o.layout > (int)verb::kLastLayout) o.layout = (int)verb::kLastLayout;
                 o.radius = rf(0, 0.6);
                 p.setOutputCfg(o);
                 break;

@@ -600,3 +600,40 @@ Project state and .verbroom format 2 store the optional record as a `Follow` chi
 
 - `capabilities.pluginVersion` is `0.5.1` (`contractVersion: 1`, `contractMinor: 2` kept; no schema or wire command/event changes vs `0.5.0`).
 
+## Verb Room 0.5.2
+
+- `capabilities.pluginVersion` is `0.5.2` (`contractVersion: 1`, `contractMinor: 2` kept).
+- **Decca Tree & Spaced AB (`OutputCfg` / `output.set`):** `layout` expands to `12` (`DeccaTree`) and `13` (`SpacedAB`) with optional fields `deccaSpacingM` (`0.5..4.0`), `deccaCenterForwardM` (`0.0..3.0`), `deccaCenterTrimDb` (`-18.0..6.0`), and `abSpacingM` (`0.2..3.0`), omitted from XML when equal to defaults (`2.0`, `1.5`, `0.0`, `1.0`).
+- **Outdoor clutter (`ClutterCfg` / `room.setClutter`):** `limits.maxClutterUi` raised to `100`, `minHeightM`/`maxHeightM` raised to `20.0`/`25.0 m`, and optional `ClutterCfg.material?: string` (default `Furniture_clutter`, incl. `Tree_bark`).
+- **Session A/B compare:** `capabilities.features['ab.compare']` is `{ available: true, status: "available" }`; `ab.persistInProject` remains `{ available: false, reasonCode: "owner-decision-5" }`. New commands `comparison.capture { slot: "A" | "B" }` and `comparison.activate { slot: "A" | "B" }`, plus optional top-level `comparison?: { active: "A" | "B", populated: { A: boolean, B: boolean } }` in snapshots/patches.
+- **Per-Stem IR Export & preferences:** optional `ir.export` fields `mode?: "points" | "pointsByStem" | "stemMix"` and `stem?: integer (-1..3)`, with matching optional `preferences.irExportMode` and `preferences.irExportStem`.
+
+
+## 0.5.2 — Portals (Preview)
+
+`document.portals` — необов’язковий масив до 8 порталів. Порожнє поле опускається. Об’єкт має цілочисельний `id ≥ 1`, `type: "echo"` і вкладений об’єкт `echo`. Ідентифікатор зберігається в undo/redo. Азимут відлічується проти годинникової стрілки від +X. Обидва вбудовані пресети Forest містять Echo Portal.
+
+| Поле | Межі або значення | Типове значення |
+| --- | --- | --- |
+| `name` | до 64 символів | `Echo portal` |
+| `enabled` | boolean | `true` |
+| `positionM` | X/Y −200…200 м, Z 0…30 м | `[0, 0, 2]` |
+| `azimuthDeg` | −180…180° | −90° |
+| `widthM` | 0,5…40 м | 8 м |
+| `levelDb` | −36…12 дБ | −3 дБ |
+| `echo.delayMode` | `distance`, `time` | `distance` |
+| `echo.delayMs` | 0…1500 мс | 70 мс |
+| `echo.feedback` | 0…0,85 | 0,34 |
+| `echo.taps` | ціле 1…8 | 5 |
+| `echo.diffusion` | 0…1 | 0,60 |
+| `echo.damping` | 0…1 | 0,58 |
+| `echo.spread` | 0…1 | 0,65 |
+| `echo.modDepth` | 0…1 | 0,20 |
+
+Для всіх трьох команд потрібна `baseRevision`.
+
+- `portal.create` приймає необов’язкові поля порталу, включно з `id` та частковим `echo`. Підтвердження повертає `ack.payload.details.portalId`. Дев’ятий портал повертає `budgetExceeded`.
+- `portal.set` вимагає `id` і хоча б одне поле для оновлення. Частковий `echo` об’єднується з наявними параметрами. Порожня зміна, невідомий ID або тип повертають `invalid`.
+- `portal.delete` приймає лише `id`. Після видалення останнього порталу поле `document.portals` опускається.
+
+Перетягування в Plan або 3D оновлює X/Y на поточній висоті через `portal.set` в одній транзакції. **Esc** скасовує транзакцію.

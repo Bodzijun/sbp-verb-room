@@ -137,9 +137,9 @@ jobs:
         continue-on-error: true
         run: |
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            xvfb-run -a ctest --test-dir build --output-on-failure --timeout 600 -R '^((C1|P4|E16|E17|E18|E21|E23)_suite|source_stems|stem_buses|dry_fold_down)$'
+            xvfb-run -a ctest --test-dir build --output-on-failure --timeout 600 -R '^((C1|P4|E16|E17|E18|E21|E23)_suite|source_stems|stem_buses|dry_fold_down|wave2_052)$'
           else
-            ctest --test-dir build --output-on-failure --timeout 600 -R '^((C1|P4|E16|E17|E18|E21|E23)_suite|source_stems|stem_buses|dry_fold_down)$'
+            ctest --test-dir build --output-on-failure --timeout 600 -R '^((C1|P4|E16|E17|E18|E21|E23)_suite|source_stems|stem_buses|dry_fold_down|wave2_052)$'
           fi
 
       - name: Upload test report

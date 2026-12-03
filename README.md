@@ -16,7 +16,7 @@ Verb Room is built by one person. If it is useful to you:
 
 </details>
 
-**Latest release: [0.5.1](docs/Release_0.5.1_en.md)** · [українською](docs/Release_0.5.1_uk.md). Maintenance update fixing clutter object visibility after tail-length updates, adding clearer dashed amber UI cues and Pin Connector tooltips for inactive `OUT 2–4` stem buses, and bringing cross-platform CI parity for stem tests. See also [0.5.0](docs/Release_0.5.0_en.md) · [українською](docs/Release_0.5.0_uk.md) (`Out 1–4`, 32 aux inputs, Dry **Fold down**, **Sources** mixer, update checks), [0.4.0](docs/Release_0.4.0_en.md) · [українською](docs/Release_0.4.0_uk.md), [0.3.1](docs/Release_0.3.1_en.md) · [українською](docs/Release_0.3.1_uk.md) and [0.3.0](docs/Release_0.3.0_en.md) · [українською](docs/Release_0.3.0_uk.md).
+**Latest release: [0.5.2](docs/Release_0.5.2_en.md)** · [українською](docs/Release_0.5.2_uk.md). Adds **Decca Tree (LRC)** and **Stereo (Spaced AB)** microphone arrays with Center trim, outdoor/forest workflow (`Tree_bark` clutter up to `100` / `25 m`, two built-in Forest presets, and **Portals (Preview)** directional Echo Portals in Plan/Front/Side/3D), session-only header **A/B compare**, **Per-Stem IR Export** (`Out 1–4`), Theme per-source colour display, and CI/bake-undo stability fixes. See also [0.5.1](docs/Release_0.5.1_en.md) · [українською](docs/Release_0.5.1_uk.md), [0.5.0](docs/Release_0.5.0_en.md) · [українською](docs/Release_0.5.0_uk.md) (`Out 1–4`, 32 aux inputs, Dry **Fold down**, **Sources** mixer, update checks), [0.4.0](docs/Release_0.4.0_en.md) · [українською](docs/Release_0.4.0_uk.md), [0.3.1](docs/Release_0.3.1_en.md) · [українською](docs/Release_0.3.1_uk.md) and [0.3.0](docs/Release_0.3.0_en.md) · [українською](docs/Release_0.3.0_uk.md).
 
 **User manual:** [English](docs/Manual_en.md) · [українською](docs/Manual_uk.md), including a guide to baking paths and recording host automation.
 
@@ -29,7 +29,7 @@ Instead of a fixed impulse response, Verb Room traces the sound through a room y
 materials, floor/ceiling zones, lowered ceilings, doorways) and re-solves the geometry as the sources and the
 listener move. Position and orientation of every source and of the listener are **automatable parameters**.
 
-> Status: working alpha (0.5.1). Developed and tested on Windows 11 with REAPER. Only the VST3 format on
+> Status: working alpha (0.5.2). Developed and tested on Windows 11 with REAPER. Only the VST3 format on
 > Windows x64 has been tested in REAPER. Experimental macOS Universal and Linux x86_64 builds are provided by GitHub Actions and need host testing. The default Windows build requires AVX2/FMA; the portable CI builds do not. macOS test builds are ad-hoc signed, not Apple-notarized.
 
 ## What it does

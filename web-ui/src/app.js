@@ -61,7 +61,9 @@ function themePanel() {
     row('Energy palette', select('Energy palette', ['Classic', 'Inferno', 'Viridis', 'Ice', 'Grayscale'].map(v => [v, v]), preferences.energyPalette || 'Inferno', energyPalette => set({ energyPalette })))]);
   for (const [role, colour] of Object.entries(viewportPalette(preferences))) content.append(row(({background:'Canvas background',grid:'Grid',wall:'Walls',floor:'Floors / floor zones',ceiling:'Ceilings / ceiling zones',plate:'Plates (raised zones)',opening:'Openings (open sky)',selection:'Selection',reflection:'Reflection rays (hue steps per order)',direct:'Direct path',source:'Sources',listener:'Listener',clutter:'Clutter objects',labels:'Text labels',pathLine:'Path line',pathNode:'Path nodes',pathArrow:'Path arrows',pathMarker:'Path current marker',pathDimmed:'Path (unselected)'})[role], element('input', { type: 'color', value: colour, 'aria-label': `${role} colour`, onchange: e => set({ viewportTheme:'Custom', roles: { ...preferences.roles, [role]: e.target.value } }) })));
   content.append(check('Mouse wheel changes values (Alt+wheel always does)', preferences.wheelChangesValues === true, wheelChangesValues => set({ wheelChangesValues })));
-  content.append(check('Material-class colours instead of theme roles', !!preferences.classColours, classColours => set({ classColours })), button('Reset theme', () => set({ viewportTheme: 'Amber', accent: '#15d5a5', chromeTint: '', chromeTintAmount: 0, energyPalette: 'Inferno', roles: {}, materialColours: {}, classColours: false })), ...(bridge.mode === 'juce' ? [button('Diagnostics', async () => { try { const line=await bridge.readDiagnostics(); content.querySelector('[data-ui-diagnostics]')?.remove();const box=element('pre',{'data-ui-diagnostics':'true',className:'note',text:String(line)});box.style.whiteSpace='pre-wrap';content.append(box); } catch(e){errorMessage(e);} },{'data-action':'diagnostics'}), button('Classic UI', () => bridge.useNativeUi().catch(errorMessage), { 'data-action': 'classic-ui' })] : []));
+  content.append(check('Material-class colours instead of theme roles', !!preferences.classColours, classColours => set({ classColours })),
+    check('Source colours instead of theme role', !!preferences.sourceColours, sourceColours => set({ sourceColours })),
+    button('Reset theme', () => set({ viewportTheme: 'Amber', accent: '#15d5a5', chromeTint: '', chromeTintAmount: 0, energyPalette: 'Inferno', roles: {}, materialColours: {}, classColours: false, sourceColours: false })), ...(bridge.mode === 'juce' ? [button('Diagnostics', async () => { try { const line=await bridge.readDiagnostics(); content.querySelector('[data-ui-diagnostics]')?.remove();const box=element('pre',{'data-ui-diagnostics':'true',className:'note',text:String(line)});box.style.whiteSpace='pre-wrap';content.append(box); } catch(e){errorMessage(e);} },{'data-action':'diagnostics'}), button('Classic UI', () => bridge.useNativeUi().catch(errorMessage), { 'data-action': 'classic-ui' })] : []));
   const heading = content.firstElementChild, rest = [...content.children].slice(1); content.replaceChildren(heading, scrollArea(rest, { className: 'theme-scroll' }));
   panel.append(content); panel.addEventListener('toggle', () => { store.view.themeOpen = panel.open; }); return panel;
 }
@@ -132,6 +134,59 @@ function controlRack(ctx) {
   rack.append(mainContext(ctx), inspectorSplitter(rack, ctx.store), macroRow(ctx), mainBottom(ctx));
   return rack;
 }
+function abCompareControls() {
+  const state = store.state;
+  if (!state.capabilities?.features?.['ab.compare']?.available) return unavailable(state, 'ab.compare', 'A / B');
+  const cmp = state.comparison || { active: 'A', populated: { A: false, B: false } };
+  const active = cmp.active === 'B' ? 'B' : 'A', other = active === 'A' ? 'B' : 'A';
+  return element('div', { className: 'ab-compare', role: 'group', 'aria-label': 'A/B compare' }, [
+    button('A', () => store.command({ op: 'comparison.activate', slot: 'A' }), {
+      className: active === 'A' ? 'active' : '', 'aria-pressed': String(active === 'A'),
+      'aria-label': 'Compare slot A', 'data-ab-slot': 'A', title: 'Activate A snapshot (session-only)'
+    }),
+    button('B', () => store.command({ op: 'comparison.activate', slot: 'B' }), {
+      className: active === 'B' ? 'active' : '', 'aria-pressed': String(active === 'B'),
+      'aria-label': 'Compare slot B', 'data-ab-slot': 'B', title: 'Activate B snapshot (session-only; first switch clones A)'
+    }),
+    button(`${active}→${other}`, () => store.command({ op: 'comparison.capture', slot: other }), {
+      className: 'ab-copy', 'aria-label': `Copy ${active} to ${other}`, 'data-ab-copy': other,
+      title: `Copy active slot ${active} into slot ${other}`
+    })
+  ]);
+}
+function exportIrControls() {
+  const prefs = store.state.preferences || {};
+  const irMode = ['points', 'pointsByStem', 'stemMix'].includes(prefs.irExportMode) ? prefs.irExportMode : 'points';
+  const irStem = Number.isInteger(prefs.irExportStem) && prefs.irExportStem >= -1 && prefs.irExportStem <= 3 ? prefs.irExportStem : -1;
+  const exportBtn = button('Export IR', () => store.command({ op: 'ir.export', mode: irMode, stem: irStem }), {
+    title: 'Export impulse responses using the selected mode and stem filter'
+  });
+  const menu = element('details', { className: 'ir-export-menu', open: !!store.view.irExportOpen }, [
+    element('summary', { 'aria-label': 'IR export options', title: 'IR export options', text: '▾' })
+  ]);
+  const content = element('div', { className: 'ir-export-content panel' }, [
+    element('div', { className: 'ir-export-heading' }, [
+      element('h3', { text: 'Export IR' }),
+      button('×', () => { menu.open = false; store.view.irExportOpen = false; }, { 'aria-label': 'Close IR export options' })
+    ]),
+    row('Mode', select('IR export mode', [
+      ['points', 'Per point (flat)'],
+      ['pointsByStem', 'Per point by stem folders (Out 1–4)'],
+      ['stemMix', 'Per stem mix WAV (Out 1–4)']
+    ], irMode, irExportMode => store.command({ op: 'preferences.set', patch: { irExportMode } }))),
+    row('Stem', select('IR export stem', [
+      [-1, 'All stems'], [0, 'Out 1 only'], [1, 'Out 2 only'], [2, 'Out 3 only'], [3, 'Out 4 only']
+    ], irStem, v => store.command({ op: 'preferences.set', patch: { irExportStem: Number(v) } }))),
+    button('Export now…', () => {
+      menu.open = false;
+      store.view.irExportOpen = false;
+      store.command({ op: 'ir.export', mode: irMode, stem: irStem });
+    }, { className: 'primary' })
+  ]);
+  menu.append(content);
+  menu.addEventListener('toggle', () => { store.view.irExportOpen = menu.open; });
+  return element('div', { className: 'ir-export-split' }, [exportBtn, menu]);
+}
 function header() {
   const state = store.state, mode = state.parameters.values.mode;
   const fixtureIndex = FIXTURES.indexOf(bridge.selectedFixture || 'default-physical'), roomIndex = fixtureIndex >= 0 && fixtureIndex < 4 ? fixtureIndex : 0;
@@ -157,8 +212,8 @@ function header() {
       if (bridge.mode === 'mock') return store.command({ op:'preset.load', source:'builtin', id:key });
       const command = roomCommand(key); if (command) store.command(command);
     }, { title: state.document.sceneName, reselect:true }),
-    element('div', {className:'preset-actions'}, [button('Save', () => store.command({ op:'preset.save', name:state.document.sceneName })), button('Load file', () => store.command({ op: 'preset.load', source: 'file' })), button('Export IR', () => store.command({ op: 'ir.export' }))]),
-    element('div', { className: 'header-actions' }, [...historyButtons(store), unavailable(state, 'ab.compare', 'A / B'), element('div', { className: 'mode-switch' }, [modeButton(0, 'Physical'), modeButton(1, 'Creative'), motionButton, element('small', { text: state.parameters.effective.mode === 'physical' ? 'ROOM-DERIVED' : 'CREATIVE OVERRIDES' })]), themePanel(), aboutButton(), button(store.view.page === 'main' ? 'Edit room ↗' : '✓ Done', () => {viewport?.cancelGesture?.();if(store.view.page==='main')store.setView({page:'edit',pathDrawing:null,pathDraft:null,pathRedo:null});else leaveEdit();}, { className: 'primary' })])]);
+    element('div', {className:'preset-actions'}, [button('Save', () => store.command({ op:'preset.save', name:state.document.sceneName })), button('Load file', () => store.command({ op: 'preset.load', source: 'file' })), exportIrControls()]),
+    element('div', { className: 'header-actions' }, [...historyButtons(store), abCompareControls(), element('div', { className: 'mode-switch' }, [modeButton(0, 'Physical'), modeButton(1, 'Creative'), motionButton, element('small', { text: state.parameters.effective.mode === 'physical' ? 'ROOM-DERIVED' : 'CREATIVE OVERRIDES' })]), themePanel(), aboutButton(), button(store.view.page === 'main' ? 'Edit room ↗' : '✓ Done', () => {viewport?.cancelGesture?.();if(store.view.page==='main')store.setView({page:'edit',pathDrawing:null,pathDraft:null,pathRedo:null});else leaveEdit();}, { className: 'primary' })])]);
 }
 // N1: show / hide the engine's clutter objects. Remembered in preferences (default ON); only has an effect while clutter count > 0.
 function pathsButton() {
@@ -449,6 +504,10 @@ document.addEventListener('keydown', e => {
   const ctrl=modKey(e),key=e.key.toLowerCase();
   if (['Delete','Backspace'].includes(e.key)) {
     e.preventDefault();
+    if (store.view.page === 'edit' && store.view.portalEdit != null) {
+      store.command({ op: 'portal.delete', id: store.view.portalEdit });
+      return;
+    }
     const hasSurfSel = store.view.page === 'edit' && store.view.selection.some(r => !['source', 'listener', 'floor', 'ceiling'].includes(r.kind));
     if (!hasSurfSel && store.view.timelineOpen && store.view.azKey != null && !(store.view.page === 'main' && store.state.preferences?.mainViewportLocked)) {
       const ak = store.view.azKey, path = store.state?.document?.paths?.[ak.object];

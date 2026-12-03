@@ -10,13 +10,13 @@ test('all frozen fixtures and their messages validate offline', async () => {
   const files = await readdir(new URL('../fixtures', import.meta.url));
   for (const file of files) { const value = await readFixture(file.slice(0, -5)); validator.assert(value, file.startsWith('parameters') ? 'fixture-parameters' : 'fixture'); value.messages?.forEach(m => validator.assert(m)); }
 });
-test('AmbiX 2nd/3rd order layout indices validate in state and commands', async () => {
+test('AmbiX 2nd/3rd order, Decca Tree and Spaced AB layout indices validate in state and commands', async () => {
   const fixture = await readFixture('snapshot.default-physical');
   const msg = JSON.parse(JSON.stringify(fixture.messages.find(m => m.payload?.host?.effectiveLayout !== undefined)));
-  for (const layout of [9, 10, 11]) { msg.payload.host.effectiveLayout = layout; msg.payload.document.output.layout = layout; validator.assert(msg); }
-  msg.payload.host.effectiveLayout = 12; assert.throws(() => validator.assert(msg));
-  const cmd = { schemaVersion: 1, sessionId: 'test', kind: 'command', requestId: 'x', baseRevision: '1', payload: { op: 'output.set', layout: 11 } };
-  validator.assert(cmd); cmd.payload.layout = 12; assert.throws(() => validator.assert(cmd));
+  for (const layout of [9, 10, 11, 12, 13]) { msg.payload.host.effectiveLayout = layout; msg.payload.document.output.layout = layout; validator.assert(msg); }
+  msg.payload.host.effectiveLayout = 14; assert.throws(() => validator.assert(msg));
+  const cmd = { schemaVersion: 1, sessionId: 'test', kind: 'command', requestId: 'x', baseRevision: '1', payload: { op: 'output.set', layout: 13 } };
+  validator.assert(cmd); cmd.payload.layout = 14; assert.throws(() => validator.assert(cmd));
 });
 test('negative messages are rejected before exchange', () => {
   const envelope = { schemaVersion: 1, sessionId: 'test', kind: 'command', requestId: 'x', baseRevision: '1', payload: { op: 'room.setHeight', heightM: 0 } };

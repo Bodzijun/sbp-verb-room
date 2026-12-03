@@ -4,6 +4,7 @@ import { generatePathShapeForRoom } from './path-shapes.js';
 import { facingAngle, cursorEnergyLevel } from './t13.js';
 import { viewportState, positionId } from './effective-scene.js';
 import { element, button } from '../components/dom.js';
+import { createTxGesture } from '../components/tx-gesture.js';
 import { cleanSelection, toggleSelection, touchesBox, boxSelection, sameRef } from '../state/selection.js';
 import { canonical } from '../bridge/parameters.js';
 import { surface, surfaceRefs, expandedRefs, layerKey, translatedWallLinks } from '../state/selectors.js';
@@ -127,7 +128,11 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     reportViewportError(error);
   } }); }
   const activeDrag=()=>preview?liveState?.():drag;
-  const allPoints=()=>[...scenePoints(store.state),...(preview&&draftProvider?draftProvider().points:[])];
+  const allPoints = () => [
+    ...scenePoints(store.state),
+    ...(store.state.document.portals ?? []).map(portal => portal.positionM.map(value => value * sizeFactor())),
+    ...(preview && draftProvider ? draftProvider().points : [])
+  ];
   function fit(selection = false) {
     let points = allPoints();
     if (selection && store.view.selection.length) points = store.view.selection.flatMap(r => pointsFor(r));
@@ -293,6 +298,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       }ctx.globalAlpha=1;ctx.setLineDash([]);
     }
     drawTriggerZones(roles, d);
+    drawPortals(roles);
     rayLegend.hidden = !store.view.rays; rayHits = [];
     if (store.view.rays) {
       // The ray source stays on the last selected source when the selection is cleared (e.g. by orbiting the camera).
@@ -378,12 +384,13 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       hitCache.push({ ref, screen: [marker], radius: 11 });
     };
     pose({ kind: 'listener', index: 0 }, roles.listener, 'Listener');
-    state.document.sources.map((source,index)=>({source,index})).sort((a,b)=>Number(store.view.selection.some(r=>r.kind==='source'&&r.index===b.index))-Number(store.view.selection.some(r=>r.kind==='source'&&r.index===a.index))).forEach(({source,index})=>pose({kind:'source',index},sourceMarkerColour(source,roles),source.name,sourceLabelColour(source,roles),isValidSourceColorHex(source.color)));
+    const useSourceColours = !!state.preferences?.sourceColours;
+    state.document.sources.map((source,index)=>({source,index})).sort((a,b)=>Number(store.view.selection.some(r=>r.kind==='source'&&r.index===b.index))-Number(store.view.selection.some(r=>r.kind==='source'&&r.index===a.index))).forEach(({source,index})=>pose({kind:'source',index},sourceMarkerColour(source, roles, index, useSourceColours),source.name,sourceLabelColour(source, roles, index, useSourceColours),isValidSourceColorHex(source.color) || useSourceColours));
     labelVisibility=nextLabels;
     state.document.sources.forEach((source, index) => {
       if (source.sum || source.channels === 1) return;
       const origin = project(pointsFor({ kind: 'source', index })[0], camera, width, height);
-      const pointColour = sourceMarkerColour(source, roles);
+      const pointColour = sourceMarkerColour(source, roles, index, useSourceColours);
       sourcePoints(state, index).forEach(point => {
         const p = project(point.position, camera, width, height);
         ctx.strokeStyle = pointColour; ctx.globalAlpha = 0.4; line(origin, p); ctx.globalAlpha = 1; ctx.fillStyle = pointColour; ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, 7); ctx.fill();
@@ -392,6 +399,23 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     });
     if (store.view.showMic) {
       const mics = receivers(state), projected = mics.map((mic, index) => ({ mic, index, p: project(mic.position, camera, width, height) }));
+      const effLayout = state.document.output.layout >= 0 ? state.document.output.layout : state.host.effectiveLayout;
+      if ((effLayout === 12 && projected.length === 3) || (effLayout === 13 && projected.length === 2 && state.document.output.micPattern !== 7)) {
+        const savedAlpha = ctx.globalAlpha, savedWidth = ctx.lineWidth;
+        ctx.strokeStyle = roles.listener; ctx.globalAlpha = 0.45; ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (effLayout === 12) {
+          ctx.moveTo(projected[0].p[0], projected[0].p[1]);
+          ctx.lineTo(projected[2].p[0], projected[2].p[1]);
+          ctx.lineTo(projected[1].p[0], projected[1].p[1]);
+          ctx.closePath();
+        } else {
+          ctx.moveTo(projected[0].p[0], projected[0].p[1]);
+          ctx.lineTo(projected[1].p[0], projected[1].p[1]);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = savedAlpha; ctx.lineWidth = savedWidth;
+      }
       projected.forEach(({ mic, index, p }) => {
         ctx.strokeStyle = mic.rendered ? roles.listener : '#687375'; ctx.fillStyle = ctx.strokeStyle;
         if (mic.lfe) ctx.strokeRect(p[0] - 3, p[1] - 3, 6, 6); else { ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, 7); ctx.stroke(); }
@@ -671,6 +695,97 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
   }
   // Live geometry while a zone gesture runs (the preview is local; the processor gets throttled zone.set inside one transaction).
   function liveZone(z){const d=activeDrag();return d?.type==='zone'&&d.zoneId===z.id&&d.livePoints?{...z,points:d.livePoints}:z;}
+  let portalHits = [];
+  function drawPortals(roles) {
+    portalHits = [];
+    const elevation = camera.view === 'front' || camera.view === 'side';
+    const f = sizeFactor();
+    const portals = authorStore.state.document.portals ?? [];
+    ctx.save();
+    for (const portal of portals) {
+      const live = activeDrag();
+      const position = (live?.type === 'portal' && live.id === portal.id ? live.position : portal.positionM)
+        .map(value => value * f);
+      const angle = portal.azimuthDeg * Math.PI / 180;
+      const nx = Math.cos(angle), ny = Math.sin(angle);
+      const world = (across, forward) => [
+        position[0] - ny * across + nx * forward,
+        position[1] + nx * across + ny * forward,
+        position[2]
+      ];
+      const screenPoint = (across, forward) => {
+        const point = project(world(across, forward), camera, width, height);
+        return point && point.slice(0, 2).every(Number.isFinite) ? point : null;
+      };
+      const center = screenPoint(0, 0), half = portal.widthM * f / 2;
+      if (!center || (camera.view === '3d' && center[2] <= 0)) continue;
+      const selected = store.view.portalEdit === portal.id;
+      const opacity = portal.enabled ? 0.95 : 0.42;
+      ctx.strokeStyle = ctx.fillStyle = selected ? roles.selection : '#76d6bf';
+      ctx.lineWidth = selected ? 3 : 2;
+      ctx.setLineDash(portal.enabled ? [] : [4, 4]);
+      const stroke = points => {
+        if (points.some(point => !point || (camera.view === '3d' && point[2] <= 0))) return;
+        ctx.beginPath();
+        points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+        ctx.stroke();
+      };
+      const arc = (extent, offset) => Array.from({ length: 13 }, (_, i) => {
+        const t = i / 6 - 1;
+        return screenPoint(t * extent, offset - half * 0.26 * t * t);
+      });
+      if (elevation) {
+        const floor = project([position[0], position[1], 0], camera, width, height);
+        ctx.save();
+        ctx.globalAlpha = opacity * 0.55;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        stroke([center, floor]);
+        ctx.setLineDash([]);
+        stroke([[floor[0] - 4, floor[1]], [floor[0] + 4, floor[1]]]);
+        ctx.restore();
+      }
+      ctx.globalAlpha = opacity;
+      const edge = arc(half, 0), normal = screenPoint(0, Math.max(0.6 * f, half * 0.58));
+      stroke(edge);
+      if (elevation) stroke([[center[0], center[1] - 7], [center[0], center[1] + 7]]);
+      stroke([center, normal]);
+      if (normal && (camera.view !== '3d' || normal[2] > 0)) drawArrowHead(normal, center, 6);
+      ctx.beginPath();
+      ctx.arc(center[0], center[1], selected ? 4.5 : 3.5, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.lineWidth = 1;
+      for (const i of [1, 2]) {
+        ctx.globalAlpha = opacity * (0.4 - i * 0.12);
+        stroke(arc(half * (1 + i * 0.17), half * i * 0.37));
+      }
+      portalHits.push({ portal, center, edge, normal });
+    }
+    ctx.restore();
+  }
+
+  function portalDragPoint(point, camera, heightM) {
+    return camera.view === '3d'
+      ? pointOnHeightPlane(point, camera, width, height, heightM)
+      : pointOnTargetPlane(point, camera, width, height);
+  }
+
+  function updatePortalDrag(d, point) {
+    if (!d.moved && Math.hypot(point[0] - d.start[0], point[1] - d.start[1]) < 3) return;
+    const q = portalDragPoint(point, d.camera, d.initial[2] * d.factor);
+    if (!q) return;
+    d.moved = true;
+    const axes = d.camera.view === 'front' ? [0, 2] : d.camera.view === 'side' ? [1, 2] : [0, 1];
+    d.position = d.initial.slice();
+    for (const axis of axes) {
+      const value = d.initial[axis] + (q[axis] - d.anchor[axis]) / d.factor;
+      d.position[axis] = axis === 2 ? Math.max(0, Math.min(30, value))
+        : Math.max(-200, Math.min(200, value));
+    }
+    d.gesture.send({ op: 'portal.set', id: d.id, positionM: d.position });
+    schedule();
+  }
+
   function drawTriggerZones(roles,d){
     zoneHits=[];zoneHandleHits=[];
     const zones=zoneList(store.state);root.dataset.zonesDrawn='0';root.dataset.zonesLit='';
@@ -840,7 +955,10 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     const ending=drag;
     try{
       const selection=ending.type==='box'&&!cancel?marqueeSelection():null;
-      if(ending.azKeyIndex>=0){
+      if (ending.type === 'portal') {
+        if (cancel) ending.gesture.cancel();
+        else ending.gesture.end();
+      } else if(ending.azKeyIndex>=0){
         if(poseTimer!==null){clearTimeout(poseTimer);poseTimer=null;}
         if(!cancel)flushAzKeyRotate(ending);
         if(ending.began)store.command({op:cancel?'transaction.cancel':'transaction.commit'},ending.tx);
@@ -1385,6 +1503,28 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     }
     if (!store.ready) return; if (drag) finish(true); canvas.focus(); e.preventDefault();
     hover.textContent = '';
+    if (store.view.page === 'edit' && e.button === 0 &&
+        !mouseLocked() && store.view.tool === 'move' && !e.shiftKey) {
+      const hit = portalHits.slice().reverse().find(({ center, edge, normal }) =>
+        Math.hypot(p[0] - center[0], p[1] - center[1]) < 8 ||
+        (normal && segmentDistance(p, center, normal) < 5) ||
+        edge.some((point, i) => i && point && edge[i - 1] && segmentDistance(p, edge[i - 1], point) < 5));
+      if (hit) {
+        const { id, positionM } = hit.portal;
+        store.setView({ portalEdit: id, selection: [], pathEditing: null, pathPoint: null,
+          inspectorTab: 'scene', accordion: { ...store.view.accordion, 'scene.portals': true } }, false);
+        const factor = sizeFactor();
+        const anchor = portalDragPoint(p, camera, positionM[2] * factor);
+        if (anchor) {
+          drag = { type: 'portal', id, camera, start: p, anchor, factor, initial: positionM, position: positionM,
+            gesture: createTxGesture(store, 'Move echo portal') };
+          if (!tryCapture(e)) finish(true);
+        }
+        schedule();
+        return;
+      }
+      if (store.view.portalEdit != null) store.setView({ portalEdit: null }, false);
+    }
     if (store.view.page === 'edit' && camera.view === 'plan' && e.button === 0 && !isDrawing() && !e.shiftKey && store.view.tool !== 'box' && !mouseLocked()) {
       const zh = zoneHandleAt(p);
       if (zh && startZoneDrag(zh, p, e)) { if (!tryCapture(e)) finish(true); schedule(); return; }
@@ -1516,6 +1656,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
   onCanvas('pointerleave',()=>{cursorLevel=null;hover.textContent='';schedule();});
   onCanvas('pointermove', e => {
     const p = screen(e);
+    if (drag?.type === 'portal') { updatePortalDrag(drag, p); return; }
     if(drag?.type==='draftPoint'){
       if(!drag.moved && Math.hypot(p[0]-drag.start[0],p[1]-drag.start[1])>=3)drag.moved=true;
       if(drag.moved){
@@ -1597,6 +1738,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     store.view.camera = camera; schedule();
   });
   onCanvas('pointerup', e => {
+    if (drag?.type === 'portal') { updatePortalDrag(drag, screen(e)); finish(); return; }
     if (drag?.type === 'draftPoint') {
       if (drag.moved && store.view.pathDraft) store.setView({ pathDraft: store.view.pathDraft.map(q => q.slice()) });
       finish(); return;
@@ -1683,8 +1825,9 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
 
     if (e.key.toLowerCase() === 'f') { e.preventDefault(); fit(e.shiftKey); persistCamera(); }
     if (e.key === 'Home') { camera = createCamera(store.view.projection); fit(); persistCamera(); }
+    if (e.key === 'Escape' && drag?.type === 'portal') { e.preventDefault(); e.stopPropagation(); finish(true); return; }
     if (e.key === 'Escape' && drag?.type === 'zone') { e.preventDefault(); e.stopPropagation(); finish(true); hover.textContent = 'Zone edit cancelled'; return; }
-    if (e.key === 'Escape') { e.preventDefault();finish(true); endDraft(); store.setView({ selection: [], pathEditing: null, pathPoint: null, zoneEdit: null }); }
+    if (e.key === 'Escape') { e.preventDefault();finish(true); endDraft(); store.setView({ selection: [], pathEditing: null, pathPoint: null, zoneEdit: null, portalEdit: null }); }
     if (e.key === 'Enter' && draft.length)closeShape();
     if (modKey(e) && ['z','y'].includes(e.key.toLowerCase())) {
       e.preventDefault();
@@ -1740,7 +1883,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       if(store.view.pathEditing!=null && !(authorStore.state.document.paths?.[store.view.pathEditing]?.points?.length>=2)) store.view.pathEditing = null;
     }
     const nextPose = JSON.stringify([state.document.sources.map((s,i)=>[s, ...['x','y','z','az'].map(k=>v[`s${i+1}${k}`])]),v.lx,v.ly,v.lz,v.laz,state.document.output,state.parameters.effective.zM,state.document.paths]);
-    const nextView = JSON.stringify([store.view.page,store.view.projection,store.view.selection,store.view.energy,store.view.rays,store.view.rayOrder,store.view.raysOccluded,store.view.analysis,store.view.showMic,store.view.camera,store.view.pathDrawing,store.view.pathDraft,store.view.pathShapePreview,store.view.pathOldGhost,store.view.pathEditing,store.view.pathPoint,state.preferences,state.document.editorFlags,state.document.zones,store.view.zoneEdit,store.view.tool]);
+    const nextView = JSON.stringify([store.view.page,store.view.projection,store.view.selection,store.view.energy,store.view.rays,store.view.rayOrder,store.view.raysOccluded,store.view.analysis,store.view.showMic,store.view.camera,store.view.pathDrawing,store.view.pathDraft,store.view.pathShapePreview,store.view.pathOldGhost,store.view.pathEditing,store.view.pathPoint,state.preferences,state.document.editorFlags,state.document.zones,store.view.zoneEdit,state.document.portals,store.view.portalEdit,store.view.tool]);
     const geometryChanged = geometry !== state.document.scene || poseKey !== nextPose;
     // T11 item 1: preset / room / file loads (including asynchronous JUCE load completion and same-preset reload)
     // always frame the whole scene in the current view; ordinary edits within the same room keep manual zoom.

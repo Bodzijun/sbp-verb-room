@@ -74,6 +74,7 @@ inline void listenerUp(verb::Scene& s, double deg = 1e9, bool shift = true) {
             for (auto& p : z.poly) rot(p.first, p.second);
     for (auto* tl : {&s.sources, &s.receivers})
         for (auto& t : *tl) { rot(t.pos.x, t.pos.y); t.azimuthDeg += deg; }
+    for (auto& p : s.portals) { rot(p.pos.x, p.pos.y); p.azimuthDeg = verb::wrapPortalAzimuth(p.azimuthDeg + deg); }
     rot(s.listenerPos.x, s.listenerPos.y);
     s.listenerYaw += deg;
     while (s.listenerYaw > 180.0) s.listenerYaw -= 360.0;
@@ -92,6 +93,7 @@ inline void listenerUp(verb::Scene& s, double deg = 1e9, bool shift = true) {
             for (auto& p : z.poly) { p.first -= x0; p.second -= y0; }
     for (auto* tl : {&s.sources, &s.receivers})
         for (auto& t : *tl) { t.pos.x -= x0; t.pos.y -= y0; }
+    for (auto& p : s.portals) { p.pos.x -= x0; p.pos.y -= y0; }
     s.listenerPos.x -= x0;
     s.listenerPos.y -= y0;
 }
@@ -489,6 +491,177 @@ inline BuiltinRoom vslGrandHall(bool conductor) {
     return room;
 }
 
+inline BuiltinRoom forestRoom(bool dense) {
+    verb::Scene s;
+    s.sr = 48000;
+    s.length = dense ? 1.8 : 1.7;
+    s.height = dense ? 15.5 : 17.0;
+    s.order = 2;
+    s.detectRadius = 1.4;
+    s.mats = verb::surfacePresets();
+    s.ceilMat = -1;  // open sky (ceilingInfinite = false)
+
+    auto addOpaqueOutdoorMat = [&](const char* name, std::array<double, verb::NB> alpha, double scatter, double scatterHf) {
+        verb::Material m;
+        m.name = name;
+        m.cls = verb::SC_Outdoor;
+        m.alpha = alpha;
+        m.tau.fill(0.0);
+        m.scatter = scatter;
+        m.scatterHf = scatterHf;
+        s.mats.push_back(m);
+        return (int)s.mats.size() - 1;
+    };
+    // Semi-transparent leafy material (dense canopy only): part of the energy escapes to the open sky (tau = 10^(-TL/10)).
+    auto addLeafyOutdoorMat = [&](const char* name, std::array<double, verb::NB> alpha, std::array<double, verb::NB> tlDb,
+                                  double scatter, double scatterHf) {
+        verb::Material m;
+        m.name = name;
+        m.cls = verb::SC_Outdoor;
+        for (int b = 0; b < verb::NB; ++b) {
+            m.tau[b] = verb::tlToTau(tlDb[b]);
+            m.alpha[b] = std::min(alpha[b], 1.0 - m.tau[b]);
+        }
+        m.scatter = scatter;
+        m.scatterHf = scatterHf;
+        s.mats.push_back(m);
+        return (int)s.mats.size() - 1;
+    };
+    s.floorMat = dense
+        ? addOpaqueOutdoorMat("Forest_floor",  {0.62, 0.60, 0.54, 0.58, 0.68, 0.78, 0.86}, 0.42, 0.82)
+        : addOpaqueOutdoorMat("Forest_meadow", {0.72, 0.66, 0.42, 0.44, 0.54, 0.66, 0.74}, 0.30, 0.70);
+    const int treeline = dense
+        ? addOpaqueOutdoorMat("Forest_treeline", {0.92, 0.88, 0.44, 0.38, 0.46, 0.64, 0.78}, 0.62, 0.94)
+        : addOpaqueOutdoorMat("Forest_treeline", {0.96, 0.92, 0.42, 0.34, 0.44, 0.60, 0.74}, 0.45, 0.88);
+    const int canopy = dense
+        ? addLeafyOutdoorMat("Forest_canopy", {0.22, 0.28, 0.28, 0.34, 0.42, 0.52, 0.60}, {1.2, 1.6, 2.2, 2.8, 3.6, 4.6, 5.6}, 0.72, 0.96)
+        : addOpaqueOutdoorMat("Forest_canopy", {0.95, 0.91, 0.48, 0.42, 0.50, 0.64, 0.76}, 0.55, 0.92);
+    const int patchMat = dense
+        ? addOpaqueOutdoorMat("Forest_meadow", {0.56, 0.56, 0.50, 0.54, 0.64, 0.74, 0.82}, 0.38, 0.78)
+        : addOpaqueOutdoorMat("Forest_soil",   {0.68, 0.62, 0.36, 0.40, 0.48, 0.58, 0.68}, 0.25, 0.55);
+    const std::vector<std::pair<double, double>> outline = dense
+        ? std::vector<std::pair<double, double>>{
+              {-10.0, -14.0}, {0.8, -14.9}, {9.9, -12.0}, {15.0, -5.0}, {15.6, 3.4}, {11.5, 10.6},
+              {4.0, 14.5}, {-4.5, 14.1}, {-12.0, 10.0}, {-15.4, 3.0}, {-14.8, -5.5}, {-13.2, -10.9}}
+        : std::vector<std::pair<double, double>>{
+              {6.6, -17.0}, {15.3, -11.1}, {17.7, -1.0}, {16.9, 9.5}, {8.3, 15.8}, {-1.6, 19.0},
+              {-10.5, 13.8}, {-17.4, 6.2}, {-18.6, -4.3}, {-12.2, -12.6}, {-3.6, -17.7}};
+    const double wallTop = dense ? 14.0 : 15.0;
+    for (size_t i = 0; i < outline.size(); ++i) {
+        const auto& a = outline[i];
+        const auto& b = outline[(i + 1) % outline.size()];
+        s.walls.push_back(verb::Wall{a.first, a.second, b.first, b.second, treeline, 0.0, wallTop});
+    }
+
+    auto addZone = [&](std::vector<std::pair<double, double>> poly, int mat, double z, bool ceiling) {
+        verb::Zone zn;
+        zn.mat = mat;
+        zn.z = z;
+        zn.poly = std::move(poly);
+        (ceiling ? s.ceilZones : s.floorZones).push_back(std::move(zn));
+    };
+
+    if (dense) {
+        addZone({{-12.2, -2.4}, {-6.6, -3.0}, {-6.0, 7.2}, {-11.0, 7.8}}, patchMat, -1.0, false);
+        addZone({{6.2, -4.2}, {12.2, -3.6}, {11.4, 6.6}, {6.0, 6.0}}, patchMat, -1.0, false);
+        // Broken high crowns: open skylight corridor (|x| < ~4.5) above the source and listener, no low ceiling slab.
+        addZone({{-13.0, -5.5}, {-5.0, -6.0}, {-4.5, 1.0}, {-13.5, 0.5}}, canopy, 8.4, true);
+        addZone({{5.0, -6.5}, {13.5, -6.0}, {13.0, 0.5}, {4.6, 0.0}}, canopy, 9.2, true);
+        addZone({{-11.5, 3.5}, {-4.0, 3.0}, {-4.5, 10.5}, {-10.0, 8.5}}, canopy, 10.0, true);
+        addZone({{4.2, 3.5}, {11.5, 3.0}, {9.6, 10.0}, {4.8, 11.5}}, canopy, 10.8, true);
+        addZone({{-6.0, -12.0}, {1.0, -12.6}, {1.5, -8.0}, {-6.5, -8.5}}, canopy, 11.6, true);
+        addZone({{-3.0, 8.0}, {3.0, 7.8}, {2.5, 13.0}, {-2.5, 12.8}}, canopy, 12.2, true);
+
+        s.clutter.count = 68;
+        s.clutter.minLen = 0.40;
+        s.clutter.maxLen = 0.90;
+        s.clutter.tlMin = 8.0;
+        s.clutter.tlMax = 15.0;
+        s.clutter.hMin = 7.0;
+        s.clutter.hMax = 13.0;
+        s.clutter.minDist = 2.2;
+        s.clutter.seed = 41;
+        s.clutter.material = "Tree_bark";
+        s.roughness = 0.30;
+        s.roughSeed = 41;
+    } else {
+        addZone({{4.5, -10.5}, {8.5, -9.8}, {9.2, 9.8}, {5.0, 10.2}}, patchMat, -1.0, false);
+        addZone({{-15.0, 1.8}, {-8.0, 4.2}, {-7.2, 11.4}, {-12.8, 10.2}}, canopy, 9.5, true);
+        addZone({{7.2, 4.6}, {14.2, 2.2}, {13.4, 9.2}, {7.6, 12.6}}, canopy, 10.4, true);
+        addZone({{-13.4, -8.5}, {-7.2, -11.4}, {-6.0, -5.5}, {-13.0, -3.8}}, canopy, 11.2, true);
+        addZone({{6.4, -12.2}, {13.0, -8.5}, {13.8, -3.0}, {7.6, -4.6}}, canopy, 11.8, true);
+
+        s.clutter.count = 42;
+        s.clutter.minLen = 0.40;
+        s.clutter.maxLen = 0.90;
+        s.clutter.tlMin = 7.0;
+        s.clutter.tlMax = 13.0;
+        s.clutter.hMin = 7.0;
+        s.clutter.hMax = 14.0;
+        s.clutter.minDist = 4.0;
+        s.clutter.seed = 23;
+        s.clutter.material = "Tree_bark";
+        s.roughness = 0.25;
+        s.roughSeed = 23;
+    }
+
+    verb::Transducer src;
+    src.name = "Source";
+    src.pos = verb::Vec3{0.0, 2.0, 1.6};
+    src.azimuthDeg = -90.0;
+    s.sources.push_back(src);
+
+    s.hasListener = true;
+    s.listenerPos = verb::Vec3{0.0, -2.0, 1.5};
+    s.listenerYaw = 90.0;
+    for (int side = 0; side < 2; ++side) {
+        verb::Transducer rc;
+        rc.name = side ? "R" : "L";
+        rc.pos = {s.listenerPos.x + (side ? 0.085 : -0.085), s.listenerPos.y, s.listenerPos.z};
+        rc.azimuthDeg = side ? 35.0 : 145.0;
+        rc.pattern = 0.5;
+        s.receivers.push_back(rc);
+    }
+
+    // Built-in echo portals: the treeline / ridge slap-back of an outdoor space, placed just inside the outline and
+    // facing into the clearing (azimuth = aperture normal, counter-clockwise from +x).
+    auto addPortal = [&](int id, const char* name, verb::Vec3 pos, double az, double width, double level, double delayMs,
+                         double feedback, int taps, double diffusion, double damping, double spread, double modDepth) {
+        verb::Portal p;
+        p.id = id;
+        p.name = name;
+        p.type = verb::PortalType::Echo;
+        p.enabled = true;
+        p.pos = pos;
+        p.azimuthDeg = az;
+        p.widthM = width;
+        p.levelDb = level;
+        p.echo.delayMode = verb::EchoDelayMode::Distance;
+        p.echo.delayMs = delayMs;
+        p.echo.feedback = feedback;
+        p.echo.taps = taps;
+        p.echo.diffusion = diffusion;
+        p.echo.damping = damping;
+        p.echo.spread = spread;
+        p.echo.modDepth = modDepth;
+        s.portals.push_back(p);
+    };
+    if (dense) {
+        addPortal(1, "Woodland Bank Echo", {5.0, 12.5, 4.5}, -108.0, 11.0, -4.0, 45.0, 0.28, 6, 0.78, 0.68, 0.75, 0.24);
+    } else {
+        addPortal(1, "North Treeline Echo", {-3.5, 16.5, 5.0}, -78.0, 14.0, -3.0, 65.0, 0.34, 5, 0.62, 0.58, 0.65, 0.20);
+        addPortal(2, "East Ridge Echo", {15.5, 5.5, 6.0}, -162.0, 12.0, -5.0, 95.0, 0.28, 4, 0.68, 0.62, 0.60, 0.25);
+    }
+
+    detail::listenerUp(s, 0.0, true);
+    verb::sanitizeScene(s);
+    verb::compactMaterials(s);
+    BuiltinRoom r;
+    r.name = dense ? "Forest (dense canopy)" : "Forest (open clearing)";
+    r.text = verb::serializeScene(s);
+    return r;
+}
+
 inline std::vector<BuiltinRoom> builtinRooms() {
     using namespace detail;
     std::vector<std::pair<std::string, verb::Scene>> v;
@@ -562,6 +735,8 @@ inline std::vector<BuiltinRoom> builtinRooms() {
     out.push_back(symphonyHall(true));
     out.push_back(vslGrandHall(false));
     out.push_back(vslGrandHall(true));
+    out.push_back(forestRoom(false));
+    out.push_back(forestRoom(true));
     return out;
 }
 

@@ -25,7 +25,7 @@ export function createJuceBridge(options = {}) {
   const gestures = new Set(), snapshotWaiters = new Set();
   const validator = { assert(...args) { if (!contract) throw new Error('Bridge contract is loading'); return contract.assert(...args); } };
   function reportError(error) {
-    const detail={code:'internal',message:error?.message||String(error)};
+    const detail={code:error?.code||'internal',resync:!!error?.resync,message:error?.message||String(error)};
     options.onError?.(detail);
     for(const id of [...gestures]){gestures.delete(id);try{enqueue({type:'end',id});}catch{}}
     if(globalThis.window?.dispatchEvent&&typeof CustomEvent!=='undefined')window.dispatchEvent(new CustomEvent('verb-bridge-error',{detail}));
@@ -50,7 +50,7 @@ export function createJuceBridge(options = {}) {
       descriptors = message.payload.parameters.descriptors?.parameters || descriptors;
       snapshotWaiters.forEach(w => { clearTimeout(w.timer); w.resolve(message); }); snapshotWaiters.clear();
     }
-    if(message.kind==='error')reportError(new Error(message.payload.message));
+    if(message.kind==='error')reportError(message.payload);
     deliver(listeners,message);
   }
   function relay(update) {try {

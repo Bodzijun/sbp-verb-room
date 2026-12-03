@@ -127,6 +127,10 @@ public:
     // diffusers, like rough real surfaces do. Turns the regular comb ("flanger/phaser") of mirror-like
     // reflections into an irregular, diffuse colouration.
     void setEarlyDiffusion(double amount);
+    // Echo portals (at most kMaxPortals, sanitized here). Control thread only: builds an immutable set off the audio thread
+    // (DSP state of a portal is kept by its id across edits; a new id gets fresh, zeroed state) and hands it to process()
+    // lock-free. Never re-traces or rebuilds the world. Without enabled portals the output is bit-identical to no portals.
+    void setPortals(const std::vector<Portal>& portals);
     // Note: a mono voice on a stereo track arrives identically in every input; fed to several sources in different
     // places it adds coherently with deep, position-dependent phase holes (see rt_test, Test 9). Hosts/plugins
     // should sum such inputs into ONE source before calling process().

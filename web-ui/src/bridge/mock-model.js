@@ -104,8 +104,12 @@ export function computeFitRange(state, marginM = -1) {
   }
   const lx = vals.lx ?? 0, ly = vals.ly ?? 0, lz = vals.lz ?? 1.5;
   accXY(lx, ly); accZ(lz);
-  if ((out.radiusM ?? 0) > 0 && out.layout !== 0 && !(out.layout >= 9 && out.layout <= 11)) {
-    accXY(lx - out.radiusM, ly - out.radiusM); accXY(lx + out.radiusM, ly + out.radiusM);
+  const effLay = out.layout >= 0 ? out.layout : (state.host?.effectiveLayout ?? 1);
+  const lisExt = effLay === 12 ? Math.max(0.5 * (out.deccaSpacingM ?? 2.0), out.deccaCenterForwardM ?? 1.5)
+    : effLay === 13 ? 0.5 * (out.abSpacingM ?? 1.0)
+    : (out.radiusM ?? 0);
+  if (lisExt > 0 && effLay !== 0 && !(effLay >= 9 && effLay <= 11)) {
+    accXY(lx - lisExt, ly - lisExt); accXY(lx + lisExt, ly + lisExt);
   }
   const lpLis = paths[32];
   if (lpLis) { for (const pt of lpLis.points || []) { accXY(pt[0], pt[1]); accZ(pt[2]); } if (lpLis.lookAt && Array.isArray(lpLis.lookPos)) { accXY(lpLis.lookPos[0], lpLis.lookPos[1]); accZ(lpLis.lookPos[2]); } }
@@ -176,7 +180,7 @@ export function updateHost(state) {
   state.host.numPoints = budget(state.document).points;
   const byChannels = { 1: 0, 2: 1, 3: 3, 4: 4, 6: 5, 8: 6, 12: 7 };
   state.host.effectiveLayout = output.layout === -1 ? byChannels[state.host.outputChannels] ?? 8 : output.layout;
-  const configured = [1, 2, 2, 3, 4, 6, 8, 12, Math.min(state.host.outputChannels, 16), 4, 9, 16][state.host.effectiveLayout];
+  const configured = [1, 2, 2, 3, 4, 6, 8, 12, Math.min(state.host.outputChannels, 16), 4, 9, 16, 3, 2][state.host.effectiveLayout];
   state.host.renderedChannels = Math.min(configured, state.host.outputChannels, 16);
   updateStemWarnings(state);
 }
@@ -304,7 +308,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
     if (!['ceiling', 'ceilingZone'].includes(command.ref.kind)) reject('invalid', 'Only ceiling surfaces can open');
     assignMaterial(command.ref, command.open ? null : s.floorMaterial);
   } else if (op === 'room.setAir') ['tempC', 'humidityPct'].forEach(k => { if (k in command) s[k] = command[k]; });
-  else if (op === 'room.setClutter') { Object.keys(s.clutter).forEach(k => { if (k in command) s.clutter[k] = command[k]; }); s.roughSeed = s.clutter.seed; }
+  else if (op === 'room.setClutter') { Object.keys(s.clutter).forEach(k => { if (k in command) s.clutter[k] = command[k]; }); if ('material' in command) s.clutter.material = command.material || 'Furniture_clutter'; s.roughSeed = s.clutter.seed; }
   else if (op === 'room.setRoughness') { if ('roughness' in command) s.roughness = command.roughness; if ('seed' in command) s.roughSeed = command.seed; }
   else if (op === 'room.setDiffraction') s.diffraction = command.enabled;
   else if (op === 'room.clear') { s.walls = []; s.floorZones = []; s.ceilingZones = []; s.clutter.count = 0; s.roughness = 0; }
@@ -494,7 +498,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
       while (source.offsetsM.length < channels(source)) source.offsetsM.push([0, 0, 0]);
       source.offsetsM[command.channel] = command.offsetM;
     }
-  } else if (op === 'output.set') { ['layout', 'radiusM', 'micPattern', 'ambisonicsNormalization', 'ambisonicsLevelDb', 'dryFoldDown'].forEach(k => { if (k in command) d.output[k] = command[k]; }); if (command.micPattern === 7) d.output.radiusM = 0.0875; }
+  } else if (op === 'output.set') { ['layout', 'radiusM', 'micPattern', 'ambisonicsNormalization', 'ambisonicsLevelDb', 'dryFoldDown', 'deccaSpacingM', 'deccaCenterForwardM', 'deccaCenterTrimDb', 'abSpacingM'].forEach(k => { if (k in command) d.output[k] = command[k]; }); if (command.micPattern === 7) d.output.radiusM = 0.0875; }
   else if(op.startsWith('path.')) {
     const emptyPath=()=>({points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1});
     const validEasings=new Set(['linear','easeIn','easeOut','easeInOut']);
@@ -923,6 +927,38 @@ export function applyMutation(state, command, original = state, presetMaterials 
       const nextRoutes = command.routes.map(parseRoute);
       if (nextRoutes.length) d.modulation = { routes: nextRoutes }; else delete d.modulation;
     } else reject('unsupported', `Unknown modulation operation ${op}`);
+  }
+  else if (op.startsWith('portal.')) {
+    const portals = d.portals ?? [];
+    const { op, id, echo, ...fields } = command;
+    if ('type' in fields && fields.type !== 'echo') reject('invalid', 'Unknown portal type');
+    if ('positionM' in fields && (!Array.isArray(fields.positionM) || fields.positionM.length !== 3 ||
+        fields.positionM.some((v, i) => !Number.isFinite(v) || v < (i === 2 ? 0 : -200) || v > (i === 2 ? 30 : 200)))) {
+      reject('invalid', 'Portal position is out of range');
+    }
+    const index = portals.findIndex(portal => portal.id === id);
+    if (op === 'portal.create') {
+      if (portals.length >= 8) reject('budgetExceeded', 'At most 8 portals.');
+      if (index >= 0) reject('invalid', 'Portal ID is already used');
+      const portalId = id ?? Math.max(0, ...portals.map(portal => portal.id)) + 1;
+      portals.push({
+        id: portalId, name: 'Echo portal', type: 'echo', enabled: true,
+        positionM: [0, 0, 2], azimuthDeg: -90, widthM: 8, levelDb: -3, ...fields,
+        echo: { delayMode: 'distance', delayMs: 70, feedback: 0.34, taps: 5,
+          diffusion: 0.60, damping: 0.58, spread: 0.65, modDepth: 0.20, ...echo }
+      });
+      d.portals = portals;
+      return { portalId };
+    }
+    if (index < 0) reject('invalid', 'Portal does not exist');
+    if (op === 'portal.set') {
+      if (!Object.keys(fields).length && !Object.keys(echo ?? {}).length) reject('invalid', 'Portal patch is empty');
+      const portal = portals[index];
+      portals[index] = { ...portal, ...fields, echo: { ...portal.echo, ...echo } };
+    } else if (op === 'portal.delete') {
+      portals.splice(index, 1);
+      if (!portals.length) delete d.portals;
+    }
   }
   else if (op.startsWith('zone.')) {
     // V04c trigger zones (document.zones). Same rules and messages as plugin/SceneCommands.cpp.

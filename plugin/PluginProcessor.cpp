@@ -480,13 +480,13 @@ void VerbProcessor::prepareToPlay(double sr, int block) {
 }
 
 std::vector<VerbProcessor::DryFoldRoute> VerbProcessor::dryFoldRoutes(
-    const verbp::SourceCfg& source, verb::Layout layout, int width) {
+    const verbp::SourceCfg& source, verb::Layout layout, int width, double centerTrimDb) {
     using verb::Layout;
     constexpr float equalPower = 0.70710678118654752440f;
     const bool ambisonic = verb::isAmbisonicLayout(layout);
     const bool centeredSource = source.format == 2 || (source.format >= 4 && source.format <= 6);
-    const bool centerOut = width >= 3 && (layout == Layout::LCR || layout == Layout::Surround51
-        || layout == Layout::Surround71 || layout == Layout::Surround714);
+    const bool centerOut = width >= 3 && (layout == Layout::LCR || layout == Layout::DeccaTree
+        || layout == Layout::Surround51 || layout == Layout::Surround71 || layout == Layout::Surround714);
 
     std::vector<DryFoldRoute> routes;
     const int channels = source.effectiveChannels();
@@ -498,7 +498,10 @@ std::vector<VerbProcessor::DryFoldRoute> VerbProcessor::dryFoldRoutes(
             // ACN W has unity gain in SN3D/N3D; final output conversion applies FuMa and output trim.
             routes.push_back({input, 0, 1.f});
         } else if (mono && centerOut) {
-            routes.push_back({input, 2, 1.f});
+            const float cGain = layout == Layout::DeccaTree
+                ? std::pow(10.f, (float)verb::clampTo(centerTrimDb, -18.0, 6.0, 0.0) / 20.f)
+                : 1.f;
+            routes.push_back({input, 2, cGain});
         } else if (mono) {
             routes.push_back({input, 0, equalPower});
             routes.push_back({input, 1, equalPower});
@@ -1789,6 +1792,10 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
         if (outCfg.ambisonicsNormalization != 0) out.setProperty("ambisonicsNormalization", outCfg.ambisonicsNormalization, nullptr);
         if (outCfg.ambisonicsLevelDb != 0) out.setProperty("ambisonicsLevelDb", outCfg.ambisonicsLevelDb, nullptr);
         if (outCfg.dryFoldDown) out.setProperty("dryFoldDown", true, nullptr);
+        if (outCfg.deccaSpacingM != 2.0) out.setProperty("deccaSpacingM", outCfg.deccaSpacingM, nullptr);
+        if (outCfg.deccaCenterForwardM != 1.5) out.setProperty("deccaCenterForwardM", outCfg.deccaCenterForwardM, nullptr);
+        if (outCfg.deccaCenterTrimDb != 0.0) out.setProperty("deccaCenterTrimDb", outCfg.deccaCenterTrimDb, nullptr);
+        if (outCfg.abSpacingM != 1.0) out.setProperty("abSpacingM", outCfg.abSpacingM, nullptr);
         st.appendChild(out, nullptr);
     }
     st.removeChild(st.getChildWithName("MovementPaths"),nullptr);
@@ -1940,11 +1947,20 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
 }
 
 void VerbProcessor::setStateInformation(const void* data, int size) {
+    applyStateInformation(data, size, false, true);
+}
+
+void VerbProcessor::restoreComparisonState(const juce::MemoryBlock& data) {
+    applyStateInformation(data.getData(), (int)data.getSize(), true, false);
+}
+
+void VerbProcessor::applyStateInformation(const void* data, int size, bool preserveLocalFlags, bool resetComparisonSlots) {
     midiReleaseRequest.store(true, std::memory_order_release);  // V04e: a state load releases every held route note
     auto xml = getXmlFromBinary(data, size);
     if (!xml) return;
     auto st = juce::ValueTree::fromXml(*xml);
     if (!st.isValid()) return;
+    if (resetComparisonSlots && session) session->notifyProjectStateReplaced();
     const verbp::AutomationRange prevRange = getAutomationRange();
     verbp::AutomationRange loadedRange;
     if (st.hasProperty("autoXMin") && st.hasProperty("autoXMax")
@@ -2040,24 +2056,30 @@ void VerbProcessor::setStateInformation(const void* data, int size) {
         }
         auto out = st.getChildWithName("Output");
         outCfg.layout = out.isValid() ? (int)out.getProperty("layout", (int)verb::Layout::StereoORTF) : (int)verb::Layout::StereoORTF;
-        outCfg.layout = std::min(std::max(outCfg.layout, -1), (int)verb::Layout::AmbiX3);  // an unknown layout id must not reach the engine
+        outCfg.layout = std::min(std::max(outCfg.layout, -1), (int)verb::kLastLayout);  // an unknown layout id must not reach the engine
         outCfg.radius = verb::clampTo(out.isValid() ? (double)out.getProperty("radius", 0.1) : 0.1, 0.0, 1.0, 0.1);
         outCfg.micPattern = std::min(std::max(out.isValid() ? (int)out.getProperty("micPattern", 0) : 0, 0), (int)verb::MicPattern::HumanEars);
         outCfg.ambisonicsNormalization = out.isValid() ? (int)out.getProperty("ambisonicsNormalization", 0) : 0;
         outCfg.ambisonicsLevelDb = out.isValid() ? (int)out.getProperty("ambisonicsLevelDb", 0) : 0;
         outCfg.dryFoldDown = out.isValid() && out.getProperty("dryFoldDown").toString() == "1";
+        outCfg.deccaSpacingM = verb::clampTo(out.isValid() ? (double)out.getProperty("deccaSpacingM", 2.0) : 2.0, 0.5, 4.0, 2.0);
+        outCfg.deccaCenterForwardM = verb::clampTo(out.isValid() ? (double)out.getProperty("deccaCenterForwardM", 1.5) : 1.5, 0.0, 3.0, 1.5);
+        outCfg.deccaCenterTrimDb = verb::clampTo(out.isValid() ? (double)out.getProperty("deccaCenterTrimDb", 0.0) : 0.0, -18.0, 6.0, 0.0);
+        outCfg.abSpacingM = verb::clampTo(out.isValid() ? (double)out.getProperty("abSpacingM", 1.0) : 1.0, 0.2, 3.0, 1.0);
         dryFoldDown.store(outCfg.dryFoldDown, std::memory_order_relaxed);
         publishAmbisonicsFormat();
         tailSettings.rays = std::min(std::max((int)st.getProperty("tailRays", 48000), 8000), 384000);
         tailSettings.adaptive = (bool)st.getProperty("adaptiveTail", false);
         syncPatterns();
     }
-    inputMetersOn = (bool)st.getProperty("inputMeters", true);
-    keepRouting = (bool)st.getProperty("keepRouting", false);
-    keepProcessing = (bool)st.getProperty("keepProcessing", false);
-    mixerCompact = (bool)st.getProperty("mixerCompact", true);
-    navLocked = (bool)st.getProperty("navLocked", false);
-    showOutliner = (bool)st.getProperty("showOutliner", false);
+    if (!preserveLocalFlags) {
+        inputMetersOn = (bool)st.getProperty("inputMeters", true);
+        keepRouting = (bool)st.getProperty("keepRouting", false);
+        keepProcessing = (bool)st.getProperty("keepProcessing", false);
+        mixerCompact = (bool)st.getProperty("mixerCompact", true);
+        navLocked = (bool)st.getProperty("navLocked", false);
+        showOutliner = (bool)st.getProperty("showOutliner", false);
+    }
     if (!st.getChildWithProperty("id", "spatialDry").isValid()) {
         juce::ValueTree param("PARAM"); param.setProperty("id", "spatialDry", nullptr);
         param.setProperty("value", 0.f, nullptr); st.appendChild(param, nullptr);  // old projects retain raw bypass
@@ -2449,6 +2471,27 @@ bool VerbProcessor::editSceneMetadata(const std::function<void(verb::Scene&)>& f
     return true;
 }
 
+std::vector<verb::Portal> VerbProcessor::getPortals() const {
+    juce::ScopedLock l(dispLock);
+    return display.portals;
+}
+
+bool VerbProcessor::editScenePortals(std::vector<verb::Portal> portals) {
+    verb::sanitizePortals(portals);
+    {
+        juce::ScopedLock l(dispLock);
+        if (roomLoadPendingLocked()) return false;  // see editScene
+        display.portals = std::move(portals);
+        ++displayEdits;
+        sceneText = verb::serializeScene(display, 6, std::numeric_limits<double>::max_digits10);
+        ++sceneSerial; ++structRevision;  // no geometry epoch: portals never re-trace the world
+    }
+    portalsDirty = true;
+    wake.signal();
+    updateHostDisplay(juce::AudioProcessor::ChangeDetails().withNonParameterStateChanged(true));
+    return true;
+}
+
 std::array<int, 4> VerbProcessor::getLayerModes() const {
     juce::ScopedLock l(dispLock);
     return display.layerModes;
@@ -2775,7 +2818,7 @@ verbp::AutomationRange VerbProcessor::computeFitAutomationRange(double marginM) 
         if (auto* p = apvts.getRawParameterValue(id)) return (double)p->load();
         return 0.0;
     };
-    return verbp::computeFitAutomationRange(sc, sources, output.layout, output.radius, allPaths, readParam, marginM);
+    return verbp::computeFitAutomationRange(sc, sources, output.layout, output.arrayExtentM(), allPaths, readParam, marginM);
 }
 
 verbp::AutomationRange VerbProcessor::fitAutomationRangeToScene(bool clampObjects, bool notifyHost, double marginM) {
@@ -2830,9 +2873,13 @@ void VerbProcessor::setOutputCfg(const verbp::OutputCfg& o) {
         juce::ScopedLock l(dispLock);
         const auto previous = outCfg;
         outCfg = o;
-        outCfg.layout = std::min(std::max(outCfg.layout, -1), (int)verb::Layout::AmbiX3);
+        outCfg.layout = std::min(std::max(outCfg.layout, -1), (int)verb::kLastLayout);
         outCfg.radius = verb::clampTo(outCfg.radius, 0.0, 1.0, 0.1);
         outCfg.micPattern = std::min(std::max(outCfg.micPattern, 0), (int)verb::MicPattern::HumanEars);
+        outCfg.deccaSpacingM = verb::clampTo(outCfg.deccaSpacingM, 0.5, 4.0, 2.0);
+        outCfg.deccaCenterForwardM = verb::clampTo(outCfg.deccaCenterForwardM, 0.0, 3.0, 1.5);
+        outCfg.deccaCenterTrimDb = verb::clampTo(outCfg.deccaCenterTrimDb, -18.0, 6.0, 0.0);
+        outCfg.abSpacingM = verb::clampTo(outCfg.abSpacingM, 0.2, 3.0, 1.0);
         publishAmbisonicsFormat();
         if (outCfg == previous) return;
         dryFoldDown.store(outCfg.dryFoldDown, std::memory_order_relaxed);
@@ -3627,6 +3674,19 @@ void VerbProcessor::run() {
             const auto settings = getTailSettings();
             bundle->engine->setTailQuality(settings.rays, settings.adaptive);
         }
+        if (bundle && portalsDirty.exchange(false)) {  // live echo portal edits: no geometry epoch, no world rebuild
+            verb::Scene ps;
+            bool pending;
+            {
+                juce::ScopedLock l(dispLock);
+                pending = roomLoadPendingLocked();  // the room being loaded brings its own portals in its text
+                if (!pending) ps.portals = display.portals;
+            }
+            if (!pending) {
+                verb::scaleRoomGeometry(ps, sizeParam->load() * .01);  // the engine room is scaled by Size
+                bundle->engine->setPortals(ps.portals);
+            }
+        }
         const double scale = absorptionParam->load();
         const double size=sizeParam->load();
         const bool scaleChanged = scale != appliedAbsorption || size!=engineSize.load();
@@ -3753,7 +3813,7 @@ void VerbProcessor::run() {
                 t.pos=t.pos*sizeFactor;
                 es.sources.push_back(t);
             }
-            es.receivers = verb::makeReceiverArray(lay, center, ocfg.radius, std::min(hostCh, verbp::kMaxReceivers));
+            es.receivers = verb::makeReceiverArray(lay, center, ocfg.radius, std::min(hostCh, verbp::kMaxReceivers), ocfg.receiverArrayOptions());
             if (!verb::isAmbisonicLayout(lay))
                 verb::applyMicPattern(es.receivers, (verb::MicPattern)ocfg.micPattern, ocfg.radius);
             if ((int)es.receivers.size() > verbp::kMaxReceivers) es.receivers.resize(verbp::kMaxReceivers);
@@ -3824,7 +3884,7 @@ void VerbProcessor::run() {
             nb->dryRouteBlend.resize((size_t)nb->maxBlock);
             nb->dryRoutes.reserve(cfg.size());
             for (const auto& source : cfg) {
-                auto routes = dryFoldRoutes(source, lay, nb->R);
+                auto routes = dryFoldRoutes(source, lay, nb->R, ocfg.deccaCenterTrimDb);
                 for (const auto& route : routes)
                     nb->dryFoldWidth = std::max(nb->dryFoldWidth, route.output + 1);
                 nb->dryRoutes.push_back(std::move(routes));
@@ -3932,6 +3992,7 @@ void VerbProcessor::run() {
                     display = sc;
                 }
                 displayGen = r.gen;
+                portalsDirty = true;  // the next loader pass re-sends display.portals (a same-room rebuild may predate an edit)
                 if (r.gen == roomGen) savedRecordedPass = {};
                 ++sceneSerial;
                 if (!r.rebuild) ++structRevision;  // a new room is now displayed (a same-room rebuild changes no document state)
@@ -4269,9 +4330,10 @@ bool VerbProcessor::loadRoomPresetText(const juce::String& text, juce::String& e
                             ar.expandPoint(x - cfg->spread, y - cfg->spread, z);
                             ar.expandPoint(x + cfg->spread, y + cfg->spread, z);
                         }
-                    } else if (!cfg && localOutput.radius > 0.0) {
-                        ar.expandPoint(x - localOutput.radius, y - localOutput.radius, z);
-                        ar.expandPoint(x + localOutput.radius, y + localOutput.radius, z);
+                    } else if (!cfg && localOutput.arrayExtentM() > 0.0) {
+                        const double lisExt = localOutput.arrayExtentM();
+                        ar.expandPoint(x - lisExt, y - lisExt, z);
+                        ar.expandPoint(x + lisExt, y + lisExt, z);
                     }
                 };
                 for (int i = 0; i < (int)localSources.size() && i < verbp::kMaxSources; ++i) {
@@ -4322,7 +4384,7 @@ bool VerbProcessor::loadRoomPresetText(const juce::String& text, juce::String& e
     juce::MemoryBlock data;
     auto stateXml = st.createXml();
     copyXmlToBinary(*stateXml, data);
-    setStateInformation(data.getData(), (int)data.getSize());
+    applyStateInformation(data.getData(), (int)data.getSize(), false, false);
     return true;
 }
 
@@ -4332,18 +4394,23 @@ juce::String VerbProcessor::getExportMessage() const {
 }
 
 void VerbProcessor::startExportIR(const juce::File& dir) {
+    startExportIR(dir, {});
+}
+
+void VerbProcessor::startExportIR(const juce::File& dir, verbp::ExportIrOptions opts) {
     if (exportState.load() == 1) return;
     if (exportThread.joinable()) exportThread.join();
+    opts.stem = (opts.stem >= 0 && opts.stem < kStemBusCount) ? opts.stem : -1;
     exportCancel = false;
     exportState = 1;
     {
         juce::ScopedLock l(dispLock);
         exportMsg = "Exporting impulse responses ...";
     }
-    exportThread = std::thread([this, dir] { runExport(dir); });
+    exportThread = std::thread([this, dir, opts] { runExport(dir, opts); });
 }
 
-void VerbProcessor::runExport(juce::File dir) {
+void VerbProcessor::runExport(juce::File dir, verbp::ExportIrOptions opts) {
     auto setMsg = [&](const juce::String& m) {
         juce::ScopedLock l(dispLock);
         exportMsg = m;
@@ -4410,26 +4477,16 @@ void VerbProcessor::runExport(juce::File dir) {
         const double mix=solo?1.:std::clamp(offline.mixParam->load()*.01,0.,1.);
         const double wet=positioned?1.:std::sin(mix*verb::kPi*.5),dry=positioned?0.:std::cos(mix*verb::kPi*.5);
         bool anySolo=false;for(size_t s=0;s<cfg.size();++s)anySolo|=offline.sourceSolo[s]->load()>=.5f;
-        juce::StringArray used;
-        int written = 0;
-        for (size_t p = 0; p < points.size(); ++p) {
-            if (exportCancel.load()) throw std::runtime_error("cancelled");
-            setMsg("Exporting impulse responses: " + juce::String((int)p + 1) + " / " + juce::String((int)points.size()) + " ...");
+        auto pointGain = [&](const verbp::PointMap& pm, bool& enabled) -> float {
+            enabled = offline.sourceMute[pm.source]->load() < .5f
+                && (!anySolo || offline.sourceSolo[pm.source]->load() >= .5f);
+            return enabled ? juce::Decibels::decibelsToGain(offline.pv[pm.source][4]->load(), -60.f) : 0.f;
+        };
+        auto addDryContribution = [&](size_t p, std::vector<std::vector<float>>& out) {
             const verbp::PointMap& pm = points[p];
             const verbp::SourceCfg& c = cfg[(size_t)pm.source];
-            std::vector<std::vector<float>> out((size_t)R, std::vector<float>(total, 0.f));
-            // Flush the previous point without rebuilding the room or changing RNG seeds.
-            for(size_t pos=0;pos<total+512;pos+=512){cancelled();eng.process(ip.data(),op.data(),512);}
-            const bool enabled=offline.sourceMute[pm.source]->load()<.5f&&(!anySolo||offline.sourceSolo[pm.source]->load()>=.5f);
-            const float sourceGain=enabled?juce::Decibels::decibelsToGain(offline.pv[pm.source][4]->load(),-60.f):0.f;
-            for (size_t pos = 0; pos < total; pos += 512) {
-                cancelled();
-                const int n = (int)std::min<size_t>(512, total - pos);
-                pointInput[p][0]=pos==0?sourceGain:0.f;
-                eng.process(ip.data(), op.data(), n);
-                for(int r=0;r<R;++r)for(int i=0;i<n;++i)out[(size_t)r][pos+i]=(float)(block[(size_t)r][i]*master*wet);
-            }
-            pointInput[p][0]=0.f;
+            bool enabled = false;
+            const float sourceGain = pointGain(pm, enabled);
             // A summed point IR represents a common impulse on all of the point's inputs.
             if (!positioned && !solo && enabled && output.dryFoldDown && mix < 0.9999) {
                 const float gain = (float)dry * sourceGain
@@ -4442,11 +4499,8 @@ void VerbProcessor::runExport(juce::File dir) {
                 const int rawChannel = c.firstIn + std::max(0, pm.channel);
                 if (enabled && rawChannel < exportedChannels && !solo) out[(size_t)rawChannel][0] += (float)dry;
             }
-            juce::String fname = base + "_" + juce::File::createLegalFileName(juce::String(c.name));
-            if (pm.channel >= 0 && c.effectiveChannels() > 1) fname += "_ch" + juce::String(pm.channel + 1);
-            for (int k = 2; used.contains(fname); ++k) fname = fname.upToLastOccurrenceOf("_#", false, false) + "_#" + juce::String(k);
-            used.add(fname);
-            juce::File f = dir.getChildFile(fname + ".wav");
+        };
+        auto writeWavFile = [&](const juce::File& f, const std::vector<std::vector<float>>& out) {
             f.deleteFile();
             std::unique_ptr<juce::FileOutputStream> fos(f.createOutputStream());
             if (!fos) throw std::runtime_error("cannot write " + f.getFullPathName().toStdString());
@@ -4464,14 +4518,98 @@ void VerbProcessor::runExport(juce::File dir) {
                 }
             }
             w->writeFromAudioSampleBuffer(ab, 0, (int)total);
-            w.reset();
-            ++written;
+        };
+        int written = 0;
+        if (opts.mode == verbp::ExportIrOptions::Mode::StemMix) {
+            for (int sb = 0; sb < kStemBusCount; ++sb) {
+                if (opts.stem >= 0 && sb != opts.stem) continue;
+                std::vector<size_t> stemPoints;
+                for (size_t p = 0; p < points.size(); ++p) {
+                    const int sBus = std::clamp(cfg[(size_t)points[p].source].stem, 0, kStemBusCount - 1);
+                    if (sBus == sb) stemPoints.push_back(p);
+                }
+                if (stemPoints.empty()) continue;
+                if (exportCancel.load()) throw std::runtime_error("cancelled");
+                setMsg("Exporting stem Out " + juce::String(sb + 1) + " impulse response ...");
+                std::vector<std::vector<float>> out((size_t)R, std::vector<float>(total, 0.f));
+                // Flush the previous render without rebuilding the room or changing RNG seeds.
+                for (size_t pos = 0; pos < total + 512; pos += 512) { cancelled(); eng.process(ip.data(), op.data(), 512); }
+                for (size_t pos = 0; pos < total; pos += 512) {
+                    cancelled();
+                    const int n = (int)std::min<size_t>(512, total - pos);
+                    for (size_t p : stemPoints) {
+                        bool enabled = false;
+                        const float g = pointGain(points[p], enabled);
+                        pointInput[p][0] = (pos == 0 && enabled) ? g : 0.f;
+                    }
+                    eng.process(ip.data(), op.data(), n);
+                    for (int r = 0; r < R; ++r)
+                        for (int i = 0; i < n; ++i) out[(size_t)r][pos + i] = (float)(block[(size_t)r][i] * master * wet);
+                }
+                for (size_t p : stemPoints) {
+                    pointInput[p][0] = 0.f;
+                    addDryContribution(p, out);
+                }
+                writeWavFile(dir.getChildFile(base + "_Out" + juce::String(sb + 1) + ".wav"), out);
+                ++written;
+            }
+        } else {
+            std::array<juce::StringArray, kStemBusCount> usedByStem;
+            juce::StringArray usedFlat;
+            for (size_t p = 0; p < points.size(); ++p) {
+                const verbp::PointMap& pm = points[p];
+                const verbp::SourceCfg& c = cfg[(size_t)pm.source];
+                const int sb = std::clamp(c.stem, 0, kStemBusCount - 1);
+                if (opts.stem >= 0 && sb != opts.stem) continue;
+                if (exportCancel.load()) throw std::runtime_error("cancelled");
+                setMsg("Exporting impulse responses: " + juce::String((int)p + 1) + " / " + juce::String((int)points.size()) + " ...");
+                std::vector<std::vector<float>> out((size_t)R, std::vector<float>(total, 0.f));
+                // Flush the previous point without rebuilding the room or changing RNG seeds.
+                for (size_t pos = 0; pos < total + 512; pos += 512) { cancelled(); eng.process(ip.data(), op.data(), 512); }
+                bool enabled = false;
+                const float sourceGain = pointGain(pm, enabled);
+                for (size_t pos = 0; pos < total; pos += 512) {
+                    cancelled();
+                    const int n = (int)std::min<size_t>(512, total - pos);
+                    pointInput[p][0] = (pos == 0 && enabled) ? sourceGain : 0.f;
+                    eng.process(ip.data(), op.data(), n);
+                    for (int r = 0; r < R; ++r)
+                        for (int i = 0; i < n; ++i) out[(size_t)r][pos + i] = (float)(block[(size_t)r][i] * master * wet);
+                }
+                pointInput[p][0] = 0.f;
+                addDryContribution(p, out);
+                juce::File targetDir = dir;
+                juce::StringArray* usedPtr = &usedFlat;
+                if (opts.mode == verbp::ExportIrOptions::Mode::PointsByStem) {
+                    targetDir = dir.getChildFile("Out" + juce::String(sb + 1));
+                    if (!targetDir.createDirectory()) throw std::runtime_error("cannot create " + targetDir.getFullPathName().toStdString());
+                    usedPtr = &usedByStem[(size_t)sb];
+                }
+                juce::String fname = base + "_" + juce::File::createLegalFileName(juce::String(c.name));
+                if (pm.channel >= 0 && c.effectiveChannels() > 1) fname += "_ch" + juce::String(pm.channel + 1);
+                for (int k = 2; usedPtr->contains(fname); ++k) fname = fname.upToLastOccurrenceOf("_#", false, false) + "_#" + juce::String(k);
+                usedPtr->add(fname);
+                writeWavFile(targetDir.getChildFile(fname + ".wav"), out);
+                ++written;
+            }
         }
+        if (written == 0) throw std::runtime_error("no sources assigned to the selected stem");
         auto description = offline.getRoomText();
         if (ambisonic) {
             description += "\n# Ambisonics normalization: ";
             description += verbp::ambisonicsNormalizationNames[(size_t)output.ambisonicsNormalization];
             description += "\n# Ambisonics level: " + juce::String(output.ambisonicsLevelDb) + " dB\n";
+        }
+        if (opts.mode != verbp::ExportIrOptions::Mode::Points) {
+            if (!description.endsWithChar('\n')) description += "\n";
+            for (int sb = 0; sb < kStemBusCount; ++sb) {
+                if (opts.stem >= 0 && sb != opts.stem) continue;
+                juce::StringArray names;
+                for (const auto& c : cfg)
+                    if (std::clamp(c.stem, 0, kStemBusCount - 1) == sb) names.add(juce::String(c.name));
+                if (!names.isEmpty())
+                    description += "# Stem Out " + juce::String(sb + 1) + ": " + names.joinIntoString(", ") + "\n";
+            }
         }
         dir.getChildFile(base + "_room.txt").replaceWithText(description);
         setMsg("Exported " + juce::String(written) + " impulse response file(s) and the room to " + dir.getFullPathName());

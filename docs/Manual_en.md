@@ -1,4 +1,4 @@
-# Verb Room 0.5.1 user manual
+# Verb Room 0.5.2 user manual
 
 [Українська версія](Manual_uk.md)
 
@@ -7,7 +7,7 @@
 1. [What Verb Room is](#overview)
 2. [Quick start in REAPER](#quick-start)
 3. [Interface tour](#interface)
-4. [Rooms and materials](#rooms)
+4. [Rooms and materials](#rooms) · [Outdoor spaces](#outdoor-spaces)
 5. [Sources, the listener, and outputs](#sources)
 6. [Controls and modes](#controls)
 7. [Movement and paths](#movement) · [Motion modulation](#motion-modulation) · [Trigger zones](#zones) · [Stems workflow](#stems)
@@ -22,7 +22,7 @@
 
 ## 1. What Verb Room is
 
-Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.5.1 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
+Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.5.2 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
 
 <a name="quick-start"></a>
 
@@ -52,7 +52,7 @@ The steps below use the new interface. Windows needs **WebView2 Runtime** for it
 
 *Main page in the plug-in. The viewport is on the left and the selected object and sound controls are on the right.*
 
-- **Header.** The room preset menu shows the current room. **Save**, **Load file**, and **Export IR** handle preset and impulse-response files. The arrow buttons undo and redo edits. **Physical** and **Creative** change how the sound controls are applied. **Theme** holds editor preferences, **About** (also available in **Edit room**) highlights in warm amber when a newer version is available and opens a dialog with an **Updates** section (automatic 24-hour checks via C++ with **Check automatically** opt-out, **Check now**, **Download**, and `VERB_NO_UPDATE_CHECK=1`, with no browser requests or telemetry), build version, recent highlights, quick tips, voluntary support options, and project links, and **Edit room** opens the geometry editor.
+- **Header.** The room preset menu shows the current room. **Save**, **Load file**, and **Export IR** (with the adjacent **▾** options menu for **Per point (flat)**, **Per point by stem folders**, **Per stem mix WAV**, and stem filter **All / Out 1–4**) handle preset and impulse-response files. The arrow buttons undo and redo edits, and **A / B / A→B** provides session-only instant A/B snapshot comparison across rooms, microphone arrays, and mix settings (`A` and `B` stay local to the session and are not saved in DAW projects or `.verbroom`). **Physical** and **Creative** change how the sound controls are applied. **Theme** holds editor preferences, **About** (also available in **Edit room**) highlights in warm amber when a newer version is available and opens a dialog with an **Updates** section (automatic 24-hour checks via C++ with **Check automatically** opt-out, **Check now**, **Download**, and `VERB_NO_UPDATE_CHECK=1`, with no browser requests or telemetry), build version, recent highlights, quick tips, voluntary support options, and project links, and **Edit room** opens the geometry editor.
 - **Viewport.** Switch among **Plan**, **Front**, **Side**, and **3D**. Use Plan for horizontal positions and Front or Side to check heights. The navigation menu has **Frame all**, **Frame sel.**, and **Lock pan**. The Main viewport also has its own lock button. If a drag has no effect, check the locks.
 - **Overlays.** **Energy** opens the energy-map controls. Choose a source, slice height, octave band, and Direct/Early/Tail components, then analyze. The map estimates modeled coverage on that slice and leaves the audio unchanged. **Rays** shows direct/reflection paths. **Clutter** shows placed obstacles. **Paths** shows movement curves and nodes. **Zones** shows or hides the trigger zones (the zone being edited stays visible; hidden zones cannot be clicked). See the [Energy analyzer guide](Energy_analyzer_0.1.14_en.md) for map interpretation.
 - **Inspector and macro strip.** Select the source or listener to see position, orientation, and movement controls. The strip below the inspector contains **Size**, **Absorption**, **RT60 target**, **Predelay**, **Stereo width**, and **Output**.
@@ -76,7 +76,7 @@ Draw a patch with **Add floor zone** or **Add ceiling zone** by clicking its ver
 
 Select a surface and use **Material** and its catalog to choose a starting material. Absorption is the fraction of energy absorbed in each of seven octave bands (125, 250, 500, 1,000, 2,000, 4,000, and 8,000 Hz). Transmission loss (TL) describes how much sound is lost passing through the material. A lower TL means more sound passes through. Pick a material appropriate to the intended surface and inspect its transmission before using it on a solid exterior wall. Material changes affect the sound and the bake.
 
-In **Scene → Clutter**, set **Count**, **Min length** / **Max length**, **Min height** / **Max height**, and **Min TL** / **Max TL** for the generated obstacles. With the same scene and settings, **Seed** reproduces their placement. **Randomize** changes the seed. **Source clearance** keeps space around sources and the listener. Use the **Clutter** overlay to see the generated obstacles. In **Scene → Air**, set **Temperature** in °C and **Humidity** as relative humidity. The engine models air absorption across the same seven octave bands.
+In **Scene → Clutter**, set **Material** (`Furniture clutter` by default, or presets such as **Tree bark**), **Count** (`0–100`), **Min length** / **Max length**, **Min height** / **Max height** (up to `20 m` / `25 m` for tall trunks and columns), and **Min TL** / **Max TL** for the generated obstacles. With the same scene and settings, **Seed** reproduces their placement. **Randomize** changes the seed. **Source clearance** keeps space around sources and the listener. Use the **Clutter** overlay to see the generated obstacles. In **Scene → Air**, set **Temperature** in °C and **Humidity** as relative humidity. The engine models air absorption across the same seven octave bands.
 
 If a room is meant to be closed, check that every perimeter endpoint meets the next, including the last and first, without duplicated, crossing, or zero-length walls. Check the ceiling and look for unintended openings or wall height gaps. Inspect all source points and the listener above any platform and below the ceiling. An unjoined perimeter can make baking slow. Compare the response to a short impulse, check the decay and any abrupt changes, and reload the saved preset to confirm the result. See the [scene-authoring guide](Scene_authoring_agents_en.md).
 
@@ -93,6 +93,22 @@ By default, host position automation parameters (`s1x..s32z` and `lx..lz`) span 
 - **Fit to scene:** Frames all walls, zones, active source extents, the listener array, and drawn path points / look-at targets with an automatic margin rounded to `0.5 m`. Switching away from the `±200 m` default asks for confirmation first, because changing the range rescales normalized host automation envelopes on that instance.
 - **Manual Min / Max & Reset:** Enter custom bounds directly (minimum span `1.0 m` for X/Y and `0.5 m` for Z), or press **Reset (±200 m)** to restore global bounds. If a narrower range excludes active objects, a warning shows how many will be clamped; pressing **Undo** restores both the previous range and the exact pre-clamp coordinates in one step.
 - **Viewport frame & persistence:** While **Automation range** is open in Edit room, **Plan**, **Front**, and **Side** views draw a dotted box showing the active bounds. Changing range without clamping any object keeps the audio engine output identical and does not invalidate **Bake path**. Non-default ranges are saved in DAW project states and `.verbroom` presets, unioned with local sources/paths under **Keep I/O**, scaled along with the room by **Scale room**, and reset to `±200 m` when loading plain `.txt` or built-in starter rooms.
+
+<a name="outdoor-spaces"></a>
+
+### Outdoor and forest spaces
+
+Because clutter objects are scattered inside the room perimeter, outdoor spaces should start from an open-sky perimeter rather than an empty box:
+
+- **Open sky & treeline perimeter:** Enable **Open sky (no ceiling)** (`ceiling open`) and enclose the clearing with a wide, irregular polygon using high-absorption treeline wall materials (such as `Forest_treeline`) so grazing energy decays naturally without parallel-wall flutter. Keep **Length** moderate (`1.5–2.0 s`) so outdoor air and foliage attenuation dominate.
+- **Ground, trunks, and canopy plates:** Choose outdoor ground materials such as `Forest_meadow`, `Soil`, or `Grass` (using floor zones for paths or clearings). Under **Scene → Clutter**, pick **Tree bark** (`Tree_bark`), raise **Min height** / **Max height** up to `12–22 m`, set **Count** up to `36–100`, and keep **Source clearance** high enough (`3.5–4.5 m`) that trunks surround the listening zone cleanly. Add up to a few high semi-transparent **raised plates** with leafy `Forest_canopy` material for realistic overhead crown scatter and rustle without sealing the sky.
+- **Built-in forest examples:** Load **Forest (open clearing)** or **Forest (dense canopy)** from the built-in room menu to compare an open woodland glade with sparse canopy plates against a denser timber stand, or use either scene as a starting template.
+
+### Portals (Preview)
+
+In **Edit room → Scene → Portals (Preview)**, choose **Add Echo Portal** to place a directional echo reflector. Each scene supports up to eight. Both Forest presets include an Echo Portal. Use **Enabled** to switch it on or off, and use **Facing °** to aim the normal shown on the reflector. Drag the reflector in Plan or 3D to move it horizontally at its current height. In the Front and Side elevation views, drag it vertically to adjust its height (Z). One drag is one undo step. Press **Esc** during the drag to restore its starting position, or press **Delete** or **Backspace** with the portal selected to remove it.
+
+Choose **Distance** for a distance-based echo with an optional **Extra delay**, or **Time** to set the **Delay** directly in milliseconds. Adjust **Feedback** and **Taps** to shape the repeats, **Diffusion** and **Damping** to soften them, **Spread** to widen them, and **Wind mod** for movement. The inspector also exposes the reflector's name, XYZ position, width and level. **Echo** is the available type in this preview.
 
 <a name="sources"></a>
 
@@ -125,11 +141,12 @@ Use **Profile amount** to blend from omnidirectional (0%) to the full profile (1
 
 ### Listener and output routing
 
-Select the listener to set its **X**, **Y**, **Z**, and **Yaw**. In **Settings → Output / microphones**, set **Layout** and check **Rendered / host**. Make room for the output channels in REAPER and route the pins to the track. Stereo layouts include ORTF and XY. Other layouts include Mono, 5.1, 7.1, and 7.1.4. The **Microphones** pattern and **Radius** depend on the layout. **Human ears** models ear spacing and head shadow.
+Select the listener to set its **X**, **Y**, **Z**, and **Yaw**. In **Settings → Output / microphones**, set **Layout** and check **Rendered / host**. Make room for the output channels in REAPER and route the pins to the track. Stereo and orchestral spaced layouts include **Stereo (ORTF)**, **Stereo (XY)**, **Stereo (Spaced AB)** (`2 ch`, **L–R spacing** `0.2–3.0 m`, omni by default; **Radius** only shown with **Human ears**), and **Decca Tree (LRC)** (`3 ch`: `L, R, C = Out 1, 2, 3`, **L–R spacing** `0.5–4.0 m`, **Center forward** `0.0–3.0 m`, **Center trim** `−18…+6 dB` synchronized with **Fold down** `C`, omni by default while keeping 3 capsules under **Human ears**). Other layouts include Mono, LCR, Quad, 5.1, 7.1, 7.1.4, Ring, and AmbiX. For **Decca Tree (LRC)** and **Stereo (Spaced AB)**, **Fit to scene** expands **Automation range** to cover the full microphone footprint.
 
 | Output | Plug-in output channels | REAPER track channels for this output |
 | --- | ---: | ---: |
-| Mono / stereo | 1 / 2 | 2 |
+| Mono / stereo / Spaced AB | 1 / 2 | 2 |
+| Decca Tree (LRC) / LCR | 3 | 4 or 6 |
 | 5.1 / 7.1 / 7.1.4 | 6 / 8 / 12 | 6 / 8 / 12 |
 | AmbiX (1st order) | 4 | 4 |
 | AmbiX (2nd order) | 9 | 10 |
@@ -573,11 +590,11 @@ These are practice setups. Distances and times are example values. The browser f
 
 Use **Save** to make a complete `.verbroom`, and **Load file** to open one. The file contains geometry, materials, source and listener settings, paths, mix parameters, output setup, tail quality, and eligible baked tables. The user library is in the Documents folder under `SBP/Verb Room/Rooms`. Saved presets appear in the room menu. The host project holds your sends, pin assignments, tracks, envelopes, and any instrument instances you set up. Sample libraries are supplied separately.
 
-Built-in choices include **Chamber hall - audience, row 6 (chamber orchestra)** and VSL Grand Hall presets for **audience** and **conductor**. The downloadable packages also include the VSL Grand Hall Audience and Conductor preset files. Both use 32 stereo groups over inputs 1–64, with the same hall and different listener viewpoints. Turn **Keep I/O** off to load the full routing. Leave it on to try another room with your current source formats, assignments, and output layout. Poses and mix settings import by source index. See the [preset guide](Presets_0.1.10_en.md) and [orchestra routing notes](Orchestra_presets.md).
+Built-in choices include **Chamber hall - audience, row 6 (chamber orchestra)**, VSL Grand Hall presets for **audience** and **conductor**, and outdoor templates **Forest (open clearing)** and **Forest (dense canopy)**. The downloadable packages also include the VSL Grand Hall Audience and Conductor preset files. Both VSL presets use 32 stereo groups over inputs 1–64, with the same hall and different listener viewpoints. Turn **Keep I/O** off to load the full routing. Leave it on to try another room with your current source formats, assignments, and output layout. Poses and mix settings import by source index. See the [preset guide](Presets_0.1.10_en.md) and [orchestra routing notes](Orchestra_presets.md).
 
 **Load file** also accepts older `.txt` scenes. They describe geometry. Set up sources, routing, and mix in the plug-in and save as `.verbroom` for complete exchange. Older `.verbroom` files and saved projects still load. Check the bake status after loading and remember that reselecting a built-in room brings in that version's defaults. Before sharing, check for unintended **Mute** or Solo states and test the preset in a fresh instance.
 
-**Export IR** generates static 32-bit float WAV impulse responses, one file per engine point, and a text description of the room. Use the listener and source positions you want before exporting. This is a snapshot of the modeled response and the export excludes LFE. Save a preset or project to share editable motion.
+**Export IR** generates static 32-bit float WAV impulse responses and a text description (`_room.txt`) of the room. Use the adjacent **▾** menu to choose **Mode** (**Per point (flat)** as individual WAVs in the target folder, **Per point by stem folders (Out 1–4)** sorted into `Out1/`–`Out4/`, or **Per stem mix WAV (Out 1–4)** as a linear `<base>_OutN.wav` sum per occupied stem bus including synchronized `Dry Fold down`) and **Stem** filter (**All stems** or a single **Out 1–4** bus; stem export modes also list `# Stem Out N` sources inside `_room.txt`). Position the listener and sources before exporting; the snapshot excludes LFE. Save a preset or project to share editable motion.
 
 <a name="performance"></a>
 
@@ -586,7 +603,7 @@ Built-in choices include **Chamber hall - audience, row 6 (chamber orchestra)** 
 - **Output / microphones** contains **Layout**, **Microphones**, **Show microphone array to scale**, and **Radius**. Check **Rendered / host** and the output meters when setting up surround.
 - **Tail · convolution** contains **Quality**, **Tail rays**, and **Adaptive**. **Preview · 12,000**, **Mix · 48,000**, and **Render · 192,000** set the base ray budget. **Tail rays** sets it manually (8,000–384,000). With any other value the **Quality** menu shows **Custom**. **Adaptive** allows bounded refinement. Changes in quality can invalidate a bake.
 - **Physics** has **Edge diffraction**. The **Array / host** column has **Keep processing during silence**, which is off by default. REAPER can stop calling a silent plug-in after the reported tail. An alternative is the plug-in's REAPER **Compatibility settings → Ignore plug-in reported tail size**.
-- **Theme** has **Accent**, **Background tint**, **Tint strength**, viewport palettes and per-element colors, an **Energy palette**, and **Material-class colours instead of theme roles**. **Mouse wheel changes values (Alt+wheel always does)** is off by default to protect values when scrolling. **Classic UI** is in **Theme** on supported platforms.
+- **Theme** has **Accent**, **Background tint**, **Tint strength**, viewport palettes and per-element colors, an **Energy palette**, **Material-class colours instead of theme roles**, and **Source colours instead of theme role** (colour source markers, multi-channel points, and labels by per-source colour in the 2D/3D viewport). **Mouse wheel changes values (Alt+wheel always does)** is off by default to protect values when scrolling. **Classic UI** is in **Theme** on supported platforms.
 
 For large sessions use **Physical**, especially with third-order AmbiX. Try the lower ray budget while editing and restore the mix budget before your final bake. Leave enough host buffer headroom and check for dropouts at the project sample rate. If playback breaks up, raise the REAPER audio device buffer and try again. A 128-sample block at 48 kHz leaves about 2.7 ms for that block, and a 1,024-sample block leaves about 21 ms. These figures describe block duration. With 0.2.2 the matching recorded-pass workflow was tested with different block sizes. Allow the engine to rebuild and check the bake status after changing the sample rate.
 
@@ -609,7 +626,7 @@ xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Verb Room.vst3
 
 With more than four sources, early reflections update in batches and glide between updates during motion. The geometry is **2.5D**, with vertical walls and horizontal surfaces. Low-frequency wave modes are outside this model. The late tail is a statistical estimate, and the Energy analyzer shows modeled coverage with unit excitation. Treat the readouts as model diagnostics and audition the scene in the session.
 
-The owner tested Windows builds in REAPER through 0.5.1 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, and clutter visibility + `OUT 2–4` indicators in 0.5.1). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.5.1 release notes](Release_0.5.1_en.md)
+The owner tested Windows builds in REAPER through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.5.2 release notes](Release_0.5.2_en.md)
 
 <a name="reporting"></a>
 

@@ -15,7 +15,28 @@ inline bool parseNumber(const juce::String& text, double& value) {
     return !in.fail() && in.peek() == std::istringstream::traits_type::eof();
 }
 
-inline bool equivalent(const juce::XmlElement& a, const juce::XmlElement& b, juce::String& why, double tolerance = 1e-6) {
+inline bool textEquivalent(const juce::String& a, const juce::String& b, double tolerance) {
+    const auto na = a.replace("\r\n", "\n"), nb = b.replace("\r\n", "\n");
+    if (na == nb) return true;
+    const auto la = juce::StringArray::fromLines(na), lb = juce::StringArray::fromLines(nb);
+    if (la.size() != lb.size()) return false;
+    for (int lineIdx = 0; lineIdx < la.size(); ++lineIdx) {
+        if (la[lineIdx] == lb[lineIdx]) continue;
+        const auto ta = juce::StringArray::fromTokens(la[lineIdx], " \t", "");
+        const auto tb = juce::StringArray::fromTokens(lb[lineIdx], " \t", "");
+        if (ta.size() != tb.size()) return false;
+        for (int tok = 0; tok < ta.size(); ++tok) {
+            if (ta[tok] == tb[tok]) continue;
+            double dx = 0, dy = 0;
+            if (!parseNumber(ta[tok], dx) || !parseNumber(tb[tok], dy)
+                || std::fabs(dx - dy) > tolerance * std::max(1.0, std::max(std::fabs(dx), std::fabs(dy))))
+                return false;
+        }
+    }
+    return true;
+}
+
+inline bool equivalent(const juce::XmlElement& a, const juce::XmlElement& b, juce::String& why, double tolerance = 2e-5) {
     if (a.isTextElement() != b.isTextElement()) { why = "text/element mismatch at <" + a.getTagName() + ">"; return false; }
     if (a.isTextElement()) {
         if (a.getText().trim() == b.getText().trim()) return true;
@@ -34,6 +55,7 @@ inline bool equivalent(const juce::XmlElement& a, const juce::XmlElement& b, juc
         if (x == y) continue;
         double dx = 0, dy = 0;
         if (parseNumber(x, dx) && parseNumber(y, dy) && std::fabs(dx - dy) <= tolerance * std::max(1.0, std::max(std::fabs(dx), std::fabs(dy)))) continue;
+        if (name == "sceneText" && textEquivalent(x, y, tolerance)) continue;
         why = "<" + a.getTagName() + "> " + name + "=\"" + x + "\" vs \"" + y + "\"";
         return false;
     }

@@ -34,6 +34,8 @@ export function receivers(state) {
   ];
   defs[7] = [...defs[6], ['Ltf', 45, 45], ['Rtf', -45, 45], ['Ltr', 135, 45], ['Rtr', -135, 45]];
   defs[9] = [['W', 0, 0], ['Y', 90, 0], ['Z', 0, 90], ['X', 0, 0]];
+  defs[12] = [['L', 30, 0], ['R', -30, 0], ['C', 0, 0]];
+  defs[13] = [['L', 0, 0], ['R', 0, 0]];
   const ringCount = Math.min(state.host.outputChannels, 16);
   const ambi = layout >= 9 && layout <= 11, sh = layout === 10 || layout === 11;  // AmbiX 1st..3rd order
   if (sh) defs[layout] = Array.from({ length: layout === 10 ? 9 : 16 }, (_, i) => [`ACN${i}`, 0, 0]);
@@ -43,9 +45,18 @@ export function receivers(state) {
     let local = [radius * Math.cos(e) * Math.cos(a), radius * Math.cos(e) * Math.sin(a), radius * Math.sin(e)];
     if (layout === 1) local = [0, index === 0 ? 0.085 : -0.085, 0];
     if (layout === 2) local = [0, 0, 0];
+    if (layout === 12) {
+      const sp = Math.max(0.5, Math.min(4.0, Number(output.deccaSpacingM ?? 2.0)));
+      const fwd = Math.max(0.0, Math.min(3.0, Number(output.deccaCenterForwardM ?? 1.5)));
+      local = index === 0 ? [0, 0.5 * sp, 0] : index === 1 ? [0, -0.5 * sp, 0] : [fwd, 0, 0];
+    }
+    if (layout === 13) {
+      const sp = Math.max(0.2, Math.min(3.0, Number(output.abSpacingM ?? 1.0)));
+      local = [0, index === 0 ? 0.5 * sp : -0.5 * sp, 0];
+    }
     if (!ambi && output.micPattern === 7 && speakers.length === 2) { local = [0, index === 0 ? radius : -radius, 0]; azimuth = index === 0 ? 90 : -90; }
     const rotated = rotateOffset(local, v.laz);
-    const pattern = sh ? 0 : layout === 9 ? (index === 0 ? 0 : 1) : output.micPattern === 0 ? layout === 0 ? 0 : 0.5 : [0, 0, 0.3, 0.5, 0.63, 0.75, 1, 0][output.micPattern];
+    const pattern = sh ? 0 : layout === 9 ? (index === 0 ? 0 : 1) : output.micPattern === 0 ? ([0, 12, 13].includes(layout) ? 0 : 0.5) : [0, 0, 0.3, 0.5, 0.63, 0.75, 1, 0][output.micPattern];
     return { name: name || String(index + 1), position: centre.map((n, i) => n + rotated[i]), azimuth: azimuth + v.laz, pattern, lfe: !!lfe, rendered: index < state.host.renderedChannels };
   });
 }

@@ -140,3 +140,28 @@ test('E11 rejected batch ends gestures and transport accepts next mode gesture',
  assert.ok(f.calls.some(c=>c.name==='verbParameters'&&c.value.some(a=>a.id==='mix'&&a.type==='end')));
  b.parameters.begin('mode');b.parameters.change('mode',1);b.parameters.end('mode');await new Promise(r=>setTimeout(r,20));assert.equal(errors,1);
 });
+
+test('non-resync bridge errors preserve selection in store.recover while resync and runtime errors clear it', async t => {
+  const f = fake(), errors = [];
+  const native = name => name !== 'verbMessage' ? f.native(name) : async message => {
+    if (message.kind === 'command' && message.payload.op === 'surface.applyPreset') {
+      return [{ schemaVersion: 1, sessionId: message.sessionId, kind: 'error', requestId: message.requestId, payload: { code: 'invalid', message: 'Bad value', requestId: message.requestId, currentRevision: f.state.payload.revision } }];
+    }
+    return f.native(name)(message);
+  };
+  const b = createJuceBridge({ native, backend: f.backend, validator, onError: d => errors.push(d) });
+  const s = createStore(b);
+  t.after(() => { s.dispose(); b.dispose(); });
+  await s.start();
+  await s.setView({ selection: [{ kind: 'wall', index: 0 }] });
+  const reply = await s.command({ op: 'surface.applyPreset', refs: [{ kind: 'wall', index: 0 }], preset: 'NoSuchPreset' });
+  assert.equal(reply.kind, 'error');
+  assert.deepEqual(errors, [{ code: 'invalid', resync: false, message: 'Bad value' }]);
+  s.recover(errors[0]);
+  assert.deepEqual(s.view.selection, [{ kind: 'wall', index: 0 }]);
+  s.recover({ code: 'staleRevision', resync: true, message: 'Changed' });
+  assert.deepEqual(s.view.selection, []);
+  await s.setView({ selection: [{ kind: 'wall', index: 0 }] });
+  s.recover(new Error('boom'));
+  assert.deepEqual(s.view.selection, []);
+});

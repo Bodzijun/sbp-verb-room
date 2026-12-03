@@ -44,14 +44,35 @@ struct OutputCfg {
     int ambisonicsNormalization = 0; // 0 SN3D, 1 N3D, 2 FuMa
     int ambisonicsLevelDb = 0;       // 0, -3, -6 dB
     bool dryFoldDown = true;        // saved states without this attribute use pass-through
+    double deccaSpacingM = 2.0;      // [0.5, 4.0] Decca Tree L-R width, metres
+    double deccaCenterForwardM = 1.5;  // [0.0, 3.0] Decca Tree C forward offset, metres
+    double deccaCenterTrimDb = 0.0;  // [-18.0, 6.0] Decca Tree C trim, dB
+    double abSpacingM = 1.0;         // [0.2, 3.0] Spaced AB L-R width, metres
 
+    double arrayExtentM() const {
+        const auto lay = (verb::Layout)std::clamp(layout, -1, (int)verb::kLastLayout);
+        if (lay == verb::Layout::DeccaTree) return std::max(0.5 * deccaSpacingM, deccaCenterForwardM);
+        if (lay == verb::Layout::SpacedAB) return 0.5 * abSpacingM;
+        return radius;
+    }
+    verb::ReceiverArrayOptions receiverArrayOptions() const {
+        return {layout == (int)verb::Layout::SpacedAB ? abSpacingM : deccaSpacingM, deccaCenterForwardM, deccaCenterTrimDb};
+    }
     bool sameReceivers(const OutputCfg& other) const {
-        return layout == other.layout && radius == other.radius && micPattern == other.micPattern;
+        return layout == other.layout && radius == other.radius && micPattern == other.micPattern
+            && deccaSpacingM == other.deccaSpacingM && deccaCenterForwardM == other.deccaCenterForwardM
+            && deccaCenterTrimDb == other.deccaCenterTrimDb && abSpacingM == other.abSpacingM;
     }
     bool operator==(const OutputCfg& other) const {
         return sameReceivers(other) && ambisonicsNormalization == other.ambisonicsNormalization
             && ambisonicsLevelDb == other.ambisonicsLevelDb && dryFoldDown == other.dryFoldDown;
     }
+};
+
+struct ExportIrOptions {
+    enum class Mode { Points, PointsByStem, StemMix };
+    Mode mode = Mode::Points;
+    int stem = -1;  // -1 = all stems; 0..3 = Out 1..4 only
 };
 
 struct TailSettings {
@@ -143,6 +164,7 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
+    void restoreComparisonState(const juce::MemoryBlock& data);
     verbp::MovementPath getMovementPath(int object) const;
     bool setMovementPath(int object, const verbp::MovementPath&);
     std::vector<verbp::ModulationRoute> getModulationRoutes() const;
@@ -173,6 +195,10 @@ public:
     // the new room through `getSceneSerial()` when the load completes.
     bool editScene(const std::function<void(verb::Scene&)>& fn);
     bool editSceneMetadata(const std::function<void(verb::Scene&)>& fn);
+    // Echo portals of the displayed room (message thread). editScenePortals sanitizes the list, keeps it in the scene text
+    // and the saved state and hands it to the running engine live (no geometry epoch, no re-trace). False while a room loads.
+    std::vector<verb::Portal> getPortals() const;
+    bool editScenePortals(std::vector<verb::Portal> portals);
     bool isRoomLoadPending() const;  // a requested room has not been displayed yet (and did not fail)
     uint64_t analysisRoomGeneration() const { juce::ScopedLock l(dispLock); return roomGen; }
     // Monotonic revision of the structural state (T3): +1 on every accepted structural change, including the live
@@ -224,6 +250,7 @@ public:
     // Renders the impulse response of every engine point (one multichannel WAV per point, channels = the output
     // layout) from the current scene, positions and layout, into `dir`, on a background thread. Also writes the room.
     void startExportIR(const juce::File& dir);
+    void startExportIR(const juce::File& dir, verbp::ExportIrOptions opts);
     int getExportState() const { return exportState.load(); }  // 0 idle, 1 running, 2 done, 3 error
     juce::String getExportMessage() const;
     std::vector<verbp::PointMap> getLivePoints() const;  // engine points of the running setup (grouped by source)
@@ -411,7 +438,7 @@ private:
         int input, output;
         float coefficient;
     };
-    static std::vector<DryFoldRoute> dryFoldRoutes(const verbp::SourceCfg&, verb::Layout, int width);
+    static std::vector<DryFoldRoute> dryFoldRoutes(const verbp::SourceCfg&, verb::Layout, int width, double centerTrimDb = 0.0);
     struct Bundle {
         std::shared_ptr<verb::Engine> engine; // export retains ownership off the audio thread
         std::vector<verbp::SourceCfg> cfg;
@@ -447,7 +474,8 @@ private:
     } stemTransition;
     uint64_t stemRoutingRevision = 0; // guarded by engineLock
     void run() override;
-    void runExport(juce::File dir);
+    void runExport(juce::File dir, verbp::ExportIrOptions opts);
+    void applyStateInformation(const void* data, int size, bool preserveLocalFlags, bool resetComparisonSlots);
     std::thread exportThread, targetThread;
     std::atomic<bool> targetCancel{false};
     std::atomic<int> targetState{0};
@@ -544,6 +572,7 @@ private:
     std::atomic<double> engineAbsorption{-1.}, engineSize{100.};
     std::atomic<float> duckReduction{0};
     std::atomic<bool> qualityDirty{false};
+    std::atomic<bool> portalsDirty{false};  // display.portals changed: the loader thread hands them to the engine
     std::atomic<uint64_t> sceneSerial{0}, loadSerial{0}, reqSerial{0};
     std::atomic<uint64_t> structRevision{1};
     bool roomLoadPendingLocked() const { return roomGen != displayGen && state.load() != 3; }  // dispLock must be held

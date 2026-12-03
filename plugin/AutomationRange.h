@@ -330,7 +330,7 @@ inline AutomationRange computeFitAutomationRange(
         const double lz = readParam("lz");
         accXY(lx, ly);
         accZ(lz);
-        const auto lay = (verb::Layout)std::clamp(outputLayout, 0, (int)verb::Layout::AmbiX3);
+        const auto lay = (verb::Layout)std::clamp(outputLayout, 0, (int)verb::kLastLayout);
         if (outputRadius > 0.0 && lay != verb::Layout::Mono && !verb::isAmbisonicLayout(lay)) {
             accXY(lx - outputRadius, ly - outputRadius);
             accXY(lx + outputRadius, ly + outputRadius);

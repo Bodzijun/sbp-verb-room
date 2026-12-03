@@ -20,8 +20,8 @@ test('Sources mixer routing, peak telemetry, layout persistence and 32 strips in
   t.after(() => browser.close());
   await mkdir(shots, { recursive: true });
 
-  for (const width of [900, 1160]) {
-    const page = await browser.newPage({ viewport: { width, height: width === 900 ? 600 : 760 }, reducedMotion: 'reduce' });
+  for (const [width, height] of [[900, 600], [1160, 760], [1280, 800]]) {
+    const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
     try {
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
@@ -32,13 +32,13 @@ test('Sources mixer routing, peak telemetry, layout persistence and 32 strips in
           const state = fixture.messages.find(msg => msg.kind === 'snapshot').payload;
           const { host, document } = state;
           host.stemBuses = [true, true, true, false];
-          host.inputBuses = Array.from({ length: 32 }, (_, i) => i !== 1 && i < (fixtureName === 'small-room' ? 4 : 32));
+          host.inputBuses = Array.from({ length: 32 }, (_, i) => i !== 1 && i < (fixtureName === 'small-room' ? 6 : 32));
           host.inputBusWidth = 2;
           host.inputChannels = (host.inputBuses.lastIndexOf(true) + 1) * host.inputBusWidth;
           host.outputChannels = 2;
           if (fixtureName === 'small-room') {
             document.sources = ['Violins I', 'Violins II', 'Brass', 'Timpani'].map((name, i) => ({
-              ...document.sources[0], name, firstIn: i * 2, format: i === 0 ? 0 : 1, channels: i === 0 ? 1 : 2, stem: i
+              ...document.sources[0], name, firstIn: i === 0 ? 11 : i * 2, format: i === 0 ? 0 : 1, channels: i === 0 ? 1 : 2, stem: i
             }));
           } else {
             document.sources = Array.from({ length: 32 }, (_, i) => ({
@@ -56,6 +56,29 @@ test('Sources mixer routing, peak telemetry, layout persistence and 32 strips in
       const meters = panel.getByRole('group', { name: 'Output bus meters', exact: true });
       const waitPreference = layout => page.waitForFunction(value =>
         window.verbRoom.store.state.preferences?.sourcesLayout === value, layout);
+      const monoRow = panel.locator('.mix-list .mix-row').first();
+      const monoInput = monoRow.getByRole('textbox', { name: 'Source 1 first input', exact: true });
+      assert.equal(await monoInput.inputValue(), '12');
+      assert.equal(await monoRow.getByText('Mono', { exact: true }).count(), 1);
+      const inputSize = await monoInput.evaluate(el => ({ width: el.clientWidth, needed: el.scrollWidth }));
+      assert.ok(inputSize.width >= 28 && inputSize.needed <= inputSize.width, `${width}×${height}: ${JSON.stringify(inputSize)}`);
+      const rowSizes = await panel.locator('.mix-row').evaluateAll(rows =>
+        rows.map(row => ({ width: row.clientWidth, needed: row.scrollWidth })));
+      assert.ok(rowSizes.every(row => row.needed <= row.width), `Rows overflow at ${width}×${height}: ${JSON.stringify(rowSizes)}`);
+
+      if (width === 1280) {
+        await page.locator('summary').filter({ hasText: 'Theme' }).click();
+        const sourceColours = page.getByRole('switch', { name: 'Source colours instead of theme role', exact: true });
+        const waitSourceColours = value => page.waitForFunction(expected =>
+          window.verbRoom.store.state.preferences.sourceColours === expected, value);
+        await sourceColours.click();
+        await waitSourceColours(true);
+        await page.getByRole('button', { name: 'Reset theme', exact: true }).click();
+        await waitSourceColours(false);
+        assert.equal(await sourceColours.getAttribute('aria-checked'), 'false');
+        await page.getByRole('button', { name: 'Close theme', exact: true }).click();
+      }
+
       await page.getByRole('button', { name: 'Select source 2', exact: true }).click();
       assert.equal(await out(1).textContent(), 'OUT 1');
       assert.equal(await out(4).textContent(), 'OUT 4 · off → OUT 1');
@@ -249,7 +272,7 @@ test('Sources mixer routing, peak telemetry, layout persistence and 32 strips in
       await page.screenshot({ path: join(shots, `mix-${width}.png`) });
       await page.getByRole('tab', { name: 'Sources', exact: true }).click();
 
-      await page.setViewportSize({ width, height: width === 900 ? 600 : 760 });
+      await page.setViewportSize({ width, height });
       await page.reload();
       await page.waitForFunction(() => window.verbRoom?.store.ready);
       await page.waitForSelector('.sources-strips');
