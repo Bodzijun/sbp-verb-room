@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Verb Room is a physically based VST3 room reverb. Draw a room, then use Motion to update the late tail in real time as sources and the listener move.">
-  <title>Verb Room 0.5.1 – Physically based room reverb with Motion and stem buses</title>
+  <title>Verb Room 0.5.2 – Physically based room reverb with Motion and stem buses</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230a121b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2318b0ca%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%209%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%272.2%27 opacity=%27.7%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713.5%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%271.6%27 opacity=%27.4%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <link rel="alternate" hreflang="uk" href="uk/index.html">
@@ -31,7 +31,7 @@
     <section class="hero" aria-labelledby="title">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="release">VST3 · 0.5.1 alpha</p>
+          <p class="release">VST3 · 0.5.2 alpha</p>
           <h1 id="title">Draw the room.<br><em>Hear it move.</em></h1>
           <p class="lead">A physically based room reverb. Build a space from walls and materials, then move sound sources and the listener through it. With Motion, the late reverb follows that movement in real time without Bake.</p>
           <div class="hero-actions">
@@ -455,27 +455,27 @@
     <section class="section" id="whats-new" aria-labelledby="whats-new-title">
       <div class="wrap">
         <svg class="divider-wave" viewBox="0 0 128 28" aria-hidden="true"><path d="M0 14h24l5-5 5 10 6-15 6 20 7-13 7 7 6-7 5 6 5-3h52"/></svg>
-        <h2 id="whats-new-title">What’s new in 0.5.1</h2>
+        <h2 id="whats-new-title">What’s new in 0.5.2</h2>
         <div class="features">
           <div>
-            <h3>Output stem buses and 32 input buses</h3>
-            <p>Route each source to <code>Out 1–4</code>. Duck, Motion-EQ and Freeze capture are shared across groups, so the stem sum matches the full mix. Sources assigned to a disabled host bus fall back to <code>Out 1</code>.</p>
-            <p>Up to 32 auxiliary inputs, <code>Sources</code> to <code>Sources 32</code>, share the 64-channel input budget. REAPER sessions can stay at <code>Plug-in bus size = 2</code> without widening every stem bus.</p>
+            <h3>Decca Tree (LRC) and Stereo (Spaced AB)</h3>
+            <p>Added 3-channel <strong>Decca Tree (LRC)</strong> (<code>L, R, C = Out 1, 2, 3</code> with <strong>L–R spacing</strong>, <strong>Center forward</strong>, and <strong>Center trim</strong> synced with Dry Fold down <code>C</code>) and 2-channel <strong>Stereo (Spaced AB)</strong> (<strong>L–R spacing</strong>).</p>
+            <p>Includes <strong>Fit to scene</strong> automation footprint expansion plus full 2D/3D geometry visualization and sliders in both WebView and Classic UI, with zero new host parameters.</p>
           </div>
           <div>
-            <h3>Dry Fold down</h3>
-            <p>Fold down mixes each source’s dry signal into the active stereo, surround or AmbiX <code>W</code> layout. It respects the source format, Gain, Mute, Solo and the assigned <code>OUT 1–4</code> bus, with a 10 ms crossfade.</p>
-            <p>New instances start in Fold down. Older projects and presets open in Pass-through, bit-identically.</p>
+            <h3>Outdoor / Forest spaces and Portals (Preview)</h3>
+            <p>Added the <code>Tree_bark</code> clutter material, expanded clutter bounds (<strong>Count</strong> <code>0–100</code>, heights up to <code>20 / 25 m</code>), an optional <code>.txt</code> <code>[materialName]</code> token, and two built-in presets: <strong>Forest (open clearing)</strong> and <strong>Forest (dense canopy)</strong>.</p>
+            <p>Added <strong>Portals (Preview)</strong> under <strong>Edit room → Scene</strong>: up to eight directional Echo portals per room, editable across <strong>Plan</strong>, <strong>Front</strong>, <strong>Side</strong>, and <strong>3D</strong> views with single-step Undo.</p>
           </div>
           <div>
-            <h3>Redesigned Sources mixer</h3>
-            <p>Switch between <strong>Rows | Strips</strong>; the choice is kept in preferences. Gain and peak scales run from −60 to +12 dB with a 0 dB mark. Wide stereo L/R meters have peak-hold and a <strong>CLIP</strong> reset. Colour-coded <code>OUT 1–4</code> selectors support <code>Shift</code>/<code>Ctrl</code> batch assignment in one Undo step, and inactive <code>OUT 2–4</code> buses show dashed amber outlines and Pin Connector tooltips.</p>
-            <p><strong>Positioned / Fold down / Pass-through</strong> is one control, synced between <strong>Sources</strong> and <strong>Mix → Output</strong>. <strong>Peak / Smooth</strong> sits in the meter header.</p>
+            <h3>Header A/B compare and Per-Stem IR Export</h3>
+            <p>Added session-only <code>[ A | B ]</code> and <code>A→B / B→A</code> copy buttons in the WebView header, preserving local editor flags across switches and room preset loads without altering <code>.verbroom</code> or project state.</p>
+            <p>Extended <code>Export IR</code> in WebView and Classic UI with <strong>Per point (flat)</strong>, <strong>Per point by stem folders (<code>Out1–4</code>)</strong>, and linear <strong>Per stem mix WAV (<code>Out 1–4</code>)</strong> modes plus <strong>All / Out 1–4</strong> filtering.</p>
           </div>
           <div>
-            <h3>Update notifications and 0.5.1 fixes</h3>
-            <p>A background C++ thread checks <code>latest.json</code> with a 24-hour disk cache (no telemetry; opt out in <strong>About → Updates</strong> or via <code>VERB_NO_UPDATE_CHECK=1</code>), highlighting <strong>About</strong> in amber when an update is available.</p>
-            <p>In 0.5.1, clutter objects stay visible after automatic tail-length updates settle on presets such as Living room, preserving clutter count, roughness and <code>BakeCache</code> hashes.</p>
+            <h3>Sources, Theme &amp; 0.5.x stem foundation</h3>
+            <p>Widened <code>Sources → Rows</code> columns for two-digit channels, added <strong>Theme → Source colours instead of theme role</strong> for per-source 2D/3D viewport markers, and fixed scene-local material preset lookup alongside macOS CI XML tolerances and atomic <code>BakeState::Outdated</code> undo invalidation.</p>
+            <p>Built on the 0.5.x foundation: four output stem buses (<code>Out 1–4</code>), up to 32 aux input buses, Dry Fold down, and built-in <code>latest.json</code> update checks.</p>
           </div>
         </div>
       </div>
@@ -576,7 +576,7 @@
 
     <section class="section" id="download" aria-labelledby="download-title">
       <div class="wrap">
-        <h2 id="download-title">Download Verb Room 0.5.1</h2>
+        <h2 id="download-title">Download Verb Room 0.5.2</h2>
         <p class="narrow">Windows x64, macOS Universal and Linux x86_64. Pay what you want, including zero. Payments support development.</p>
         <div class="download-actions">
           <a class="cta" href="https://ko-fi.com/s/405ebacfcc">Get Verb Room on Ko-fi</a>
@@ -616,16 +616,16 @@
         <h3 class="checksum-title">Package SHA-256</h3>
         <dl class="hashes">
           <div>
-            <dt>VerbRoom-0.5.1-win64.zip</dt>
-            <dd><code>a9f81daddc5aa96d2f056b45a78f73949cac22f5553146149ea35104b100ba5e</code></dd>
+            <dt>VerbRoom-0.5.2-win64.zip</dt>
+            <dd><code>becab26aa4e5cca2fa801e49157c39ff3dc2ad45bb94ead9e094bcf52342fc1f</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.5.1-macos-universal.zip</dt>
-            <dd><code>e66b6f335a47e05a785b16a3263705748aa7c1cf86a96fd2fe734cfd57ac796a</code></dd>
+            <dt>VerbRoom-0.5.2-macos-universal.zip</dt>
+            <dd><code>00d2e742681a7003054956e7dc260ada2c1e3ca8b08d77908cb02914ff320078</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.5.1-linux-x86_64.tar.gz</dt>
-            <dd><code>8c5175609dbbfebc03bad2dcb5d599051d71886258ed77b5520063efd96795a1</code></dd>
+            <dt>VerbRoom-0.5.2-linux-x86_64.tar.gz</dt>
+            <dd><code>35a0f4a049cb81fe47357a63d57a1433faef2c5ededf9bb8b92127038a721058</code></dd>
           </div>
         </dl>
       </div>
@@ -658,7 +658,7 @@
         <h2 id="limits">Known limitations</h2>
         <ul>
           <li>Verb Room is alpha software. Windows is the platform tested in REAPER. Automated performance checks cover multi-source scenes. Live listening and performance on older four-core systems remain open.</li>
-          <li>Version 0.2.0 was tested on a real Mac by a community tester; 0.2.1 through 0.5.1 have yet to be tested on a Mac. When the macOS editor has focus, click outside it to use host shortcuts the editor does not handle. The Linux build has the classic interface only and has not been tried in a real host yet.</li>
+          <li>Version 0.2.0 was tested on a real Mac by a community tester; 0.2.1 through 0.5.2 have yet to be tested on a Mac. When the macOS editor has focus, click outside it to use host shortcuts the editor does not handle. The Linux build has the classic interface only and has not been tried in a real host yet.</li>
           <li>Allow for Motion’s start-up and shared decay with five or more sources. Linked followers use the live tail. MIDI out in Creative during playback, returning to a sampler that feeds Verb Room, was tested in REAPER on Windows. See <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.4.0_en.md">the 0.4.0 details</a> for routing and Bake options.</li>
           <li>VST3 multi-out routing (<code>Out 1–4</code> and <code>Sources</code> to <code>Sources 32</code>) depends on host support. In REAPER, enable auxiliary inputs and outputs in Pin Connector and set <code>Plug-in bus size = 2</code>. Hosts that ignore auxiliary effect outputs can still render stems one after another with Source <strong>Solo</strong>.</li>
           <li>Geometry is 2.5D: vertical walls and horizontal floors, ceilings, and plates. The model covers geometric acoustics without low-frequency room modes. The tail is a statistical estimate.</li>
@@ -670,15 +670,15 @@
 
     <section class="section" aria-labelledby="changes">
       <div class="wrap split">
-        <h2 id="changes">What changed in 0.5.1</h2>
+        <h2 id="changes">What changed in 0.5.2</h2>
         <div>
           <ul>
-            <li><strong>Clutter visibility fix.</strong> Clutter objects now stay visible after automatic tail-length updates settle on presets with furniture/clutter, preserving roughness and <code>BakeCache</code> hashes.</li>
-            <li><strong>Clearer inactive <code>OUT 2–4</code> cues.</strong> Disabled auxiliary output buses use dashed amber framing and Pin Connector fallback tooltips.</li>
-            <li><strong>0.5.x stem buses, Dry Fold down &amp; Sources mixer.</strong> Four output stem buses (<code>Out 1–4</code>) with exact stem sum, 32 aux inputs, Dry Fold down, Rows | Strips mixer, and background <code>latest.json</code> update checks.</li>
-            <li><strong>Cross-platform parity &amp; cleanup.</strong> Updated <code>About</code> changelog, cross-platform stem CI tests, and settled <code>0.5.0 → 0.5.1</code> compatibility.</li>
+            <li><strong>Decca Tree &amp; Spaced AB arrays.</strong> Added 3-channel Decca Tree (LRC) and 2-channel Spaced AB microphone arrays with Center trim synced to Dry Fold down <code>C</code> and WebView/Classic UI sliders.</li>
+            <li><strong>Forest presets &amp; Portals (Preview).</strong> Added <code>Tree_bark</code> clutter up to <code>100</code> / <code>25 m</code>, two built-in Forest starter spaces, and up to 8 directional Echo Portals editable in Plan, Front, Side, and 3D views.</li>
+            <li><strong>Header A/B &amp; Per-Stem IR Export.</strong> Added session-only <code>[ A | B ]</code> comparison keeping editor flags and <code>Per point (flat)</code>, <code>Per point by stem folders</code>, and linear <code>Per stem mix WAV</code> IR export modes.</li>
+            <li><strong>Sources, Theme &amp; CI stability.</strong> Widened Sources columns for 2-digit channels, added Theme per-source colours, widened non-Windows XML tolerances for arm64, fixed <code>testP4Undo</code> invalidation timing, and verified settled <code>0.5.1 → 0.5.2</code> compatibility.</li>
           </ul>
-          <p><a href="#video-040">Watch the 0.4.0 demo</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.5.1_en.md">Read the 0.5.1 release notes</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_en.md">See the roadmap to 1.0</a></p>
+          <p><a href="#video-040">Watch the 0.4.0 demo</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.5.2_en.md">Read the 0.5.2 release notes</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_en.md">See the roadmap to 1.0</a></p>
           <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_en.md">Read the user manual</a>, including a guide to baking paths.</p>
         </div>
       </div>
@@ -696,7 +696,7 @@
       </div>
     </section>
   </main>
-  <footer class="footer"><div class="wrap"><p>Verb Room 0.5.1 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Support the project</a><a lang="uk" hreflang="uk" href="uk/index.html">Українська версія</a></div></div></footer>
+  <footer class="footer"><div class="wrap"><p>Verb Room 0.5.2 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Support the project</a><a lang="uk" hreflang="uk" href="uk/index.html">Українська версія</a></div></div></footer>
   <dialog class="support-dialog" id="support-dialog" aria-labelledby="support-dialog-title">
     <div class="support-dialog-panel">
       <div class="support-dialog-head">

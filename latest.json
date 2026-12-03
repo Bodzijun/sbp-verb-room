@@ -1,9 +1,9 @@
 {
-  "version": "0.5.1",
+  "version": "0.5.2",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "Fixed clutter objects disappearing after automatic tail-length updates settle on presets like Living room.",
-    "Added dashed amber host-routing indicators and Pin Connector fallback tooltips for inactive OUT 2-4 buses.",
-    "Updated About changelog and added cross-platform CI parity for stem bus tests on macOS and Linux."
+    "Added Decca Tree (LRC) and Stereo (Spaced AB) orchestral microphone arrays with Center trim synced to Dry Fold down.",
+    "Added Forest (open clearing / dense canopy) outdoor presets, Tree_bark clutter up to 100 / 25 m, and Portals (Preview) Echo Portals in Plan, Front, Side, and 3D.",
+    "Added session-only header A/B compare, Per-Stem IR Export (Out 1-4), Sources row & Theme source-colour display polish, and CI/bake-undo stability fixes."
   ]
 }
