@@ -1392,7 +1392,19 @@ int main() {
                             && (juce::int64)prop(pl, "checkedAtEpochS") == mockNowEpochS;
                 }
             }
-            check(sawAvail && fetchCount == 1 && updateDir.getChildFile("update-cache.json").existsAsFile(),
+            const bool cacheWritten = updateDir.getChildFile("update-cache.json").existsAsFile();
+            if (!(sawAvail && fetchCount == 1 && cacheWritten)) {
+                std::printf("    update diagnostics: sawAvailable=%d fetchCount=%d cacheFile=%d cacheDir=%s messages=%d\n",
+                            sawAvail, fetchCount, cacheWritten, updateDir.getFullPathName().toRawUTF8(), (int)uMsgs.size());
+                for (const auto& m : uMsgs) {
+                    const auto pl = prop(m, "payload");
+                    if (prop(pl, "event").toString() == "status.update")
+                        std::printf("      status.update state=%s latest=%s checkedAt=%s error=%s\n",
+                                    prop(pl, "state").toString().toRawUTF8(), prop(pl, "latestVersion").toString().toRawUTF8(),
+                                    prop(pl, "checkedAtEpochS").toString().toRawUTF8(), prop(pl, "error").toString().toRawUTF8());
+                }
+            }
+            check(sawAvail && fetchCount == 1 && cacheWritten,
                   "Update: app.checkUpdates emits available status.update and writes update-cache.json");
         }
 
