@@ -60,6 +60,30 @@ static int testAzimuthKeysFast() {
         check(g1test::nearAz(*evaluateAzimuthKeys(rev, 0.75), 175.0), "G1 reverse wrap -170->170 three-quarters = +175");
     }
 
+    {
+        MovementPath spin;
+        spin.points = {{1, 1, 1.5}, {3, 1, 1.5}, {3, 3, 1.5}};
+        spin.closed = true;
+        spin.laps = 3;
+        spin.azKeys = {{0, 0}, {100, 720}};
+        CompiledPath path;
+        path.build(spin);
+        check(validPath(spin) && path.azUnwrapped, "W2 valid multi-turn azimuth path");
+        check(*evaluateAzimuthKeys(spin.azKeys, 0.25, true) == 180.0
+              && *evaluateAzimuthKeys(spin.azKeys, 0.5, true) == 360.0
+              && *evaluateAzimuthKeys(spin.azKeys, 1.0, true) == 720.0,
+              "W2 unwrapped angle covers two full turns");
+        check(path.evaluateAzimuth(0.125, 0.0) == 90.0 && path.evaluateAzimuth(0.25, 0.0) == 180.0
+              && path.evaluateAzimuth(0.5, 0.0) == 0.0 && path.evaluateAzimuth(0.875, 0.0) == -90.0,
+              "W2 Loop azimuth uses Position across spatial laps and wraps at engine input");
+        spin.endless = true;
+        path.build(spin);
+        const auto angleAtPhase = [&](double phase) { return path.evaluateAzimuth(path.endlessEffectiveU(0.0, phase), 0.0); };
+        check(angleAtPhase(0.125) == 90.0 && angleAtPhase(0.5) == 0.0
+              && angleAtPhase(1.0) == 0.0 && g1test::nearAz(angleAtPhase(1.0 - 1e-10), angleAtPhase(1e-10)),
+              "W2 Endless azimuth repeats both turns and joins continuously across the seam");
+    }
+
     // 2. validPath rejects & normalizePathAzKeys
     {
         MovementPath p;
@@ -81,8 +105,8 @@ static int testAzimuthKeysFast() {
         badT = p; badT.azKeys[0].t = std::nan(""); check(!validPath(badT), "G1 rejects NaN t");
         badT = p; badT.azKeys = {{50, 0}, {50, 45}}; check(!validPath(badT), "G1 rejects equal t");
         badT = p; badT.azKeys = {{60, 0}, {40, 45}}; check(!validPath(badT), "G1 rejects non-increasing t");
-        badT = p; badT.azKeys[0].azDeg = 180.1; check(!validPath(badT), "G1 rejects az > 180");
-        badT = p; badT.azKeys[0].azDeg = -180.1; check(!validPath(badT), "G1 rejects az < -180");
+        badT = p; badT.azKeys[0].azDeg = kMaxAzimuthKeyDegrees + 1; check(!validPath(badT), "G1 rejects az above signed limit");
+        badT = p; badT.azKeys[0].azDeg = -kMaxAzimuthKeyDegrees - 1; check(!validPath(badT), "G1 rejects az below signed limit");
         badT = p; badT.azKeys[0].azDeg = std::nan(""); check(!validPath(badT), "G1 rejects NaN az");
         badT = p; badT.azKeys[0].easing = (AzimuthEasing)5; check(!validPath(badT), "G1 rejects easing > Hold");
 
@@ -130,6 +154,42 @@ static int testAzimuthKeysFast() {
         const juce::String xmlWithKeys = p4test::stateXml(p);
         const juce::String presetWithKeys = p.getRoomPresetText();
         check(xmlWithKeys.contains("<AzKey") && presetWithKeys.contains("<AzKey"), "G1 state & preset serialize AzKey children");
+
+        {
+            auto spin = withKeys;
+            spin.azKeys = {{0, 0}, {100, 720}};
+            check(p.setMovementPath(0, spin), "W2 processor accepts 720 degree key");
+            const auto xml = p4test::stateXml(p);
+            const auto preset = p.getRoomPresetText();
+            check(xml.contains("az=\"0\" azUnwrapped=\"720\"") && preset.contains("azUnwrapped=\"720\""),
+                  "W2 XML stores wrapped fallback plus optional authored angle");
+            auto q = std::make_unique<VerbProcessor>();
+            q->setTailSettings({8000, false});
+            q->setPlayConfigDetails(2, 2, 48000, 128);
+            q->prepareToPlay(48000, 128);
+            juce::String err;
+            check(waitReady(*q, 90) && p4test::loadStateXml(*q, xml) && q->getMovementPath(0) == spin,
+                  "W2 project restores unwrapped azimuth");
+            check(q->loadRoomPresetText(preset, err) && waitReady(*q, 90) && q->getMovementPath(0) == spin,
+                  "W2 format 2 preset restores unwrapped azimuth");
+            juce::AudioBuffer<float> audio(2, 128);
+            juce::MidiBuffer midi;
+            const auto allocBefore = stage2AudioAllocations;
+            bool anglesMatch = true;
+            for (double u : {0.0, 0.125, 0.25, 0.5, 0.875, 1.0}) {
+                setP(*q, "s1path", u);
+                for (int i = 0; i < 3; ++i) {
+                    audio.clear();
+                    stage2Process(*q, audio, midi);
+                }
+                anglesMatch = anglesMatch && g1test::nearAz(q->liveAzimuth(0), std::remainder(720.0 * u, 360.0), 0.01);
+            }
+            check(anglesMatch, "W2 processBlock emits the expected angles through both turns");
+            check(stage2AudioAllocations == allocBefore, "W2 multi-turn rendering makes zero audio-thread allocations");
+            const auto legacyXml = xml.replace(" azUnwrapped=\"720\"", "");
+            check(p4test::loadStateXml(*q, legacyXml) && q->getMovementPath(0).azKeys == std::vector<AzimuthKey>{{0, 0}, {100, 0}},
+                  "W2 wrapped fallback remains a valid legacy path when the new attribute is ignored");
+        }
 
         // Removing keys yields byte-identical state XML
         check(p.setMovementPath(0, base), "G1 clear azKeys on processor");

@@ -20,8 +20,8 @@ static std::vector<float> engineIR(Scene sc,int solo,double pd=0,double width=10
  EngineConfig c;c.erOrder=1;c.tailThread=false;c.tailRays=8000;
  Engine e(sc,c);e.setEarlyDiffusion(0);e.setSoloMask(solo);e.setCreativeWet(pd,width,false,0,300);
  std::vector<float> input(4096),output(4096);const float* ip[]={input.data()};float* op[]={output.data()};
- for(int n=0;n<warm;n+=128){std::fill(input.begin(),input.end(),0);e.process(ip,op,std::min(128,warm-n));}
- std::vector<float> ir(24000);for(int n=0;n<24000;n+=128){std::fill(input.begin(),input.end(),0);if(n==0)input[0]=1;e.process(ip,op,std::min(128,24000-n));std::copy_n(output.data(),std::min(128,24000-n),ir.data()+n);}return ir;
+ for(int n=0;n<warm;n+=128){std::fill(input.begin(),input.end(),0.0f);e.process(ip,op,std::min(128,warm-n));}
+ std::vector<float> ir(24000);for(int n=0;n<24000;n+=128){std::fill(input.begin(),input.end(),0.0f);if(n==0)input[0]=1;e.process(ip,op,std::min(128,24000-n));std::copy_n(output.data(),std::min(128,24000-n),ir.data()+n);}return ir;
 }
 static void engineChecks() {
  auto sc=verbp::detail::box(8,6,3,"Brick","Parquet_floor","Plaster",2,2,1,5,3,1.4);sc.receivers.resize(1);sc.receivers[0].pos=sc.listenerPos;sc.receivers[0].pattern=0;sc.sources[0].pattern=0;sc.sources[0].azimuthDeg=0;sc.listenerYaw=0;sc.diffraction=false;

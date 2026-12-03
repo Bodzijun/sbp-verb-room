@@ -71,7 +71,7 @@ test('E17 off-pass and outdated warnings stay visible in pathBakeView and bakeFo
   assert.equal(pathBakeView({ state: 'outdated', object: -1 }, 0).warn, true);
 });
 
-test('F9 inspector separates host automation and baking, with truthful source and warnings', async () => {
+test('F9 inspector separates DAW-pass capture from baking, with truthful source and warnings', async () => {
   const pw = require(process.env.PLAYWRIGHT_MODULE || 'C:/Users/User/AppData/Local/ms-playwright-go/1.57.0/package');
   const { server, url } = await serve({ port: 0, bakeDurationMs: 350 });
   const browser = await pw.chromium.launch({ headless: true, executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe' });
@@ -89,12 +89,12 @@ test('F9 inspector separates host automation and baking, with truthful source an
     const clear = page.locator('[data-clear-recording="0"]');
     const source = page.locator('.path-bake-source');
     const status = page.locator('.path-bake-status');
-    assert.deepEqual(await page.locator('.path-bake-caption').allTextContents(), ['Host automation', 'Bake late tail']);
-    assert.equal(await record.textContent(), 'Record automation');
+    assert.deepEqual(await page.locator('.path-bake-caption').allTextContents(), ['Bake late tail']);
+    assert.equal(await record.textContent(), 'Capture DAW pass for Bake');
     assert.equal(await clear.isDisabled(), true);
     assert.equal(await source.textContent(), 'Bake source: nothing to bake');
     const setting = page.locator('[data-orientation-mode="0"]');
-    assert.match(await record.getAttribute('title'), /host automation.*Record automation.*press Stop, then press Bake path/i);
+    assert.match(await record.getAttribute('title'), /host automation.*Capture DAW pass for Bake.*press Stop, then press Bake path/i);
     assert.match(await bake.getAttribute('title'), /1–2 minutes.*drawn paths in one group, press Bake path only/i);
     assert.equal(await page.locator('[data-clear-bake="0"]').getAttribute('title'),
       'Discard all baked tables. Drawn paths and the recording stay.');
@@ -111,8 +111,8 @@ test('F9 inspector separates host automation and baking, with truthful source an
     assert.equal(await clear.isEnabled(), true);
     await record.click();
     await page.waitForFunction(() => window.verbRoom.store.telemetry['status.load']?.pathBake?.passState === 3);
-    assert.match(await record.getAttribute('title'), /16 samples ready.*Bake path.*Record again/i);
-    assert.equal(await record.textContent(), 'Recorded 16 - Record again');
+    assert.match(await record.getAttribute('title'), /16 samples ready.*Bake path.*Capture again/i);
+    assert.equal(await record.textContent(), 'Recorded 16 - Capture again');
     assert.equal(await source.textContent(), 'Bake source: recorded automation (16 samples)');
     assert.match(await status.textContent(), /Recorded - now press Bake path to compute the tail/);
     assert.equal(await status.evaluate(e => e.classList.contains('warn')), true);
@@ -140,7 +140,7 @@ test('F9 inspector separates host automation and baking, with truthful source an
     await page.waitForSelector('.footer-bake.warn:not([hidden])');
     await page.waitForSelector('.footer-bake-again:not([hidden])');
     assert.equal(await page.locator('[data-bake-path="0"]').evaluate(e => e.classList.contains('warn')), true);
-    for (const [state, title] of [[2, /being recorded.*Stop when the movement ends/], [4, /42 samples ready.*Bake path.*Record again/]]) {
+    for (const [state, title] of [[2, /being recorded.*Stop when the movement ends/], [4, /42 samples ready.*Bake path.*Capture again/]]) {
       await page.evaluate(passState => window.verbRoom.bridge.setBakeStatus({
         state: 'notBaked', object: -1, passState, passSamples: 42, paths: []
       }), state);

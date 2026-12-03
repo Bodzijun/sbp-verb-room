@@ -3,7 +3,7 @@
 import {
   compilePath, evaluateTimeMap, pathGroupMembers, pathId, pointTimeBounds, clampPointTime,
   MIN_WINDOW_GAP, PATH_EASINGS, remainder360, applyEasing, evaluateAzimuthKeys,
-  hasActiveAzimuthKeys, orientationMode, withPathPoses
+  hasActiveAzimuthKeys, orientationMode, withPathPoses, hasUnwrappedAzimuth
 } from '../viewport/movement-path.js';
 export { MIN_WINDOW_GAP, PATH_EASINGS };
 export const AZ_EASINGS = ['linear', 'easeIn', 'easeOut', 'easeInOut', 'hold'];
@@ -79,6 +79,8 @@ export function pathRow(state, o) {
     const evaluated = evaluateAzimuthKeys(p.azKeys, position / 100);
     if (evaluated !== null) azCurrent = evaluated;
   }
+  if (azActive && hasUnwrappedAzimuth(p.azKeys))
+    azCurrent = evaluateAzimuthKeys(p.azKeys, position / 100, true);
   return {
     object: o, label: objectLabel(state, o), colour: objectColour(o, state), enabled: !!p.enabled, closed: !!p.closed,
     endless: !!(p.closed && p.endless), endlessPeriodS: Number.isFinite(p.endlessPeriodS) ? p.endlessPeriodS : 8,
@@ -120,6 +122,25 @@ export const newEnd = (row, v, fine) => r4(clamp(snap(clamp(v, 0, 100), fine), r
 export function newKeyTime(p, index, v, fine) {
   const start = num(p.start, 0), end = num(p.end, 100);
   return r4(clampPointTime(p, index, snap(clamp(axisToTime(start, end, v), 0, 100), fine)));
+}
+// Pin the computed times of the other Auto markers in the same edit. Leaving
+// them automatic would redistribute their times between the new explicit keys.
+export function independentPointTiming(p, index, axis, fine) {
+  const { computedTimes } = compilePath(p);
+  const at = computedTimes[index];
+  const before = computedTimes[index - 1], after = computedTimes[index + 1] ?? 100;
+  const gap = 0.01;
+  const min = Math.ceil((before + gap) * 10000 - 1e-9) / 10000;
+  const max = Math.floor((after - gap) * 10000 + 1e-9) / 10000;
+  if (!Number.isFinite(at) || index <= 0 || (!p.closed && index === p.points.length - 1) || min > max) return null;
+  const time = clamp(snap(axisToTime(p.start ?? 0, p.end ?? 100, axis), fine), min, max);
+  if (Math.abs(time - at) < 1e-9) return null;
+  const times = p.times?.slice() ?? Array(p.points.length).fill(null);
+  const end = p.closed ? p.points.length : p.points.length - 1;
+  for (let i = index - 1; i > 0 && times[i] == null; i--) times[i] = computedTimes[i];
+  for (let i = index + 1; i < end && times[i] == null; i++) times[i] = computedTimes[i];
+  times[index] = time;
+  return { time, times };
 }
 // Shift windows together: delta snapped, limited so that no member leaves 0..100. rows: [{start,end}]
 export function shiftWindows(rows, delta, fine) {
@@ -202,7 +223,7 @@ export function newAzKeyTime(p, index, v, fine) {
 export function azAngleAt(state, o, tPct) {
   const p = state?.document?.paths?.[o];
   if (Array.isArray(p?.azKeys) && p.azKeys.length > 0) {
-    const v = evaluateAzimuthKeys(p.azKeys, clamp(tPct, 0, 100) / 100);
+    const v = evaluateAzimuthKeys(p.azKeys, clamp(tPct, 0, 100) / 100, true);
     if (v !== null) return v === 0 ? 0 : v;
   }
   const id = o === 32 ? 'laz' : `s${o + 1}az`;
@@ -210,11 +231,14 @@ export function azAngleAt(state, o, tPct) {
   return v === 0 ? 0 : v;
 }
 
+export const azimuthDisplayRange = keys => Math.max(180, ...(keys ?? []).map(k => Math.abs(k.az)));
+
 export function azimuthCurvePath(keys, view = FULL_VIEW, width = 1000, height = 24) {
   if (!Array.isArray(keys) || keys.length === 0) return '';
   const pad = 3, mid = height / 2, span = mid - pad;
   const xOf = t => Number((viewFrac(view, t) * width).toFixed(2));
-  const yOf = az => Number((mid - (clamp(az, -180, 180) / 180) * span).toFixed(2));
+  const unwrapped = hasUnwrappedAzimuth(keys), range = azimuthDisplayRange(keys);
+  const yOf = az => Number((mid - (clamp(az, -range, range) / range) * span).toFixed(2));
   const cmds = [`M ${xOf(0)} ${yOf(keys[0].az)}`];
   if (keys[0].t > 0) cmds.push(`L ${xOf(keys[0].t)} ${yOf(keys[0].az)}`);
   for (let i = 0; i + 1 < keys.length; i++) {
@@ -225,7 +249,7 @@ export function azimuthCurvePath(keys, view = FULL_VIEW, width = 1000, height = 
       cmds.push(`L ${xOf(b.t)} ${yOf(b.az)}`);
       continue;
     }
-    const delta = remainder360(b.az - a.az);
+    const delta = unwrapped ? b.az - a.az : remainder360(b.az - a.az);
     const steps = ease === 'linear' ? 1 : 24;
     let prevT = a.t, prevRaw = a.az, prevWrapped = a.az;
     for (let j = 1; j <= steps; j++) {
@@ -233,8 +257,8 @@ export function azimuthCurvePath(keys, view = FULL_VIEW, width = 1000, height = 
       const t = a.t + s * (b.t - a.t);
       const e = applyEasing(ease, s);
       const raw = a.az + delta * e;
-      const wrapped = remainder360(raw);
-      if (Math.abs(wrapped - prevWrapped) > 180) {
+      const wrapped = unwrapped ? raw : remainder360(raw);
+      if (!unwrapped && Math.abs(wrapped - prevWrapped) > 180) {
         const seam = raw > prevRaw ? 180 : -180;
         const prevCont = seam === 180 && prevWrapped < 0 ? prevWrapped + 360 : seam === -180 && prevWrapped > 0 ? prevWrapped - 360 : prevWrapped;
         const curCont = seam === 180 && wrapped < 0 ? wrapped + 360 : seam === -180 && wrapped > 0 ? wrapped - 360 : wrapped;

@@ -50,8 +50,8 @@ inline bool equivalent(const juce::XmlElement& a, const juce::XmlElement& b, juc
     }
     for (int i = 0; i < a.getNumAttributes(); ++i) {
         const auto name = a.getAttributeName(i);
-        if (name != b.getAttributeName(i)) { why = "<" + a.getTagName() + "> attribute " + name + " vs " + b.getAttributeName(i); return false; }
-        const auto x = a.getAttributeValue(i), y = b.getAttributeValue(i);
+        if (!b.hasAttribute(name)) { why = "<" + a.getTagName() + "> missing attribute " + name; return false; }
+        const auto x = a.getAttributeValue(i), y = b.getStringAttribute(name);
         if (x == y) continue;
         double dx = 0, dy = 0;
         if (parseNumber(x, dx) && parseNumber(y, dy) && std::fabs(dx - dy) <= tolerance * std::max(1.0, std::max(std::fabs(dx), std::fabs(dy)))) continue;
@@ -74,6 +74,16 @@ inline bool equivalent(const juce::XmlElement& a, const juce::XmlElement& b, juc
 inline bool equivalent(const juce::XmlElement* a, const juce::XmlElement* b, juce::String& why) {
     if (a == nullptr || b == nullptr) { why = "XML failed to parse"; return false; }
     return equivalent(*a, *b, why);
+}
+
+inline void printByteDiff(const char* label, const juce::String& expected, const juce::String& actual) {
+    const auto a = expected.toStdString(), b = actual.toStdString();
+    const auto [posA, posB] = std::mismatch(a.begin(), a.end(), b.begin(), b.end());
+    if (posA == a.end() && posB == b.end()) return;
+    const auto offset = static_cast<std::size_t>(posA - a.begin());
+    std::printf("    %s: first difference at UTF-8 byte %zu (0-based, expected %zu bytes, actual %zu bytes)\n"
+                "    expected: [%s]\n    actual:   [%s]\n",
+                label, offset, a.size(), b.size(), a.substr(offset, 200).c_str(), b.substr(offset, 200).c_str());
 }
 }
 
@@ -156,9 +166,6 @@ static int testSourceStems() {
     check(loadedLegacy && groups(*restored, {0, 0, 0}) && !legacyState.contains("stem=")
           && savedLegacy == legacyState && savedLegacyData == legacyData,
           "ST-S1 source state without stem round-trips byte-identically");
-    check(!legacyPreset.contains("stem=") && loadPreset(*restored, legacyPreset)
-          && groups(*restored, {0, 0, 0}) && restored->getRoomPresetText() == legacyPreset,
-          "ST-S1 format 2 preset without stem round-trips byte-identically");
 #else
     {
         // Other platforms: structurally equal to the 0.4.0 fixture, and an exact self round trip afterwards.
@@ -176,19 +183,39 @@ static int testSourceStems() {
               && loaded2 && groups(*restored2, {0, 0, 0}) && saved2Data == savedLegacyData,
               "ST-S1 source state without stem is structurally equal to 0.4.0 and re-saves byte-identically");
 
-        const bool presetLoaded = !legacyPreset.contains("stem=") && loadPreset(*restored, legacyPreset)
-                               && groups(*restored, {0, 0, 0});
-        const auto resaved = restored->getRoomPresetText();
-        const auto resavedXml = juce::parseXML(resaved);
-        const bool presetStructural = xmlstruct::equivalent(resavedXml.get(), presetXml.get(), why);
-        if (!presetStructural) std::printf("    structural mismatch: %s\n", why.toRawUTF8());
-        auto restoredPreset = makeProcessor();
-        const bool presetAgain = loadPreset(*restoredPreset, resaved) && groups(*restoredPreset, {0, 0, 0});
-        check(presetLoaded && presetStructural && !resaved.contains("stem=") && presetAgain
-              && restoredPreset->getRoomPresetText() == resaved,
-              "ST-S1 format 2 preset without stem is structurally equal to 0.4.0 and re-exports byte-identically");
     }
 #endif
+
+    {
+        const bool presetLoaded = loadPreset(*restored, legacyPreset) && groups(*restored, {0, 0, 0});
+        const auto resaved = presetLoaded ? restored->getRoomPresetText() : juce::String{};
+        juce::String why;
+        const auto resavedXml = juce::parseXML(resaved);
+        const bool structural = xmlstruct::equivalent(resavedXml.get(), presetXml.get(), why);
+        auto restoredPreset = makeProcessor();
+        const bool presetAgain = resaved.isNotEmpty() && loadPreset(*restoredPreset, resaved)
+                               && groups(*restoredPreset, {0, 0, 0});
+        const auto reexported = presetAgain ? restoredPreset->getRoomPresetText() : juce::String{};
+        const bool stable = presetAgain && reexported == resaved;
+        const bool hasStem = legacyPreset.contains("stem=") || resaved.contains("stem=");
+        bool same = presetLoaded && structural && !hasStem && stable;
+       #if defined(_WIN32)
+        same = same && resaved == legacyPreset;
+       #endif
+        if (!same) {
+            std::printf("    preset loaded with default stems=%d, matching structure=%d, stem attribute present=%d, "
+                        "reloaded with default stems=%d, identical re-export=%d\n",
+                        presetLoaded, structural, hasStem, presetAgain, stable);
+            if (!structural) std::printf("    structural mismatch: %s\n", why.toRawUTF8());
+            xmlstruct::printByteDiff("0.4.0 fixture vs first export", legacyPreset, resaved);
+            xmlstruct::printByteDiff("first vs second export", resaved, reexported);
+        }
+       #if defined(_WIN32)
+        check(same, "ST-S1 format 2 preset without stem round-trips byte-identically");
+       #else
+        check(same, "ST-S1 format 2 preset without stem is structurally equal to 0.4.0 and re-exports byte-identically");
+       #endif
+    }
 
     for (int i = 0; i < 3; ++i) original->setSourceStem(i, i + 1);
     const auto state = c1test::stateXmlOf(*original);

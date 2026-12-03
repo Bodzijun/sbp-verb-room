@@ -277,7 +277,7 @@ function footer() {
     element('span', { className: 'cpu-warning', role: 'status', 'aria-live': 'polite', hidden: true }),
     element('span',{className:'footer-analysis',hidden:true},[element('span',{className:'footer-analysis-text',role:'status','aria-live':'polite'}),button('Cancel',()=>store.command({op:'analysis.cancel'}),{className:'footer-analysis-cancel'})]),
     element('span',{className:'footer-bake',hidden:true},[element('span',{className:'footer-bake-text',role:'status','aria-live':'polite'}),button('Cancel',()=>store.command({op:'path.bakeCancel'}),{className:'footer-bake-cancel',hidden:true}),button('Bake again',()=>{const b=store.telemetry['status.load']?.pathBake;if(b)store.command({op:'path.bake',object:b.object>=0?b.object:'all'});},{className:'footer-bake-again',hidden:true,title:'The baked path no longer matches the room, quality or path: bake it again'})]),
-    element('span', { className: 'footer-status', role:'status', text: store.telemetry['status.load']?.status || state.load.status }), element('span', { text: bridge.mode === 'mock' ? `MOCK · ${state.capabilities.pluginVersion} contract · no audio` : `ENGINE · ${state.capabilities.pluginVersion}` })]);
+    element('span', { className: 'footer-status', role:'status', text: store.telemetry['status.load']?.status || state.load.status }), element('span', { className:'footer-version', text: bridge.mode === 'mock' ? `MOCK · ${state.capabilities.pluginVersion} contract · no audio` : `ENGINE · ${state.capabilities.pluginVersion}` })]);
 }
 function disposeControls() { for (const node of app.querySelectorAll('*')) if (node !== viewport && !node.closest('.perspective-inset') && typeof node.dispose === 'function') node.dispose(); }
 function render() {
@@ -502,6 +502,7 @@ document.addEventListener('keydown', e => {
   if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
   if (!store || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
   const ctrl=modKey(e),key=e.key.toLowerCase();
+  if (ctrl && key === 'c' && window.getSelection()?.toString()) return;
   if (['Delete','Backspace'].includes(e.key)) {
     e.preventDefault();
     if (store.view.page === 'edit' && store.view.portalEdit != null) {

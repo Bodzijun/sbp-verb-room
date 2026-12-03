@@ -60,18 +60,21 @@ test('Dry segments send the existing parameter gesture and output command, mirro
       }), true);
       const outputLayout = await page.evaluate(() => {
         const body = document.querySelector('.mix-output .mix-block-body').getBoundingClientRect();
-        const dryRect = document.querySelector('.mix-output .dry-routing').getBoundingClientRect();
+        const dryRect = document.querySelector('.mix-output .mixer-segments').getBoundingClientRect();
+        const dry = document.querySelector('.mix-output .dry-routing').getBoundingClientRect();
         const knobs = document.querySelector('.mix-output .mix-output-knobs').getBoundingClientRect();
+        const warning = document.querySelector('.mix-output .mix-dry-warning:not([hidden])')?.getBoundingClientRect();
         return {
-          gapAbove: knobs.top - dryRect.bottom,
-          gapBelow: body.bottom - knobs.bottom,
-          knobsBottom: knobs.bottom,
-          bodyBottom: body.bottom
+          gapAbove: dry.top - knobs.bottom,
+          gapBelow: warning ? warning.top - dry.bottom : null,
+          centerOffset: (dryRect.left + dryRect.right - body.left - body.right) / 2,
+          fits: dryRect.left >= body.left && dryRect.right <= body.right && (warning ?? dry).bottom <= body.bottom
         };
       });
-      assert.ok(outputLayout.gapAbove >= 12, `Output knobs should clear Dry bar at ${width}px: ${JSON.stringify(outputLayout)}`);
-      assert.ok(Math.abs(outputLayout.gapAbove - outputLayout.gapBelow) <= 2, `Output knobs should center vertically at ${width}px: ${JSON.stringify(outputLayout)}`);
-      assert.ok(outputLayout.knobsBottom <= outputLayout.bodyBottom + 1, `Output knobs should fit inside panel at ${width}px: ${JSON.stringify(outputLayout)}`);
+      assert.ok(outputLayout.gapAbove >= 8, `Output knobs should clear Dry at ${width}px: ${JSON.stringify(outputLayout)}`);
+      assert.ok(outputLayout.gapBelow === null || Math.abs(outputLayout.gapAbove - outputLayout.gapBelow) <= 1, 'Output rows should have equal gaps');
+      assert.ok(Math.abs(outputLayout.centerOffset) <= 1, 'Dry should be centered in Output');
+      assert.ok(outputLayout.fits, `Output rows should fit their column at ${width}px`);
 
       await segment('Fold down').click();
       await expectDry(0, true);

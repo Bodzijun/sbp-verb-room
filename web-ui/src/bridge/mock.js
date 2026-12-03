@@ -158,7 +158,7 @@ export async function createMockBridge(options = {}) {
   let mockUpdate = null;
   let slotA = null, slotB = null, activeSlot = 'A';
   function buildMockUpdateEvent(override) {
-    const currentVersion = String(state?.capabilities?.pluginVersion || '0.5.2');
+    const currentVersion = String(state?.capabilities?.pluginVersion || '0.5.3');
     if (!override) {
       return {
         event: 'status.update',
@@ -372,6 +372,12 @@ export async function createMockBridge(options = {}) {
                 redo.length = 0;
                 history.push({ portalsBefore: clone(portalsBefore), undoLabel: tx.label });
               }
+            } else if (tx.commands.length && tx.commands.every(cmd => cmd.op === 'path.setPointTiming' && cmd.object === tx.commands[0].object)) {
+              const pathObject = tx.commands[0].object;
+              const pathBefore = tx.initial.document.paths[pathObject];
+              if (JSON.stringify(pathBefore) !== JSON.stringify(state.document.paths[pathObject])) {
+                history.push({ pathObject, pathBefore: clone(pathBefore), undoLabel: tx.label, timingEdit: true });
+              }
             } else {
               history.push({ transactionDocument: clone(tx.initial.document), undoLabel: tx.label });
             }
@@ -555,6 +561,9 @@ export async function createMockBridge(options = {}) {
           const next = clone(state), edit = redo.pop();
           if ('portalsBefore' in edit) {
             history.push(restorePortals(next, edit));
+          } else if (edit.timingEdit) {
+            history.push({ ...edit, pathBefore: clone(state.document.paths[edit.pathObject]) });
+            next.document.paths[edit.pathObject] = edit.pathBefore;
           } else if ('motionBefore' in edit) {
             history.push({ motionBefore: !!state.document.motionTail, undoLabel: edit.undoLabel });
             applyMutation(next, { op: 'tail.setMotion', enabled: edit.motionBefore });
@@ -570,6 +579,13 @@ export async function createMockBridge(options = {}) {
           else if ('portalsBefore' in history.at(-1)) {
             const next = clone(state);
             redo.push(restorePortals(next, history.pop()));
+            change(next, message.requestId);
+            result = ack();
+          }
+          else if (history.at(-1).timingEdit) {
+            const next = clone(state), edit = history.pop();
+            redo.push({ ...edit, pathBefore: clone(state.document.paths[edit.pathObject]) });
+            next.document.paths[edit.pathObject] = edit.pathBefore;
             change(next, message.requestId);
             result = ack();
           }
@@ -627,7 +643,7 @@ export async function createMockBridge(options = {}) {
             if (!tx && op === 'tail.setMotion') history.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
             const rigOp=op==='path.link'||op==='path.setFollow'||op==='path.unlink'||(op==='path.clear'&&(state.document.paths||[]).some((q,i)=>i!==p.object&&q?.follow?.target===p.object));  // V04d: several paths change -> one document undo step
             if(!tx&&rigOp)history.push({transactionDocument:clone(state.document),transactionParams:clone(state.parameters.values),undoLabel:op==='path.link'?(Array.isArray(p.objects)&&p.objects.length>1?`Link ${p.objects.length} sources to path`:'Link to path'):op==='path.setFollow'?('offset'in p?'Edit link offset':'target'in p?'Change link target':'Follow wander'):op==='path.unlink'?'Unlink path':'Clear path'});
-            else if(!tx&&op.startsWith('path.'))history.push({pathObject:p.object,pathBefore:clone(state.document.paths?.[p.object]||{points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1})});
+            else if(!tx&&op.startsWith('path.'))history.push({pathObject:p.object,pathBefore:clone(state.document.paths?.[p.object]||{points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1}), ...(op === 'path.setPointTiming' ? { timingEdit: true, undoLabel: 'Set point timing' } : {})});
             if (!tx && op === 'output.autoMakeup') history.push({makeupBefore:state.parameters.values.makeup});
             if (!tx && op === 'output.set') {
               history.push(Object.keys(p).length === 2 && 'dryFoldDown' in p

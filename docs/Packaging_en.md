@@ -2,14 +2,14 @@
 
 The primary README and installation instructions inside downloadable VST3 archives are English. Optional Ukrainian guides keep the `_uk.md` suffix; English guides use `_en.md`.
 
-`ci/package_vst3.py` automatically generates the English README for macOS and Linux through `ci/binary_readme.py`. It keeps platform-specific installation requirements in `INSTALL.txt`.
+`ci/package_vst3.py` generates the English README through `ci/binary_readme.py`, writes platform-specific requirements in `INSTALL.txt`, and produces an archive with a `.sha256` companion. It reads the release version from `CMakeLists.txt`.
 
-When preparing a Windows package manually, generate its README after copying the plug-in, license, presets and documentation into the staging directory:
+The Windows x64 package includes the converter in `tools/`. Build `verbdir_tool` in the same Release build as the VST3, then package both together.
 
 ```powershell
-python ci/binary_readme.py publish/release/VerbRoom-0.5.2-win64 --version 0.5.2 --platform win64
+python ci/package_vst3.py --build-dir build-msvc --platform win64 --output-dir dist
 ```
 
-Use the version and staging path for the build being packaged. Write `INSTALL.txt` in English, then create the ZIP from that staging directory. Keep the entire VST3 bundle intact.
+The Windows archive contains `tools/verbdir_tool.exe`, `tools/VerbDir Converter.cmd`, `tools/VerbDirConverter.ps1`, `tools/VerbDirConverter.md` and `tools/sofa_to_verbdir.py`. It also ships the complete VST3 bundle, licenses and directivity attribution, presets and guides. The macOS and Linux CI archives omit the Windows converter folder.
 
 After changing documentation in an existing archive, verify that all VST3 bundle files still have the same hashes and regenerate the archive's SHA-256 checksum. Changing only documentation does not require replacing an installed plug-in.

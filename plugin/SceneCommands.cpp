@@ -1857,7 +1857,7 @@ Fail opPath(const juce::var& p,Model& m,const Ctx&) {
         if(!std::isfinite(t)||t<0.0||t>100.0){fieldOut="t";msgOut="t out of range [0, 100]";return false;}
         if(!Args::isNum(av)){fieldOut="az";msgOut="Expected numeric az";return false;}
         const double az=(double)av;
-        if(!std::isfinite(az)||az<-180.0||az>180.0){fieldOut="az";msgOut="az out of range [-180, 180]";return false;}
+        if(!std::isfinite(az)||std::abs(az)>kMaxAzimuthKeyDegrees){fieldOut="az";msgOut="az out of range [-23040, 23040]";return false;}
         AzimuthEasing ease=AzimuthEasing::Linear;
         if(item.hasProperty("easing")&&!parseAzEasing(item.getProperty("easing",{}),ease)){
             fieldOut="easing";msgOut="Invalid azimuth key easing";return false;
@@ -2008,6 +2008,18 @@ Fail opPath(const juce::var& p,Model& m,const Ctx&) {
         if(next.points.size()<2)return {"invalid","Path has fewer than two points","object"};
         int i=a.integer("index",0,(int)next.points.size()-1);if(a.bad())return a.f;
         if(!a.has("time")&&!a.has("easing"))return {"invalid","Expected time and/or easing","time"};
+        if(a.has("times")){
+            const auto* times=a.get("times").getArray();
+            if(!a.has("time")||!times||(size_t)times->size()!=next.points.size())
+                return {"invalid","Expected times matching point count and a selected time","times"};
+            next.times.assign(next.points.size(),std::nullopt);
+            for(size_t j=0;j<next.times.size();++j){
+                const auto& tv=(*times)[(int)j];
+                if(tv.isVoid())continue;
+                if(!Args::isNum(tv))return {"invalid","Expected numeric or null point time","times"};
+                next.times[j]=(double)tv;
+            }
+        }
         if(a.has("time")){
             if(a.isNull("time")){
                 if(!next.times.empty())next.times[(size_t)i].reset();
@@ -2034,14 +2046,14 @@ Fail opPath(const juce::var& p,Model& m,const Ctx&) {
             if(!a.has("t")&&!a.has("az")&&!a.has("easing"))return {"invalid","Expected t, az, and/or easing","az"};
             AzimuthKey ak=next.azKeys[(size_t)i];
             if(a.has("t")){ak.t=a.num("t",0.0,100.0);if(a.bad())return a.f;}
-            if(a.has("az")){ak.azDeg=a.num("az",-180.0,180.0);if(a.bad())return a.f;}
+            if(a.has("az")){ak.azDeg=a.num("az",-kMaxAzimuthKeyDegrees,kMaxAzimuthKeyDegrees);if(a.bad())return a.f;}
             if(a.has("easing")&&!parseAzEasing(a.get("easing"),ak.easing))return {"invalid","Invalid azimuth key easing","easing"};
             next.azKeys.erase(next.azKeys.begin()+i);
             next.azKeys.push_back(ak);
             normalizePathAzKeys(next);
         }else{
             double t=a.num("t",0.0,100.0);if(a.bad())return a.f;
-            double az=a.num("az",-180.0,180.0);if(a.bad())return a.f;
+            double az=a.num("az",-kMaxAzimuthKeyDegrees,kMaxAzimuthKeyDegrees);if(a.bad())return a.f;
             const bool hasEase=a.has("easing");AzimuthEasing ease=AzimuthEasing::Linear;
             if(hasEase&&!parseAzEasing(a.get("easing"),ease))return {"invalid","Invalid azimuth key easing","easing"};
             int hit=-1;for(int i=0;i<(int)next.azKeys.size();++i)if(std::abs(next.azKeys[(size_t)i].t-t)<kAzKeyMinGap){hit=i;break;}

@@ -50,10 +50,10 @@ need testers.
 
 ## Where we are
 
-**Latest release: [0.5.2](Release_0.5.2_en.md)** for Windows x64, macOS Universal and Linux x86_64 ([0.5.1](Release_0.5.1_en.md), [0.5.0](Release_0.5.0_en.md)). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
+**Latest release: [0.5.3](Release_0.5.3_en.md)**, with the Windows x64 package verified locally. The macOS Universal and Linux x86_64 packages require CI. Previous release: [0.5.2](Release_0.5.2_en.md). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
 
 - **A new interface:** resizable, with a 3D room editor, material inspector, dimensions and scale, outliner, decay
-  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.5.2.
+  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.5.3.
 - **Stem buses and Dry Fold down:** four output stem buses (`Out 1–4`) with shared Duck, Motion-EQ, and Freeze for exact stem summation, up to 32 auxiliary input buses (`Sources`–`Sources 32`), and **Dry Fold down** mixing dry sources into the active output layout while keeping legacy projects in **Pass-through**.
 - **Movement paths:** draw a path for a source or the listener and automate one position parameter. Path timing
   (start / end, per-point time, easing), laps and closed paths, groups that move together, orientation (along the path
@@ -94,6 +94,7 @@ We would like to call the next major version 1.0 when the following is in place.
 - Turning an object by hand (Manual orientation) no longer breaks a bake. **Done in 0.2.2**, for group bakes and for recorded
   passes: for Manual objects the baked table no longer requires an azimuth match (position still has to match). The
   direct sound and the early reflections follow the live azimuth; the baked tail keeps the azimuth it was baked with.
+- **Done in 0.5.3.** Timeline Follow DAW and Linked / Independent editing, multi-turn azimuth keys, path-marker gestures for DAW automation, and Capture DAW pass for Bake. Live freehand motion capture into a path is planned for 0.6.
 - **Done in 0.3.0.** Azimuth keys on the timeline: a strip for the azimuth of each object next to its movement strip, locked to the same
   position axis and the same table. Add keys anywhere and set the angle on a key with a slider or by turning the object
   in the scene editor. Keys support hold and easing (shortest arc across ±180°). The azimuth is then known in advance and baked with the path, so

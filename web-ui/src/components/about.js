@@ -191,7 +191,7 @@ export function createAboutDialog({ store, getBridgeMode, getSponsors = () => SP
     const autoOn = state?.preferences?.updateCheckAuto !== false;
     const dismissedVer = String(state?.preferences?.updateDismissedVersion || '').trim();
     const rawVer = state?.capabilities?.pluginVersion;
-    const currentVer = String(update?.currentVersion || rawVer || '0.5.2');
+    const currentVer = String(update?.currentVersion || rawVer || '0.5.3');
     const uState = String(update?.state || 'idle');
     const latestVer = String(update?.latestVersion || '').trim();
     const downloadUrl = String(update?.url || DEFAULT_RELEASES_URL);

@@ -1,4 +1,4 @@
-# Verb Room 0.5.2 user manual
+# Verb Room 0.5.3 user manual
 
 [Українська версія](Manual_uk.md)
 
@@ -8,9 +8,9 @@
 2. [Quick start in REAPER](#quick-start)
 3. [Interface tour](#interface)
 4. [Rooms and materials](#rooms) · [Outdoor spaces](#outdoor-spaces)
-5. [Sources, the listener, and outputs](#sources)
-6. [Controls and modes](#controls)
-7. [Movement and paths](#movement) · [Motion modulation](#motion-modulation) · [Trigger zones](#zones) · [Stems workflow](#stems)
+5. [Sources, the listener, and outputs](#sources) · [Signal routing at a glance](#signal-routing)
+6. [Controls and modes](#controls) · [Stems workflow](#stems)
+7. [Movement and paths](#movement) · [Motion modulation](#motion-modulation) · [Trigger zones](#zones)
 8. [Baking explained](#baking) · [Decision table](#bake-decision) · [Workflows](#bake-workflows) · [Statuses](#bake-status) · [Examples](#bake-examples) · [FAQ](#bake-faq)
 9. [Presets and sharing](#presets)
 10. [Settings and performance](#performance)
@@ -22,7 +22,7 @@
 
 ## 1. What Verb Room is
 
-Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.5.2 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
+Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.5.3 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
 
 <a name="quick-start"></a>
 
@@ -37,10 +37,10 @@ Close the host before installing or replacing the plug-in. Copy the entire **Ver
 | Linux | `~/.vst3/` |
 
 1. Open REAPER, rescan VST3 plug-ins if needed, and add **Verb Room** as an FX on a new track. Use a separate bus so you can route one or more dry tracks into the room.
-2. Start with a stereo bus. In the bus routing window set the track to **2 channels**. In the Verb Room FX pin connector, check that the first two input and output pins correspond to track channels 1 and 2. For a mono experiment, only the first plug-in input needs signal. Keep both output pins connected for stereo.
-3. Choose a small room from the room preset menu. In **Sources**, select an existing source or press **+ Source**. For one dry clip, use **Mono**, set **In** to 1, and send the clip's track to bus channel 1. Check the source meter. If you want to audition only the room bus, disable the dry track's separate master/parent send while leaving its send to the bus active.
-4. Select the source and then the **Listener** in the viewport. Place them apart inside the room. In **Settings**, pick **Stereo (ORTF)** or **Stereo (XY)**. Play the clip and check both the source and output meters. Try **Mix** and **Positioned dry** if you want to adjust the balance of modeled direct sound and reflections.
-5. For more sources, give each send a destination range and set the source's **In** and **Format** to match. For example, two stereo sources can use 1/2 and 3/4 on a four-channel bus. Check the corresponding pins and keep the stereo output on 1/2. For a 32-group VSL preset use **64 track channels** and all 64 input pins, switch off **Keep I/O**, then load the preset and create the sends. The preset configures the plug-in. You create tracks, sends, and pin mappings in REAPER.
+2. Set the room track to **2 channels**. In the FX Pin Connector, map the main input bus `Sources` and the main output bus `Out 1` to track channels 1–2. Leave the stem buses `Out 2–4` disabled for this first pass.
+3. Load a small room preset and select Source 1 in **Sources**. For a mono clip, set **Format** to **Mono** and **In** to `1`, then send the clip to channel 1 of the room track. Disable the clip track’s master/parent send to hear only the room track.
+4. Place the source and **Listener** apart inside the room. Choose **Stereo (ORTF)** or **Stereo (XY)** in **Settings**, play the clip, and check the source and **OUT 1** meters. New instances use **Dry → Fold down**, which mixes each source’s dry signal into the active output layout. Adjust **Mix**, or choose **Dry → Positioned** or **Dry → Pass-through**. See [Controls and modes](#controls).
+5. For stereo pairs, set `Plug-in bus size = 2` and enable the extra input buses in the Pin Connector. Set **Format** to match the send and **In** to its first input channel. For consecutive stereo pairs, **In** `1` uses `Sources` and **In** `3` uses `Sources 2` (up to 32 buses and 64 input channels). For stems, enable `Out 2–4` in the Pin Connector and assign **OUT 1–4** per source. A source assigned to a disabled output bus plays through `Out 1`. See [Signal routing at a glance](#signal-routing) and [Stems workflow](#stems). For a 32-group VSL preset, set **64 track channels**, map all 64 input pins, turn off **Keep I/O**, load the preset, and create the sends.
 
 The steps below use the new interface. Windows needs **WebView2 Runtime** for it, and macOS uses system WKWebView. **Theme → Classic UI** switches editors. In the classic editor, **New UI** appears when the platform supports it. Launch the host with `VERB_UI=classic` to force the classic editor. See the [interface switching notes](Release_0.2.0_en.md).
 
@@ -56,7 +56,7 @@ The steps below use the new interface. Windows needs **WebView2 Runtime** for it
 - **Viewport.** Switch among **Plan**, **Front**, **Side**, and **3D**. Use Plan for horizontal positions and Front or Side to check heights. The navigation menu has **Frame all**, **Frame sel.**, and **Lock pan**. The Main viewport also has its own lock button. If a drag has no effect, check the locks.
 - **Overlays.** **Energy** opens the energy-map controls. Choose a source, slice height, octave band, and Direct/Early/Tail components, then analyze. The map estimates modeled coverage on that slice and leaves the audio unchanged. **Rays** shows direct/reflection paths. **Clutter** shows placed obstacles. **Paths** shows movement curves and nodes. **Zones** shows or hides the trigger zones (the zone being edited stays visible; hidden zones cannot be clicked). See the [Energy analyzer guide](Energy_analyzer_0.1.14_en.md) for map interpretation.
 - **Inspector and macro strip.** Select the source or listener to see position, orientation, and movement controls. The strip below the inspector contains **Size**, **Absorption**, **RT60 target**, **Predelay**, **Stereo width**, and **Output**.
-- **Tabs.** **Decay** shows the seven modeled decay curves and the three creative decay controls. **Sources** is the input rack, including channel assignment and meters. **Mix** holds early/tail levels, diffusion, Doppler, wet/dry mix, makeup, and ducking. **Modulation** configures motion-driven modulation routes and shaping curves (Creative mode). **Settings** holds output layout, microphone controls, tail quality, and host-related options.
+- **Tabs.** **Decay** shows the seven modeled decay curves and the three creative decay controls. **Sources** is the input rack (**Rows | Strips**), handling channel assignment across `Sources`–`Sources 32`, **OUT 1–4** stem routing, source and bus peak meters, and the **Dry** selector. A source assigned to a disabled output bus plays through `Out 1`. **Mix** holds early/tail levels, diffusion, Doppler, wet/dry mix, makeup, and ducking. **Modulation** configures motion-driven modulation routes and shaping curves (Creative mode). **Settings** holds output layout, microphone controls, tail quality, and host-related options.
 
 ![Edit room page with the drawing tools, geometry, and inspector](images/manual/edit-room.png)
 
@@ -90,6 +90,7 @@ In **Scene → Room**, **Open corners** counts groups of wall ends with gaps und
 
 By default, host position automation parameters (`s1x..s32z` and `lx..lz`) span `−200…200 m` on X/Y and `0…30 m` on Z. For small or off-centre rooms you can narrow this per-instance range in **Edit room → Scene → Automation range** without changing parameter IDs or internal physics in metres:
 
+- **Fit range beside Pose:** While the default ±200 m X/Y range is active, click **Fit range** beside the source or listener Pose, then click **Confirm fit**. Fit rescales any existing X/Y/Z envelopes on that instance.
 - **Fit to scene:** Frames all walls, zones, active source extents, the listener array, and drawn path points / look-at targets with an automatic margin rounded to `0.5 m`. Switching away from the `±200 m` default asks for confirmation first, because changing the range rescales normalized host automation envelopes on that instance.
 - **Manual Min / Max & Reset:** Enter custom bounds directly (minimum span `1.0 m` for X/Y and `0.5 m` for Z), or press **Reset (±200 m)** to restore global bounds. If a narrower range excludes active objects, a warning shows how many will be clamped; pressing **Undo** restores both the previous range and the exact pre-clamp coordinates in one step.
 - **Viewport frame & persistence:** While **Automation range** is open in Edit room, **Plan**, **Front**, and **Side** views draw a dotted box showing the active bounds. Changing range without clamping any object keeps the audio engine output identical and does not invalidate **Bake path**. Non-default ranges are saved in DAW project states and `.verbroom` presets, unioned with local sources/paths under **Keep I/O**, scaled along with the room by **Scale room**, and reset to `±200 m` when loading plain `.txt` or built-in starter rooms.
@@ -120,6 +121,7 @@ In **Edit room → Scene → Portals (Preview)**, choose **Add Echo Portal**, to
 
 | Source control | What it does |
 | --- | --- |
+| **Outputs** | Shows or hides the **OUT 1–4** bus section in either Sources view. WebView remembers the choice. |
 | **Rows \| Strips** | Switches the **Sources** mixer between horizontal rows and vertical channel strips (remembered in user preferences). |
 | **Dry** | Segmented **Positioned / Fold down / Pass-through** selector, synchronized with **Mix → Output**. |
 | **Format** | Input format for that source, including Mono, Stereo, LCR, Quad, 5.0, 5.1, 7.1, and Ring. |
@@ -131,13 +133,37 @@ In **Edit room → Scene → Portals (Preview)**, choose **Add Echo Portal**, to
 | **Sum for all sources** | Toggles Sum for multichannel sources. The button shows **Sum: all on**, **Sum: all off**, or **Sum: mixed**. Each bulk edit is one Undo. |
 | **Keep I/O** | Keeps the local source configuration and output settings when loading a room. Pose and mix settings can still import by source index. |
 
-The rack shows source, input, and point budgets, warns about overlapping or inactive host routes, and always displays the **OUT 1–4** bus strips with active status (`on · N ch` or `off in host`) and L/R peak meters. Verb Room supports up to 32 sources, 64 engine points, 64 inputs across up to 32 auxiliary input buses (`Sources`–`Sources 32`), and 16 rendered outputs per bus (up to 64 total output channels across `Out 1–4`). In REAPER, set `Plug-in bus size = 2` when feeding stereo pairs into `Sources`, `Sources 2`, etc. Check the budgets after changing a format, a point layout, or a send, and hover any control for a short explanation tooltip.
+The rack shows source, input, and point budgets, warns about overlapping or inactive host routes, and displays the **OUT 1–4** bus strips with active status (`on · N ch` or `off in host`) and L/R peak meters. Verb Room supports up to 32 sources, 64 engine points, 64 inputs across up to 32 input buses (`Sources`–`Sources 32`), and 16 rendered outputs per bus (up to 64 total output channels across `Out 1–4`). In REAPER, set `Plug-in bus size = 2` when feeding stereo pairs into `Sources`, `Sources 2`, etc. Check the budgets after changing a format, a point layout, or a send, and hover any control for a short explanation tooltip.
 
-### Directivity and aim
+<a name="signal-routing"></a>
 
-In the source inspector, choose a measured or modeled profile under **Instrument**, or choose **None (analytic)** and set **Directivity**. Built-in measured voice and speaker profiles are credited under CC BY 4.0. The selector also includes modeled instrument patterns. For your own measurements, use `verbdir_tool` to prepare a `.verbdir` file, then choose **Load .verbdir file…** in the profile selector. The Profiles folder is the default browsing location, and the last used folder is remembered. See the [converter guide](../tools/VerbDirConverter.md) and [directivity credits](../THIRD_PARTY_DIRECTIVITY.md).
+### Signal routing at a glance
 
-Use **Profile amount** to blend from omnidirectional (0%) to the full profile (100%). The profile aim is a correction within the source orientation. Set it with **Aim azimuth**, **Aim elevation**, and **Aim roll**. Use the polar display to check which way the pattern faces. Measured profiles affect direct sound and early reflections. The late tracer treats sources with a measured profile as omnidirectional. The listener and its output array still have a position and direction.
+| Stage | How Verb Room routes and meters it |
+| --- | --- |
+| **Input buses → engine** | Host sends enter up to 32 input buses (`Sources`–`Sources 32`, 64-channel budget). Each source's **Format** and **In** map channels to engine points (or one point with **Σ** / **Sum**) → modeled room (direct sound, early reflections, late tail, and any active Portals). |
+| **Dry** modes | Synchronized in **Sources** and **Mix → Output**: **Fold down** (default on new instances) mixes each source's dry signal into the active layout; **Positioned** uses the acoustic model's direct sound with no raw dry bypass; **Pass-through** (default for pre-0.5.0 projects/presets) passes raw input channel *k* to output channel *k* within the bus width. |
+| **Output buses (`Out 1–4`)** | Set **OUT 1–4** per source (Shift/Ctrl-click source numbers for batch assignment in one Undo). `Out 2–4` start disabled in the host; sources assigned to a disabled bus fall back to `Out 1` (`OUT N · off → OUT 1`). |
+| **Bus meters** | **OUT 1–4** strips in **Sources** (toggled by **Outputs**) show host bus state (`on · N ch`, or `off in host` with dashed amber framing) and peak meters with peak-hold and **CLIP** reset (L/R on stereo output). |
+| **Export IR** | Use the **▾** menu beside **Export IR** for **Per point (flat)**, **Per point by stem folders (Out 1–4)** (`Out1/`–`Out4/`), or **Per stem mix WAV (Out 1–4)** (linear `<base>_OutN.wav` sum including **Dry Fold down**), plus **All stems** or **Out 1 only** through **Out 4 only** filtering (`# Stem Out N` in `_room.txt`). |
+
+### Source profiles (Instrument)
+
+In the source inspector, **Instrument** selects either **None (analytic)** — with a continuous **Directivity** slider (`0` omni · `0.5` cardioid · `1` figure-8, direction set with source azimuth / right-drag) — or a 3D spherical-harmonic directivity profile:
+
+- **Built-in measured profiles (`CC BY 4.0`):** *Human Speech Directivity — Sentence Average* (`th_koeln_voice_sentence`, TH Köln, 13 subjects), *Human Speech Directivity — 8 Phonemes Average* (`th_koeln_voice_phonemes`, TH Köln, 13 subjects × 8 phonemes), and *Studio Monitor — Genelec 8030C* (`genelec_8030c`, Jade Hochschule Oldenburg).
+- **Built-in model profiles** use a physical model of acoustic radiation. Choose **Voice — mouth on a sphere (model)**, **Brass — trumpet bell, r = 6.2 cm (model)**, **Brass — trombone bell, r = 10.8 cm (model)**, **Brass — horn bell, r = 15.0 cm (model)**, or **Brass — tuba bell, r = 20.0 cm (model)**.
+- **Custom measurements (`.verbdir`):** prepare a `.verbdir` file with `verbdir_tool` (from CSV, HDF5 SOFA, or WAV directories), then choose **Load .verbdir file…** in **Instrument**. The file dialog opens in the last folder you used, or in the Profiles folder the first time. A loaded profile is embedded in the project state. See the [converter guide](#directivity-converter) and [directivity attributions](../THIRD_PARTY_DIRECTIVITY.md).
+
+With a profile selected, **Profile amount** blends from omnidirectional (`0%`) to the full profile (`100%`). **Aim azimuth**, **Aim elevation**, and **Aim roll** apply an aim offset relative to the source orientation; **Flip front/back** rotates the profile `180°` around the vertical axis, and **Reset** returns the aim offsets to `0°`. Check the horizontal **polar plot** (`125 Hz`, `1 kHz`, `8 kHz`) to see which way the pattern faces. Directivity profiles affect **direct sound** and **early reflections**; the **late tail** tracer treats profiled sources as omnidirectional. The listener and its output microphone array keep their own position and orientation.
+
+<a name="directivity-converter"></a>
+
+### Convert a directivity profile on Windows
+
+1. Open the Windows package's **tools/** folder and run **VerbDir Converter.cmd**. Keep the script beside **verbdir_tool.exe**.
+2. Choose a **.csv** file for direct conversion. For HDF5 **.sofa**, install Python 3 and press **Set up SOFA support** to check and install **numpy** and **h5py** for your user account. If Python is missing, install it with its PATH option, then reopen the converter.
+3. Select a file or folder, check the profile name, press **Convert**, and load the resulting **.verbdir** with **Instrument → Load .verbdir file…**. See Quick start in **tools/VerbDirConverter.md** for details.
 
 ### Listener and output routing
 
@@ -179,8 +205,6 @@ On cold start, direct sound and early reflections play while the late tail prepa
 In **Mix → Output**, the segmented **Dry** control (**Positioned / Fold down / Pass-through**, mirrored synchronously in the **Sources** header) selects how dry sound is rendered. **Positioned** makes the direct sound follow source and listener positions while **Mix** adjusts the amount of reflected sound. **Fold down** mixes each source's dry signal into the active output layout with a 10 ms crossfade, and **Pass-through** keeps the legacy raw input *k* → *k* behavior. Under **Listen · solo**, use **Direct**, **Early**, and **Tail** to audition components, including combinations. **Output** controls the overall output gain, and **Makeup** adds gain (**Auto** sets Makeup from the last completed model, so stop moving first).
 
 **Dry modes: Positioned, Fold down, and Pass-through.** Verb Room outputs on `Out 1` (and enabled `Out 2–4` stem buses up to 64 total output channels). With **Positioned** selected, raw inputs never bypass the room: every source's direct sound is rendered by the acoustic model, and source **Gain**, **Mute**, and **Solo** control it. With **Fold down** selected (the default for new instances), **Mix** equal-power crossfades the modeled room with a per-source dry downmix into the active layout (stereo `L/R` with mono at `−3 dB`, surround `C` / front `L/R`, or AmbiX `W`), respecting source **Gain**, **Mute**, **Solo**, and the source's **OUT 1–4** stem bus; **Listen · solo** keeps output 100 % wet. With **Pass-through** selected (the default when opening pre-0.5.0 projects and presets for bit-identical compatibility), **Mix** crossfades the room with raw input channels passed straight through as channel *k* → output *k* up to the bus width (gated per mapped source by **Mute** / **Solo**, unaffected by source **Gain**). On a 2-channel bus, track channels 3 and above pass untouched through the host outside Verb Room, so monitor only your intended bus channels or disable the dry track's master/parent send.
-
-![Signal flow: inputs, sources, room model and output, with the raw-input dry path that exists only when Positioned dry is off](images/manual/signal-flow.png)
 
 **Multichannel and Ambisonics outputs.** Verb Room renders up to 16 layout channels `R` per active bus (4 for Quad or 1st-order AmbiX, 6 for 5.1, 12 for 7.1.4, or 16 for 3rd-order AmbiX/Ring) and keeps any extra host channels beyond `R` on a wide single bus silent when **Positioned** or **Fold down** is active. When `Out 2–4` stem buses are enabled, all active output buses share the main layout within the 64-channel output budget (`R × active buses ≤ 64`, so 64-channel 7th-order AmbiX is only available when `Out 2–4` are disabled). With Ambisonics or surround layouts, keep **Positioned** or **Fold down** active (**Pass-through** mixes raw inputs *k* → *k*, which does not match surround speaker beds or Ambisonic components).
 
@@ -248,22 +272,33 @@ The target must be a source with an enabled path of at least two points. Chains 
 
 Linked followers always use the live tail, including when **Follow wander** is off. Use **Link to path** with **Motion**, which renders moving tails live. If each object needs a baked tail, draw a separate path for each object. **Bake** processes eligible independent paths. The classic editor loads and saves rigs through the same processor.
 
+### Editing in Path timeline
+
+- **Follow DAW** is on by default. The playhead follows the host's **Position**. Turn it off and scrub the ruler, Azimuth strip or path bar to preview the base pose. **+ Key** uses the local playhead. The preview omits live Endless motion, Path LFO and Wander. DAW playback still uses the host Position. Hold **Alt** while dragging the path bar to move the Start/End window when Follow DAW is off.
+- **Linked** redistributes automatic points between timing keys. In **Independent**, dragging or using the arrow keys moves the selected marker, with a gap of 0.01 percentage points to adjacent markers. Automatic markers between the nearest keys receive explicit times to keep them in place. A drag is one Undo/Redo step. Both switches are stored as WebView preferences, outside the project and presets.
+- Right-click a source name and choose **Clear timing keys (N)** or **Clear azimuth keys (M)**. Timing keys return to Auto. Each action affects that source and takes one Undo step.
+
 ### Azimuth keys
 
-Each moving source or listener (`points >= 2`) has an **Azimuth** sub-row under its path bar in **Path timeline** with an interactive −180…180° angle curve (wrapping seamlessly across ±180°). Azimuth keys apply only when **Orientation** is set to **Manual** and take priority over direct control of the object's **Azimuth** slider:
+Each moving source or listener (`points >= 2`) has an **Azimuth** sub-row under its path bar in **Path timeline** with an angle curve that scales to fit multi-turn keys. Azimuth keys apply only when **Orientation** is set to **Manual** and take priority over direct control of the object's **Azimuth** slider:
 
-- **Add & edit keys:** Press **+ Key** to capture the current angle at the playhead, or double-click empty space on the Azimuth strip. Click a key marker to open the bottom **Angle** editor (slider or double-clicked readout; **Shift** gives 0.1° fine steps).
+- **Add & edit keys:** Press **+ Key** to capture the current angle at the playhead, or double-click empty space on the Azimuth strip. Click a key marker to use **Angle** in the persistent azimuth footer (slider or double-clicked readout; **Shift** gives 0.1° fine steps).
+- **Multiple turns:** Set **Angle** to 0° at the start and +720° at the end for two turns. Keys within ±180° use the shortest arc. When any key exceeds that range, every segment interpolates the entered angles and preserves full turns. The range is ±23,040° (64 turns in either direction). Drag beyond the slider edge to add turns. Its bounds grow as the value increases. Loop keys follow Position across the full range, and Endless repeats them on each lap. For a smooth Endless seam, set the first and last angles a whole number of turns apart.
 - **Timing, curves & removal:** Drag a key left/right between neighbours (**Shift** = 0.05 % fine snap) or nudge a focused marker with **Left/Right** arrows. Right-click a key for **Linear**, **Ease in**, **Ease out**, **Ease in-out**, **Hold** (stepped orientation), or **Delete key** (**Del** / **Backspace** also deletes). Every drag gesture records a single undo step.
 - **Viewport rotation:** Right-dragging in **Plan** or **3D** updates only the selected key or a key within ±0.5 % of the playhead; rotating elsewhere without a selection leaves keys unchanged and shows a viewport hint. Objects with 0 keys still rotate their host **Azimuth** control directly.
-- **Locked slider & other orientation modes:** With active keys in **Manual** mode, the inspector's **Azimuth** slider shows the interpolated angle as read-only (`Azimuth keys: N` + **Timeline** focus button). Switching to **Along path** or **Look at** dims the strip with a reminder and keeps your stored keys intact.
+- **Locked slider & other orientation modes:** With active keys in **Manual** mode, the inspector's **Azimuth** slider shows the interpolated angle as read-only (`Azimuth keys: N` + **Timeline** focus button). Switching to **Along path** or **Look at** dims the strip and keeps the keys. In **Along path**, **Azimuth offset °** (±360°) adds a fixed offset to the path tangent and the automated Azimuth/Yaw parameter.
 
 ![Path timeline showing an Azimuth key curve, Hold step, wrap across 180 degrees and selected-key Angle editor](images/manual/azimuth-keys.png)
 
 *Browser-harness capture of a moving Voice path with four Azimuth keys (Ease in-out, Hold, and ±180° wrap) and Key 2 selected in the Angle editor.*
 
-### Draw the envelope in REAPER
+### Draw or write the envelope in REAPER
 
 Use the FX parameter list to show the envelope for **Source 1 Path position** (or the appropriate source number), or **Listener Path position** for an independent listener. For a Group, show only the driver's envelope. Set two points at the desired start and end times, with parameter values at the bottom and top of the range (0 to 1 in the plug-in parameter, or 0% to 100% on its Position display). Start with a linear ramp. Add flat sections before and after the ramp if you want to hold the endpoints.
+
+To write the movement live, enable **Path** and **Follow DAW**, select **Touch**, **Latch** or **Write** in REAPER, start playback, and drag the object's marker in **Plan**, **Front**, **Side** or **3D**. One drag follows the drawn path and writes one **Path position** gesture for the source or listener. For **Group** or **Link to path**, the gesture goes to the path driver. Hold **Shift** or **Alt** when starting the drag to move the base X/Y position freely. With **Follow DAW** off, the active-path drag sends no automation to the host.
+
+In REAPER, enable automatic addition of envelopes when writing automation so a gesture can add the lane for you. You can also show the appropriate **Path position** envelope before writing.
 
 Static source/listener **X**, **Y**, and **Z**, source **Azimuth**, and listener **Yaw** are also host parameters. An enabled path supplies XYZ from Position. Use static XYZ automation for movement without a drawn path. Path points, timing windows, easing, laps, group assignments, and orientation mode/target are edited in the plug-in. Use **Keep processing during silence** in **Settings** if Position automation must take effect before the first sound. This uses more CPU.
 
@@ -421,7 +456,7 @@ A third-party virtual MIDI loopback program did not work on the tester's Windows
 
 ## 8. Baking explained
 
-**Bake path**, in the **Bake late tail** row, precomputes a late-tail table so the reverb follows movement as it happens. For supported drawn paths, press **Bake path** directly. For movement driven by REAPER, use **Record automation** in the **Host automation** row, play the movement once, press **Stop**, then press **Bake path**.
+**Bake path**, in the **Bake late tail** row, precomputes a late-tail table so the reverb follows movement as it happens. For supported drawn paths, press **Bake path** directly. For movement driven by REAPER, use **Capture DAW pass for Bake** in **Bake late tail**, play the movement once, press **Stop**, then press **Bake path**.
 
 ### What you hear
 
@@ -439,10 +474,10 @@ flowchart TD
     A -->|Yes| C["Does the late tail need to follow during movement?"]
     C -->|No| B
     C -->|Yes| D["Can enabled paths describe the full motion?"]
-    D -->|No| E["Record automation → Play once → Stop → Bake path"]
+    D -->|No| E["Capture DAW pass for Bake → Play once → Stop → Bake path"]
     D -->|Yes| F["Do the listener and sources move independently, or does a Look at target move independently?"]
     F -->|No| G["Bake path"]
-    F -->|Yes| H["Use one Group and Bake path, or follow the host automation workflow"]
+    F -->|Yes| H["Use one Group and Bake path, or follow the DAW-pass capture workflow"]
 ```
 
 | My situation | What to do |
@@ -452,9 +487,9 @@ flowchart TD
 | Several sources move on independent paths and the listener stays put | Enable the paths and press **Bake path**. The bake can compute tables for independent sources. |
 | Only the listener moves on a drawn path | Enable it and press **Bake path**. |
 | The listener and sources move together | Put all moving paths in one **Group**, automate its driver, and press **Bake path**. |
-| The listener moves while sources move on independent paths | Put every moving path in one **Group** and bake, or follow the host automation workflow below. |
-| Motion comes from REAPER XYZ or angle envelopes alone | Use **Record automation**, play once, press **Stop**, then **Bake path**. Replay the same movement. |
-| A moving object's **Look at** target moves independently | Put both paths in one **Group** and bake, or follow the host automation workflow below. |
+| The listener moves while sources move on independent paths | Put every moving path in one **Group** and bake, or follow the DAW-pass capture workflow below. |
+| Motion comes from REAPER XYZ or angle envelopes alone | Use **Capture DAW pass for Bake**, play once, press **Stop**, then **Bake path**. Replay the same movement. |
+| A moving object's **Look at** target moves independently | Put both paths in one **Group** and bake, or follow the DAW-pass capture workflow below. |
 | A moving **Manual** object also has angle automation | Bake the path/group, or bake a recording for independently driven motion. Without azimuth keys, a changing live manual angle does not drop the table (direct and early sound still turn live); with active azimuth keys, the key curve is baked into the table. |
 | AmbiX or a large scene | Choose the workflow by how objects move. Allow more time for tracing, especially with more sources, outputs, or rays. |
 
@@ -467,23 +502,23 @@ flowchart TD
 3. Wait while the bake progresses. **Baked** means the table is ready. **Baked (approx.)** also has a usable table, with intervals outside the error tolerance.
 4. Play the passage and check **Tail** under **Listen · solo** while the objects move. Return to the full mix afterward.
 
-![Host automation and Bake late tail rows with Bake source and Not baked](images/manual/bake-idle.png)
-
 *Browser-harness capture before baking an independent drawn path. Use Bake path in the Bake late tail row.*
 
 ![Separate recording and bake controls with the drawn path marked Baked](images/manual/bake-status.png)
 
 *Browser-harness capture after a simulated bake of the drawn path.*
 
-### Record a REAPER pass, then bake it
+### Capture a REAPER pass, then bake it
+
+**Capture DAW pass for Bake** is available with **Motion** off. It collects poses for the bake while REAPER plays. To write an envelope in REAPER, use the path drag or envelope tools above.
 
 Use this when live host automation supplies the movement, or when the moving listener or a moving Look at target cannot use the same Group. **Bake source** shows what **Bake path** will use. Bakeable drawn paths take priority. The recording is used when drawn paths are blocked or absent. For a pass driven by XYZ or angle alone, disable competing drawn paths. The recorder can capture angle-only changes. Check **Tail** after baking to hear how closely it follows a Manual turn. Keep independently moving paths enabled when REAPER drives those paths during recording.
 
-1. Park REAPER just before the movement. In the source or listener **Path** section, press **Record automation** in the **Host automation** row. The button changes to **Armed - Stop**.
+1. Park REAPER just before the movement. In the source or listener **Path** section, press **Capture DAW pass for Bake** in **Bake late tail**. The button changes to **Armed - Stop**.
 2. Press Play in REAPER. Run through the movement once, with the plug-in receiving processing blocks. The button shows **Recording N - Stop** as pose samples accumulate.
-3. At the end press the plug-in's **Stop** on that same recording button. Stop REAPER and check for **Recorded N - Record again**.
+3. At the end press the plug-in's **Stop** on that same recording button. Stop REAPER and check for **Recorded N - Capture again**.
 4. Check **Bake source** for `recorded automation (N samples)`. The highlighted `Recorded - now press Bake path to compute the tail` means the capture is ready. Press **Bake path** (or **Bake again** if shown) in the **Bake late tail** row and wait for **Baked** or **Baked (approx.)**.
-5. Return to the start and play the same envelopes and movement. If you change the route or relative timing used in the pass, use **Record again**, play it through, and bake the new recording.
+5. Return to the start and play the same envelopes and movement. If you change the route or relative timing used in the pass, use **Capture again**, play it through, and bake the new recording.
 
 ### After an edit, saving, or stopping a job
 
@@ -496,7 +531,7 @@ Use this when live host automation supplies the movement, or when the moving lis
 | Live angle in **Manual** on a moving path | Playback can keep using the table. A drawn bake samples Manual at the angle used when requested. A recorded bake uses captured angles. Re-bake or re-record if you want different angles represented in the table. |
 | Undo or reuse an earlier room/path configuration | A compatible table can return from cache. Check the displayed status before baking again. |
 
-**Cancel** stops the ongoing bake. **Clear bake** discards all baked tables and keeps the drawn paths and recording. **Discard** (in the Host automation row) stops any armed or ongoing capture, discards the recorded automation, and removes any bake made from it. Drawn-path bakes are preserved by **Discard**. **Bake again** computes a replacement for the current scene and movement. **Clear** in the draw controls removes the selected path.
+**Cancel** stops the ongoing bake. **Clear bake** discards all baked tables and keeps the drawn paths and recording. **Discard** (in **Bake late tail**) stops any armed or ongoing capture, discards the recorded automation, and removes any bake made from it. Drawn-path bakes are preserved by **Discard**. **Bake again** computes a replacement for the current scene and movement. **Clear** in the draw controls removes the selected path.
 
 A project can restore a matching baked table and its recorded pass. A `.verbroom` can restore compatible tables for drawn paths. Share the project when the recipe depends on a recorded pass, because `.verbroom` omits the captured poses. A table that is too large to store, a table for a different context, or an earlier table for a moving Manual participant may need to be baked again. Tables from 0.2.0 always need one fresh bake. Check the status after reopening.
 
@@ -533,7 +568,7 @@ The inspector shows the path state. The footer adds job-wide progress and reason
 | `Recorded - now press Bake path to compute the tail` | A recording is ready and selected as the bake source. Start the bake manually. |
 | `Armed - Stop` | The recorder is armed. Start playback to capture motion, or press its Stop to cancel. |
 | `Recording N - Stop` | Poses are being captured. Press the plug-in's Stop at the end of the movement. |
-| `Recorded N - Record again` | A capture exists. Check **Bake source** before baking it, or click the recording button to replace it. |
+| `Recorded N - Capture again` | A capture exists. Check **Bake source** before baking it, or click the recording button to replace it. |
 
 | Waiting message | Meaning and action |
 | --- | --- |
@@ -570,7 +605,7 @@ These are practice setups. Distances and times are example values. The browser f
 
    *Browser-harness capture with test paths. Compare the distinct starts in the [Group timeline figure](#movement).*
 
-4. **Record DAW automation.** Disable the path for a mono source and automate **Source 1 X** from 1 m to 5 m over two seconds with Y and Z held constant. Give the listener its own independent Y envelope if desired. Press **Record automation**, play the envelopes once, then press the plug-in's **Stop**. Check the highlighted hint and press **Bake path**. Replay the same envelopes. If you change them, check for `Live motion is outside the baked recording - estimating the tail`.
+4. **Capture a DAW pass for Bake.** Disable the path for a mono source and automate **Source 1 X** from 1 m to 5 m over two seconds with Y and Z held constant. Give the listener its own independent Y envelope if desired. Press **Capture DAW pass for Bake**, play the envelopes once, then press the plug-in's **Stop**. Check the highlighted hint and press **Bake path**. Replay the same envelopes. If you change them, check for `Live motion is outside the baked recording - estimating the tail`.
 
 <a name="bake-faq"></a>
 
@@ -614,7 +649,7 @@ For large sessions use **Physical**, especially with third-order AmbiX. Try the 
 | Symptom | What to check |
 | --- | --- |
 | REAPER cannot find Verb Room | Copy the complete bundle into a scanned VST3 directory and rescan. Check OS, CPU architecture, and, for the default Windows build, AVX2/FMA support. |
-| No sound or missing channels | Follow the signal from the clip and send to the FX input pins, **In** and **Format**, then the FX output pins and the bus output. Inspect Mute, Solo, **Mix**, **Layout**, and **Rendered / host**. Start with one working input and a stereo output. |
+| No sound or missing channels | Trace the clip’s send through the `Sources`–`Sources 32` input pins (`Plug-in bus size = 2` for stereo pairs), then check **In** and **Format**. Check the output pins and enable the required stem buses. A source assigned to a disabled `Out 2–4` bus plays through `Out 1`. Check Mute, Solo, **Dry**, **Mix**, **Layout**, and **Rendered / host**. Start with one input on `Sources` and a stereo output on `Out 1`. |
 | Windows opens the classic editor | Check WebView2 Runtime and the saved editor choice. **New UI** appears when available. **Diagnostics** in **Theme** gives web-editor details when accessible. |
 | macOS rejects the downloaded bundle | The bundle is ad-hoc signed and lacks notarization. For a trusted project download, try Finder's **Open** or remove quarantine from that bundle. Use the path you actually installed below. |
 | Linux scanner fails | Check the VST3 path and library compatibility. The Ubuntu 24.04 target needs glibc 2.39 or newer and uses the classic editor. |
@@ -626,7 +661,7 @@ xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Verb Room.vst3
 
 With more than four sources, early reflections update in batches and glide between updates during motion. The geometry is **2.5D**, with vertical walls and horizontal surfaces. Low-frequency wave modes are outside this model. The late tail is a statistical estimate, and the Energy analyzer shows modeled coverage with unit excitation. Treat the readouts as model diagnostics and audition the scene in the session.
 
-The owner tested Windows builds in REAPER through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.5.2 release notes](Release_0.5.2_en.md)
+The owner tested the 0.5.3 timeline and automation changes in REAPER on Windows. Earlier REAPER verification covers releases through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.5.3 release notes](Release_0.5.3_en.md)
 
 <a name="reporting"></a>
 

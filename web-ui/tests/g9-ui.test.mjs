@@ -106,7 +106,7 @@ test('G9 main inspector collapsible sections: defaults, keyboard, persistence, s
     const body = id => page.locator(`.selected-card #acc-${id.replace(/\./g, '\\.')}`);
 
     // Default open/collapsed states: Path LFO collapsed when LFO is off; others open.
-    for (const id of ['main.pose', 'main.orientation', 'main.path', 'main.path.coupling', 'main.path.automation', 'main.path.bake', 'main.source.routing', 'main.source.directivity', 'main.source.level', 'main.source.points']) {
+    for (const id of ['main.pose', 'main.orientation', 'main.path', 'main.path.coupling', 'main.path.bake', 'main.source.routing', 'main.source.directivity', 'main.source.level', 'main.source.points']) {
       assert.equal(await head(id).getAttribute('aria-expanded'), 'true', `${id} default open`);
     }
     assert.equal(await head('main.path.lfo').getAttribute('aria-expanded'), 'false', 'Path LFO collapsed by default when off');
@@ -120,7 +120,7 @@ test('G9 main inspector collapsible sections: defaults, keyboard, persistence, s
     await head('main.path').scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOTS_DIR}/g9-inspector-path-expanded.png` });
 
-    // Collapse Path by mouse click: flags, Coupling, Start/End, Redraw, Edit, LFO, Host automation, Bake all collapse with it.
+    // Collapse Path by mouse click: flags, Coupling, Start/End, Redraw, Edit, LFO, Bake (incl. DAW-pass capture) all collapse with it.
     await head('main.path').click();
     assert.equal(await head('main.path').getAttribute('aria-expanded'), 'false');
     assert.equal(await page.locator('.selected-card .path-actions').count(), 0);

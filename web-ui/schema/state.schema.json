@@ -1041,8 +1041,8 @@
                     },
                     "az": {
                       "type": "number",
-                      "minimum": -180,
-                      "maximum": 180
+                      "minimum": -23040,
+                      "maximum": 23040
                     },
                     "easing": {
                       "enum": [

@@ -31,7 +31,7 @@ endif()
 set(VERB_WEB_SOURCES "")
 set(VERB_WEBVIEW_PLUGIN_ARGS "")
 if(VERB_WEB_UI_ACTIVE)
-  file(GLOB_RECURSE VERB_WEB_FILES CONFIGURE_DEPENDS "${VERB_WEB_DIR}/src/*" "${VERB_WEB_DIR}/assets/*" "${VERB_WEB_DIR}/schema/*")
+  file(GLOB_RECURSE VERB_WEB_FILES CONFIGURE_DEPENDS "${VERB_WEB_DIR}/src/*" "${VERB_WEB_DIR}/assets/*" "${VERB_WEB_DIR}/schema/*" "${VERB_WEB_DIR}/fixtures/*")
   list(APPEND VERB_WEB_FILES "${VERB_WEB_DIR}/index.html")
   set(VERB_WEB_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated/WebEmbeddedFiles.cpp")
   add_custom_command(

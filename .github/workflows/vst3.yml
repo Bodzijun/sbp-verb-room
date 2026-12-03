@@ -91,13 +91,25 @@ jobs:
           codesign --verify --deep --strict "$bundle"
 
       - name: Package
-        run: python3 ci/package_vst3.py --build-dir build --platform '${{ matrix.platform }}' --output-dir dist
+        id: package
+        run: |
+          python3 ci/package_vst3.py --build-dir build --platform '${{ matrix.platform }}' --output-dir dist
+          archive=(dist/*.sha256)
+          archive="${archive[0]%.sha256}"
+          test -s "$archive"
+          artifact="$(basename "$archive")"
+          artifact="${artifact%.tar.gz}"
+          artifact="${artifact%.zip}"
+          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
+          printf 'name=%s\n' "$artifact" >> "$GITHUB_OUTPUT"
 
       - name: Upload package
         uses: actions/upload-artifact@v7
         with:
-          name: VerbRoom-${{ matrix.platform }}
-          path: dist/*
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.archive }}.sha256
           if-no-files-found: error
           retention-days: 30
 

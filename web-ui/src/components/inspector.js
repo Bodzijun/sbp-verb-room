@@ -147,6 +147,32 @@ function polarPreview(slices, activeProfile) {
   return root;
 }
 // ── Source ------------------------------------------------------------------
+// Shown next to Pose while the automation range is still the ±200 m default: movement of a few metres is then
+// <1 % of the normalized host parameter and looks flat on the DAW lane. Two-step click because refitting rescales
+// existing host envelopes (same rule as Edit room → Scene → Automation range → Fit to scene).
+export function fitRangeControl(ctx) {
+  const { store } = ctx;
+  if (!isDefaultAutomationRange(sceneAutomationRange(store.state.document.scene))) return null;
+  const idle = 'Automation range is ±200 m, so movement of a few metres looks flat in the host. Fit it to the scene.';
+  const armedTitle = 'Click again to fit. This rescales normalized host automation envelopes already drawn for this instance.';
+  let armed = false, timer = 0;
+  const disarm = () => {
+    armed = false; clearTimeout(timer);
+    btn.textContent = 'Fit range'; btn.title = idle; btn.setAttribute('aria-description', idle); btn.classList.remove('armed');
+  };
+  const btn = button('Fit range', () => {
+    if (!armed) {
+      armed = true;
+      btn.textContent = 'Confirm fit'; btn.title = armedTitle; btn.setAttribute('aria-description', armedTitle); btn.classList.add('armed');
+      timer = setTimeout(disarm, 5000);
+      return;
+    }
+    clearTimeout(timer);
+    store.command({ op: 'room.fitAutomationRange' });
+  }, { className: 'fit-range-btn', title: idle, 'aria-description': idle, 'data-fit-range': '1', 'data-focus-key': 'fit-range' });
+  btn.addEventListener('blur', () => { if (armed) disarm(); });
+  return element('div', { className: 'fit-range-row' }, [btn]);
+}
 export function sourceParts(ctx, index, opts = {}) {
   const { store, param } = ctx, state = store.state, source = state.document.sources[index];
   if (!source) return null;
@@ -244,7 +270,9 @@ export function sourceParts(ctx, index, opts = {}) {
   if (source.directivityWarning) {
     directivityControls.push(element('p', { className: 'note warning directivity-warning', text: source.directivityWarning }));
   }
-  const pose = [param(`${prefix}x`, { label: 'X' }), param(`${prefix}y`, { label: 'Y' }), param(`${prefix}z`, { label: 'Z' }), param(`${prefix}az`, { label: 'Azimuth' })];
+  const pose = [param(`${prefix}x`, { label: 'X' }), param(`${prefix}y`, { label: 'Y' }), param(`${prefix}z`, { label: 'Z' }), param(`${prefix}az`, { label: 'Azimuth' })]
+  const fitRange = fitRangeControl(ctx);
+  if (fitRange) pose.push(fitRange);
   const orientation = orientationControls(ctx, index);
   const path = pathControls(ctx, index, { collapsible });
   const input = sourceInputRouting(state.host, source);
@@ -277,6 +305,8 @@ export function listenerParts(ctx, opts = {}) {
   const p = ctx.store.state.document.paths?.[32];
   const pathHint = (p?.points?.length ?? 0) >= 2 ? `Length ${compilePath(p).length.toFixed(2)} m · ${p.points.length} pts` : '';
   const pose = ['lx', 'ly', 'lz', 'laz'].map((id, i) => param(id, { label: ['X', 'Y', 'Z', 'Yaw'][i] }));
+  const fitRange = fitRangeControl(ctx);
+  if (fitRange) pose.push(fitRange);
   const orientation = orientationControls(ctx, 32);
   const path = pathControls(ctx, 32, { collapsible });
   return { pose, orientation, path, pathHint, position: [...pose, ...orientation, ...path], output: outputParts(ctx) };
@@ -512,6 +542,10 @@ export function orientationControls(ctx, object) {
     }
   }
   if (mode === 'along') {
+    const offset = numericField('Along path azimuth offset', p.orientOffset ?? 0, -360, 360, 1, orientOffset => send({ orientOffset }));
+    offset.dataset.focusKey = `along-azimuth-offset-${object}`;
+    offset.title = 'Degrees added to the path heading and the automatable Azimuth';
+    rows.push(row('Azimuth offset °', offset));
     const motionPath = isFollower(p) ? resolveFollowPath(store.state.document.paths, object) : p;
     if (!motionPath?.enabled || (motionPath.points?.length ?? 0) < 2)
       rows.push(element('small', { className: 'note', text: 'Needs an enabled path to take effect' }));
@@ -933,20 +967,20 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
   const afterStop = 'Recorded - now press Bake path to compute the tail';
   const bakeHelp = 'Pre-compute the late tail so it follows the movement before objects stop. Large rooms can take 1–2 minutes. Bake again after changing the room, paths, or materials.';
   const drawnFlow = 'For drawn paths in one group, press Bake path only.';
-  const automationFlow = 'For host automation, press Record automation, play the movement once, press Stop, then press Bake path.';
-  const recordHelp = `${automationFlow} Record again if the automation changes. ${drawnFlow}`;
+  const automationFlow = 'For movement driven by host automation, press Capture DAW pass for Bake, play the movement once, press Stop, then press Bake path.';
+  const recordHelp = `This only records the pass that Bake path uses; it does not write automation to the DAW track. ${automationFlow} Capture again if the automation changes. ${drawnFlow}`;
   const bakeTarget = hasPath && p.enabled ? object : 'all';
   const bakeStatusObject = bakeTarget === 'all' ? -1 : object;
   const bakeButton = button('Bake path', () => {
     const v = pathBakeView(store.telemetry['status.load']?.pathBake, bakeStatusObject);
     store.command({ op: v.running ? 'path.bakeCancel' : 'path.bake', object: bakeTarget });
   }, { 'data-bake-path': String(object) });
-  const recordButton = button('Record automation', () => {
+  const recordButton = button('Capture DAW pass for Bake', () => {
     const s = store.telemetry['status.load']?.pathBake;
     store.command({ op: [1, 2].includes(s?.passState) ? 'path.recordStop' : 'path.recordPass' });
   }, { 'data-record-pass': String(object) });
   const clearRecording = button('Discard', () => store.command({ op: 'path.recordClear' }), {
-    'data-clear-recording': String(object), 'aria-label': 'Discard recording', title: 'Stop and discard the recording and any bake made from it. Drawn paths and their bakes stay.'
+    'data-clear-recording': String(object), 'aria-label': 'Discard captured DAW pass', title: 'Stop and discard the captured DAW pass and any bake made from it. Drawn paths and their bakes stay.'
   });
   const clearButton = button('Clear bake', () => store.command({ op: 'path.bakeClear' }), {
     'data-clear-bake': String(object), title: 'Discard all baked tables. Drawn paths and the recording stay.'
@@ -962,12 +996,14 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
       : pass?.passState === 2
         ? [`Recording ${samples} - Stop`, 'The movement is being recorded as the project plays, so press Stop when the movement ends.']
         : recorded
-          ? [`Recorded ${samples} - Record again`, readyToBake
-            ? `${samples} samples ready: press Bake path to compute the tail or Record again to replace this recording.`
+          ? [`Recorded ${samples} - Capture again`, readyToBake
+            ? `${samples} samples ready: press Bake path to compute the tail or Capture again to replace this capture.`
             : `${samples} samples kept. Bake source shows what Bake path will use.`]
-          : ['Record automation', recordHelp];
+          : ['Capture DAW pass for Bake', recordHelp];
+    const motionBlocks = motionEnabled(store.state) && ![1, 2].includes(pass?.passState);
     recordButton.textContent = recordLabel;
-    recordButton.title = recordTitle;
+    recordButton.disabled = motionBlocks;
+    recordButton.title = motionBlocks ? 'Turn off Motion to capture a DAW pass for Bake. Motion follows the movement live and bypasses baked tables.' : recordTitle;
     clearRecording.disabled = !recorded && ![1, 2].includes(pass?.passState);
     recordingNote.textContent = pass?.recordingNote || '';
     recordingNote.hidden = !pass?.recordingNote;
@@ -1013,23 +1049,14 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
     return null;
   };
   if (collapsible) {
-    const autoWrap = element('div', { className: 'path-bake-actions path-bake-sub' }, [
-      bakeRow(null, [recordButton, clearRecording]),
-      recordingNote
-    ]);
-    autoWrap.dispose = store.subscribe(({ reason }) => { if (reason === 'status.load') updateAuto(); });
     const bakeWrap = element('div', { className: 'path-bake-actions path-bake-sub' }, [
+      bakeRow(null, [recordButton, clearRecording]),
+      recordingNote,
       bakeRow(null, [bakeButton, clearButton]),
       motionBakeNote(), bakeSource, bakeStatus
     ]);
-    bakeWrap.dispose = store.subscribe(({ reason }) => { if (reason === 'status.load') updateBakeStatus(); });
+    bakeWrap.dispose = store.subscribe(({ reason }) => { if (reason === 'status.load') { updateAuto(); updateBakeStatus(); } });
     bakeNodes = [
-      accordionSection(store, 'main.path.automation', {
-        title: element('span', { className: 'path-bake-caption', text: 'Host automation' }),
-        defaultOpen: true,
-        nested: true,
-        nodes: [autoWrap]
-      }),
       accordionSection(store, 'main.path.bake', {
         title: element('span', { className: 'path-bake-caption', text: 'Bake late tail' }),
         defaultOpen: true,
@@ -1039,8 +1066,8 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
     ].filter(Boolean);
   } else {
     const bakeActions = element('div', { className: 'path-bake-actions' }, [
-      bakeRow('Host automation', [recordButton, clearRecording]),
-      bakeRow('Bake late tail', [bakeButton, clearButton]),
+      bakeRow('Bake late tail', [recordButton, clearRecording]),
+      bakeRow(null, [bakeButton, clearButton]),
       motionBakeNote(), bakeSource, recordingNote, bakeStatus
     ]);
     bakeActions.dispose = store.subscribe(({ reason }) => {

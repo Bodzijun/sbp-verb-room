@@ -1140,6 +1140,25 @@ static void testG1AzimuthKeys(Rig& r) {
               "G1 commands reject azKeys when object has < 2 path points");
     }
 
+    {
+        check(r.send(R"({"op":"path.set","object":0,"points":[[1,1,1.5],[2,1,1.5],[3,1,1.5],[4,1,1.5]]})").ok,
+              "W2 sets path with automatic marker times");
+        const auto original = r.p.getMovementPath(0);
+        const auto depth = s.undoDepth();
+        check(r.send(R"({"op":"path.setPointTiming","object":0,"index":1,"time":42,"times":[null,42,66.67,null]})").ok,
+              "W2 timing command atomically pins automatic neighbors");
+        const auto edited = r.p.getMovementPath(0);
+        check(edited.times.size() == 4 && edited.times[1] == 42.0 && edited.times[2] == 66.67 && s.undoDepth() == depth + 1,
+              "W2 selected time and pinned neighbors share one undo entry");
+        check(s.undo().ok && r.p.getMovementPath(0) == original &&
+              s.redo().ok && r.p.getMovementPath(0) == edited,
+              "W2 undo restores auto timing and redo restores independent timing");
+        check(r.send(R"({"op":"path.setAzimuthKeys","object":0,"keys":[{"t":0,"az":0},{"t":100,"az":720}]})").ok
+              && r.p.getMovementPath(0).azKeys.back().azDeg == 720,
+              "W2 WebView command retains signed angles beyond one turn");
+        r.reset("G1");
+    }
+
     // 2. Set moving path + add/update/remove azimuth keys (schema-validated!)
     check(r.send(R"({"op":"path.set","object":0,"points":[[1,1,1.5],[4,1,1.5]]})").ok, "G1 path.set on source 0");
     check(r.send(R"({"op":"path.setAzimuthKey","object":0,"t":60,"az":-90,"easing":"easeInOut"})").ok, "G1 add first azKey");
@@ -1180,8 +1199,8 @@ static void testG1AzimuthKeys(Rig& r) {
         for (const char* bad : {
                  R"({"op":"path.setAzimuthKey","object":0,"t":-1,"az":0})",
                  R"({"op":"path.setAzimuthKey","object":0,"t":101,"az":0})",
-                 R"({"op":"path.setAzimuthKey","object":0,"t":50,"az":-181})",
-                 R"({"op":"path.setAzimuthKey","object":0,"t":50,"az":181})",
+                 R"({"op":"path.setAzimuthKey","object":0,"t":50,"az":-23041})",
+                 R"({"op":"path.setAzimuthKey","object":0,"t":50,"az":23041})",
                  R"({"op":"path.setAzimuthKey","object":0,"t":50,"az":0,"easing":"bounce"})",
                  R"({"op":"path.setAzimuthKey","object":0,"index":9,"az":0})",
                  R"({"op":"path.setAzimuthKey","object":0,"index":0})",

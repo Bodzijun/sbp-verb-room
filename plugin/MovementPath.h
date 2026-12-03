@@ -16,9 +16,11 @@ inline constexpr size_t kMaxAzKeys = 128;
 inline constexpr double kAzKeyMinGap = 1e-6;
 enum class PathEasing : uint8_t { Linear = 0, EaseIn = 1, EaseOut = 2, EaseInOut = 3 };
 enum class AzimuthEasing : uint8_t { Linear = 0, EaseIn = 1, EaseOut = 2, EaseInOut = 3, Hold = 4 };
+inline constexpr double kMaxAzimuthKeyDegrees = 23040.0; // 64 turns in either direction
+
 struct AzimuthKey {
     double t = 0.0;        // Timeline Position axis 0.0 .. 100.0 (%)
-    double azDeg = 0.0;    // Degrees [-180.0, 180.0]
+    double azDeg = 0.0;    // Authored degrees, including full turns
     AzimuthEasing easing = AzimuthEasing::Linear;
     bool operator==(const AzimuthKey& b) const noexcept {
         return t == b.t && azDeg == b.azDeg && easing == b.easing;
@@ -366,7 +368,11 @@ inline void normalizePathAzKeys(MovementPath& p) {
     p.azKeys = std::move(dedup);
 }
 
-inline std::optional<double> evaluateAzimuthKeys(const std::vector<AzimuthKey>& keys, double u) noexcept {
+inline bool hasUnwrappedAzimuth(const std::vector<AzimuthKey>& keys) noexcept {
+    return std::any_of(keys.begin(), keys.end(), [](const AzimuthKey& k) { return std::abs(k.azDeg) > 180.0; });
+}
+
+inline std::optional<double> evaluateAzimuthKeys(const std::vector<AzimuthKey>& keys, double u, bool unwrapped = false) noexcept {
     if (keys.empty()) return std::nullopt;
     const double tPct = (std::isfinite(u) ? std::clamp(u, 0.0, 1.0) : 0.0) * 100.0;
     if (tPct <= keys.front().t) return keys.front().azDeg;
@@ -379,8 +385,10 @@ inline std::optional<double> evaluateAzimuthKeys(const std::vector<AzimuthKey>& 
         return keys[lo].azDeg;
     const double s = (tPct - keys[lo].t) / (keys[hi].t - keys[lo].t);
     const double e = applyPathEasing((PathEasing)keys[lo].easing, s);
-    const double delta = std::remainder(keys[hi].azDeg - keys[lo].azDeg, 360.0);
-    const double out = std::remainder(keys[lo].azDeg + delta * e, 360.0);
+    const double difference = keys[hi].azDeg - keys[lo].azDeg;
+    const double delta = unwrapped ? difference : std::remainder(difference, 360.0);
+    const double angle = keys[lo].azDeg + delta * e;
+    const double out = unwrapped ? angle : std::remainder(angle, 360.0);
     return out == 0.0 ? 0.0 : out;
 }
 
@@ -424,7 +432,7 @@ inline bool validPath(const MovementPath& p) {
         for (size_t i = 0; i < p.azKeys.size(); ++i) {
             const auto& k = p.azKeys[i];
             if (!std::isfinite(k.t) || k.t < 0.0 || k.t > 100.0) return false;
-            if (!std::isfinite(k.azDeg) || k.azDeg < -180.0 || k.azDeg > 180.0) return false;
+            if (!std::isfinite(k.azDeg) || std::abs(k.azDeg) > kMaxAzimuthKeyDegrees) return false;
             if ((uint8_t)k.easing > (uint8_t)AzimuthEasing::Hold) return false;
             if (i > 0 && !(k.t > p.azKeys[i - 1].t)) return false;
         }
@@ -451,7 +459,7 @@ inline bool validPath(const MovementPath& p) {
     for (size_t i = 0; i < p.azKeys.size(); ++i) {
         const auto& k = p.azKeys[i];
         if (!std::isfinite(k.t) || k.t < 0.0 || k.t > 100.0) return false;
-        if (!std::isfinite(k.azDeg) || k.azDeg < -180.0 || k.azDeg > 180.0) return false;
+        if (!std::isfinite(k.azDeg) || std::abs(k.azDeg) > kMaxAzimuthKeyDegrees) return false;
         if ((uint8_t)k.easing > (uint8_t)AzimuthEasing::Hold) return false;
         if (i > 0 && !(k.t > p.azKeys[i - 1].t)) return false;
     }
@@ -553,6 +561,7 @@ struct CompiledPath {
     int followTarget = -1;
     PathPoint followOffset{0.0, 0.0, 0.0};
     std::vector<double> followYawTab;
+    bool azUnwrapped = false;
     bool hasAzimuthKeys() const noexcept { return !azKeys.empty(); }
     void build(const MovementPath& p) {
         points.clear(); lengths.clear(); timeKeys.clear(); azKeys.clear(); lfo = p.lfo; wander = p.wander;
@@ -563,6 +572,7 @@ struct CompiledPath {
         startNorm = std::clamp(p.start, 0.0, 100.0) * 0.01;
         endNorm = std::clamp(p.end, 0.0, 100.0) * 0.01;
         hasTiming = p.hasCustomTiming();
+        azUnwrapped = hasUnwrappedAzimuth(p.azKeys);
         if(p.points.size()<2)return;
         azKeys = p.azKeys;
         const int n=(int)p.points.size();
@@ -770,9 +780,10 @@ struct CompiledPath {
         const double mapped=hasTiming?evaluateTimeMap(u):std::clamp(u,0.0,1.0);
         return evaluateArcFraction(mapped,yaw);
     }
-    double evaluateAzimuth(double u, double fallback) const noexcept {
+    double evaluateAzimuth(double u, double fallback, bool raw = false) const noexcept {
         if (!enabled || points.size() < 2 || orient || lookAt || azKeys.empty()) return fallback;
-        if (const auto v = evaluateAzimuthKeys(azKeys, u)) return *v;
+        if (const auto v = evaluateAzimuthKeys(azKeys, u, azUnwrapped))
+            return azUnwrapped && !raw ? std::remainder(*v, 360.0) : *v;
         return fallback;
     }
     bool projectOnPath(double& x,double& y,double& z,double* yawOut=nullptr) const noexcept {

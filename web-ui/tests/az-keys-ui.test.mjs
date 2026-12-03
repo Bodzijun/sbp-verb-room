@@ -290,7 +290,7 @@ test('G2 browser E2E: azimuth strip, editor, RMB rotate, modes, slider lock, ins
     }));
     await page.mouse.move(canvasBox.x + canvasBox.width * 0.78, canvasBox.y + canvasBox.height * 0.3);
     await page.mouse.down({ button: 'right' });
-    await page.mouse.move(canvasBox.x + canvasBox.width * 0.2, canvasBox.y + canvasBox.height * 0.75, { steps: 4 });
+    await page.mouse.move(canvasBox.x + canvasBox.width * 0.2, canvasBox.y + canvasBox.height * 0.6, { steps: 4 });
     await page.mouse.up({ button: 'right' });
     await settle();
     const afterBlocked = await page.evaluate(() => ({
@@ -311,7 +311,7 @@ test('G2 browser E2E: azimuth strip, editor, RMB rotate, modes, slider lock, ins
     const depthBeforeRmb = await page.evaluate(() => window.verbRoom.store.telemetry['history.changed']?.undoDepth ?? 0);
     await page.mouse.move(canvasBox.x + canvasBox.width * 0.85, canvasBox.y + canvasBox.height * 0.25);
     await page.mouse.down({ button: 'right' });
-    await page.mouse.move(canvasBox.x + canvasBox.width * 0.25, canvasBox.y + canvasBox.height * 0.75, { steps: 5 });
+    await page.mouse.move(canvasBox.x + canvasBox.width * 0.25, canvasBox.y + canvasBox.height * 0.6, { steps: 5 });
     await page.mouse.up({ button: 'right' });
     await page.waitForFunction(d => (window.verbRoom.store.telemetry['history.changed']?.undoDepth ?? 0) === d + 1, depthBeforeRmb);
     await settle();

@@ -200,6 +200,11 @@ export function sourcesPanel(ctx) {
   ], sourcesLayout => { if (sourcesLayout !== layout) store.command({ op: 'preferences.set', patch: { sourcesLayout } }); },
     'sources-layout', { activeClass: true, className: 'source-layout-switch' });
   layoutControl.sync(layout);
+  const outputsHidden = store.view.sourcesOutputsHidden === true;
+  const outputsHint = 'Show or hide the OUT 1–4 bus meters. Source routing (Out) stays active.';
+  const outputsToggle = button('Outputs', () => store.setView({ sourcesOutputsHidden: !outputsHidden }, false), {
+    className: `source-outputs-toggle${outputsHidden ? '' : ' active'}`, 'aria-pressed': String(!outputsHidden), 'data-focus-key': 'source-outputs-toggle',
+    title: outputsHint, 'aria-description': outputsHint });
   const mode = button(METER_MODES[getMeterMode()].label, e => {
     const next = getMeterMode() === 'peak' ? 'smooth' : 'peak';
     setMeterMode(next);
@@ -234,6 +239,7 @@ export function sourcesPanel(ctx) {
         'data-focus-key': 'source-keep-io', title: 'Full presets preserve local Sources / Output; room, poses and mix import by index.',
         'aria-description': 'Full presets preserve local Sources and Output; room, poses and mix import by index.' })),
     layoutControl.node,
+    outputsToggle,
     element('div', { className: 'source-actions-break', 'aria-hidden': 'true' }),
     group('source-group-dry', dryModeControl(ctx)),
     element('span', { className: `source-budget${usage.overlap || usage.inputs > state.host.inputChannels ? ' warning' : ''}`,
@@ -357,7 +363,7 @@ export function sourcesPanel(ctx) {
     const rail = element('div', { className: 'source-strips-scroll scroll', tabIndex: 0, role: 'group', 'aria-label': 'Source channel strips', 'data-focus-key': 'source-strips-scroll' }, sourceNodes);
     root.append(element('div', { className: 'strip-mixer-head' }, [
       element('span', { text: 'Gain / Peak dBFS' }), mode
-    ]), element('div', { className: 'strip-mixer' }, [rail, stemMeters(store, true)]));
+    ]), element('div', { className: 'strip-mixer' }, outputsHidden ? [rail] : [rail, stemMeters(store, true)]));
   } else {
     const columns = ['', 'Source', 'Format', 'In', 'Ch', 'Gain / Lvl', 'M', 'S', 'Σ', 'Out'];
     const head = element('div', { className: 'mix-row mix-head', role: 'row' }, columns.map((text, i) => {
@@ -372,7 +378,7 @@ export function sourcesPanel(ctx) {
       return element('div', { className: `c${i}`, ...(hint ? { title: hint } : {}) }, text);
     }));
     list.append(...sourceNodes);
-    root.append(element('div', { className: 'mixer', role: 'table', 'aria-label': 'Source mixer rows' }, [head, scrollArea(list, { className: 'mix-scroll' })]), stemMeters(store));
+    root.append(element('div', { className: 'mixer', role: 'table', 'aria-label': 'Source mixer rows' }, [head, scrollArea(list, { className: 'mix-scroll' })]), ...(outputsHidden ? [] : [stemMeters(store)]));
   }
   return root;
 }
@@ -434,8 +440,8 @@ export function mixPanel(ctx) {
       block('Early', 'mix-early', [param('early', { knob: true, label: 'Early level' }), param('diffusion', { knob: true, label: 'Early diffusion' })]),
       block('Tail & motion', 'mix-tail', [param('tail', { knob: true, label: 'Tail level' }), param('doppler', { knob: true, label: 'Doppler' })]),
       block('Output', 'mix-output', [
-        dryModeControl(ctx), positionedDryWarningNode(store),
-        element('div', { className: 'mix-output-knobs' }, [param('mix', { knob: true, label: 'Mix' }), makeupControls(ctx)])
+        element('div', { className: 'mix-output-knobs' }, [param('mix', { knob: true, label: 'Mix' }), makeupControls(ctx)]),
+        dryModeControl(ctx), positionedDryWarningNode(store)
       ]),
       block('Duck', 'mix-duck', [
         element('div', { className: 'duck-head' }, [creativeButton(ctx, 'duck', 'Duck'), duckMeter(ctx)]),

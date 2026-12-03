@@ -10,7 +10,8 @@ def write_binary_readme(stage: Path, version: str, target: str) -> None:
             "Copy the entire `Verb Room.vst3` folder to "
             "`C:\\Program Files\\Common Files\\VST3\\`.\n\n"
             "The Windows build requires an AVX2/FMA-capable CPU. The new web interface uses the Microsoft WebView2 "
-            "Runtime (normally present on Windows 10/11); without it the classic interface opens.",
+            "Runtime (normally present on Windows 10/11); without it the classic interface opens.\n\n"
+            "To convert directivity profiles, open the extracted `tools/` folder and run `VerbDir Converter.cmd`.",
         ),
         "macos-universal": (
             "macOS Universal (Apple Silicon and Intel)",
@@ -31,11 +32,14 @@ def write_binary_readme(stage: Path, version: str, target: str) -> None:
     platform_name, installation = instructions[target]
     guides = [
         ("Release notes", f"docs/Release_{version}_en.md"),
+        ("User manual", "docs/Manual_en.md"),
         ("Energy analyzer", "docs/Energy_analyzer_0.1.14_en.md"),
         ("Positioned dry and scene organization", "docs/Spatial_editor_0.1.12_en.md"),
         ("Preset exchange and Keep I/O", "docs/Presets_0.1.10_en.md"),
         ("Cross-platform builds", "docs/Cross_platform_builds_en.md"),
     ]
+    if target == "win64":
+        guides.append(("Directivity converter", "tools/VerbDirConverter.md"))
     links = [f"- [{label}]({path})" for label, path in guides if (stage / path).is_file()]
     text = (
         f"# Verb Room {version}\n\n"

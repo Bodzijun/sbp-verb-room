@@ -61,10 +61,18 @@ def main():
     if not windows:
         (stage / "BUILDINFO.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     if windows:
+        tools = stage / "tools"
+        tools.mkdir()
+        shutil.copy2(args.build_dir.resolve() / "Release/verbdir_tool.exe", tools)
+        for file in ("VerbDir Converter.cmd", "VerbDirConverter.ps1", "VerbDirConverter.md", "sofa_to_verbdir.py"):
+            shutil.copy2(source / "tools" / file, tools)
         instructions = (
             f"Verb Room {version} - Windows x64 (AVX2/FMA)\n"
-            'Close your DAW and copy the whole "Verb Room.vst3" folder to\n'
-            "C:\\Program Files\\Common Files\\VST3\\.\n"
+            '1. Save your project, close your DAW and copy the whole "Verb Room.vst3" folder to\n'
+            "   C:\\Program Files\\Common Files\\VST3\\.\n"
+            '2. To convert directivity profiles, run "tools\\VerbDir Converter.cmd" from the extracted package.\n'
+            "   CSV works directly. For SOFA, install Python 3 and use Set up SOFA support.\n"
+            "   See tools/VerbDirConverter.md for requirements and steps.\n"
             "Requirements: Windows 10/11 64-bit with AVX2/FMA.\n"
             "The web interface requires the Microsoft WebView2 Runtime. Without it the classic interface opens.\n"
             "To use the classic interface: open Theme -> Classic UI or set VERB_UI=classic.\n"

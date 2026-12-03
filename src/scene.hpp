@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <map>
 #include <random>
 #include <sstream>
@@ -496,6 +497,7 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
         const std::string editorPrefix2 = "#@verbroom-editor-v2 ";
         if (line.rfind(editorPrefix2, 0) == 0) {  // forward-compatible: unknown or damaged v2 records are ignored, never fatal
             std::istringstream meta(line.substr(editorPrefix2.size()));
+            meta.imbue(std::locale::classic());
             std::string kind;
             meta >> kind;
             if(kind == "ceilingExtent") { std::string extent; if(meta >> extent) s.ceilingInfinite = extent == "infinite"; }
@@ -563,6 +565,7 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
             EditorEntry e;
             int hidden = 0, locked = 0;
             std::istringstream meta(line.substr(editorPrefix.size()));
+            meta.imbue(std::locale::classic());
             if (!(meta >> e.kind >> e.index >> std::quoted(e.tag.name) >> std::quoted(e.tag.group) >> hidden >> locked))
                 fail("invalid editor metadata");
             e.tag.hidden = hidden != 0; e.tag.locked = locked != 0;
@@ -572,6 +575,7 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
         auto h = line.find('#');
         if (h != std::string::npos) line.resize(h);
         std::istringstream ss(line);
+        ss.imbue(std::locale::classic());
         std::string cmd;
         if (!(ss >> cmd)) continue;
         auto num = [&]() {
@@ -871,6 +875,7 @@ inline void compactMaterials(Scene& s) {
 // Text form of a scene that parseScene() reads back (every referenced material is written once; names are tokens).
 inline std::string serializeScene(const Scene& s,int significantDigits=6,int coordinateDigits=0) {
     std::ostringstream o;
+    o.imbue(std::locale::classic());  // scene text in both .txt and format 2 presets uses decimal dots
     o.precision(significantDigits);
     auto tok = [](std::string n) {
         for (char& c : n) if (c == ' ' || c == '\t' || c == '#') c = '_';

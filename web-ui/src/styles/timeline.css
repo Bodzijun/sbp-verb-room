@@ -52,7 +52,7 @@
 .timeline-panel .tl-key.sel, .timeline-panel .tl-auto.sel { background:var(--selection); border-color:var(--selection); opacity:1; box-shadow:0 0 0 2px rgba(226,181,117,.4); }
 .timeline-panel .tl-key:focus-visible, .timeline-panel .tl-auto:focus-visible, .timeline-panel .tl-h:focus-visible { outline:1px solid #fff; outline-offset:2px; }
 .timeline-panel .tl-ph { position:absolute; top:0; bottom:0; width:0; border-left:1.5px solid #e3eef2; z-index:4; pointer-events:none; }
-.timeline-panel .tl-tip { position:absolute; top:2px; transform:translateX(-50%); z-index:6; padding:1px 5px; border-radius:3px; background:var(--selection); color:#1a1408; font-size:11px; font-weight:600; white-space:nowrap; pointer-events:none; }
+.tl-tip { position:fixed; z-index:2000; padding:1px 5px; border-radius:3px; background:var(--selection); color:#1a1408; font-size:11px; font-weight:600; white-space:nowrap; pointer-events:none; }
 .tl-menu { position:fixed; z-index:2000; display:flex; flex-direction:column; min-width:120px; padding:3px; border:1px solid var(--border); border-radius:4px; background:#1b2429; box-shadow:0 4px 14px rgba(0,0,0,.5); }
 .tl-menu button { border:0; background:none; text-align:left; padding:3px 8px; }
 .tl-menu button.on { color:var(--accent); }
@@ -89,6 +89,7 @@
 .timeline-panel .tl-az-row.az-inactive .tl-az-key { cursor:default; }
 .timeline-panel .tl-az-editor { flex:none; display:flex; align-items:center; gap:8px; min-height:28px; padding:3px 8px; border-top:1px solid var(--border); background:#151d22; font-size:11px; }
 .timeline-panel .tl-az-editor.dim { opacity:.65; }
+.timeline-panel .tl-az-footer { flex:none; box-sizing:border-box; min-height:28px; padding:3px 8px; border-top:1px solid var(--border); background:#151d22; }
 .timeline-panel .tl-az-editor-info { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#e3eef2; font-weight:600; font-size:11px; }
 .timeline-panel .tl-az-editor-dim { font-size:11px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .timeline-panel .tl-az-editor-lbl { flex:none; font-size:11px; color:var(--muted); }

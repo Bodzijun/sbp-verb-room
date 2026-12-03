@@ -823,7 +823,7 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                 fyaw = path.followYawAtSingleLap(path.singleLapFrac(u));
             }
             followerPlace(o, q[0], q[1], std::clamp(q[2], 0.0, zTop), fyaw, cur[o][0], cur[o][1], cur[o][2]);
-            cur[o][3] = path.evaluateAzimuth(uAz, cur[o][3]);
+            cur[o][3] = path.evaluateAzimuth(uAz, cur[o][3], !path.endless);
             pathTangent[o] = fyaw; pathActive[o] = true;
             continue;
         }
@@ -842,7 +842,7 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
             const auto q=path.evaluate(u,&yaw);
             for(int k=0;k<3;++k)cur[o][k]=q[(size_t)k];
             cur[o][2]=std::clamp(cur[o][2],0.0,zTop);
-            cur[o][3]=path.evaluateAzimuth(u,cur[o][3]);
+            cur[o][3]=path.evaluateAzimuth(u,cur[o][3],true);
         }
         pathTangent[o]=yaw;pathActive[o]=true;
     }
@@ -866,7 +866,14 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     double manualAz[verbp::kMaxSources + 1] = {};
     for(int o=0;o<=verbp::kMaxSources;++o)manualAz[o]=cur[o][3];
     verbp::applyOrientation(NS,cur,pathTangent,pathActive,[&](int o)->const verbp::CompiledPath&{return *cp[o];});
-    for(int o=0;o<=verbp::kMaxSources;++o)if(o<NS||o==verbp::kListener)liveAz[(size_t)o].store((float)cur[o][3],std::memory_order_relaxed);
+    auto usesRawAzimuth = [&](int o) {
+        const auto& path = *cp[o];
+        return pathActive[o] && path.azUnwrapped && !path.endless && !path.orient && !path.lookAt;
+    };
+    auto currentEngineAzimuth = [&](int o) {
+        return usesRawAzimuth(o) ? std::remainder(cur[o][3], 360.0) : cur[o][3];
+    };
+    for(int o=0;o<=verbp::kMaxSources;++o)if(o<NS||o==verbp::kListener)liveAz[(size_t)o].store((float)currentEngineAzimuth(o),std::memory_order_relaxed);
     if (newEngine) {  // new engine: start from the current values, no glide
         prevAnySourceSolo = anySourceSolo;
         for (int i = 0; i < NS; ++i) {
@@ -1022,7 +1029,7 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
         const double alpha = 1.0 - std::exp(-(double)n / (0.020 * sampleRate)), beta = alpha * alpha / (2.0 - alpha);
         auto build = [&](int o) {
             const bool snapObj = (ser != hSeen || gapJump || transportJump || objJumped[o]);
-            if (snapObj) prev[o][3] = cur[o][3];
+            if (snapObj || prevAzUnwrapped[o] != usesRawAzimuth(o)) prev[o][3] = cur[o][3];
             for (int k = 0; k < 3; ++k) {
                 const double c0 = cur[o][k];
                 if (snapObj || std::fabs(c0 - hPEnd[o][k]) > 20.0) {  // a new engine or a jump of the automation: start afresh here
@@ -1056,7 +1063,7 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     bool anySegMixMod = false;
     float segWetCur = prevWet, segDryCur = prevDry;
     double lastSegAz[verbp::kMaxSources + 1] = {};
-    for (int o = 0; o <= verbp::kMaxSources; ++o) lastSegAz[o] = cur[o][3];
+    for (int o = 0; o <= verbp::kMaxSources; ++o) lastSegAz[o] = currentEngineAzimuth(o);
     double lastSegPos[verbp::kMaxSources][3] = {};  // V04d: effective pose of the last segment (tests / diagnostics)
     float segModRaw[verbp::kMaxModRoutes] = {};
     float segModValue[verbp::kMaxModRoutes] = {};
@@ -1179,6 +1186,10 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
             // per block makes the velocity jump at every block boundary, which is heard as steps in the Doppler pitch)
             auto mix = [&](int o, int k) {
                 if (k >= 3) {
+                    if (usesRawAzimuth(o)) {
+                        const double az = objJumped[o] ? cur[o][k] : prev[o][k] + (cur[o][k] - prev[o][k]) * t;
+                        return std::remainder(az, 360.0);
+                    }
                     if (objJumped[o] || yawJumped[o]) return cur[o][k];
                     return prev[o][k] + std::remainder(cur[o][k] - prev[o][k], 360.0) * t;
                 }
@@ -1695,6 +1706,7 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
         prevGain[i] = (useModPath && modProc->prevSegGainValid) ? modProc->prevSegGain[(size_t)i] : curGain[i];
         prevSourceGate[i] = sourceGate[i];
     }
+    for (int o = 0; o <= verbp::kMaxSources; ++o) prevAzUnwrapped[o] = usesRawAzimuth(o);
     prevAnySourceSolo = anySourceSolo;
     std::memcpy(prev[verbp::kListener], cur[verbp::kListener], sizeof prev[verbp::kListener]);
 }
@@ -1835,7 +1847,9 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
         for(const auto& k:path.azKeys){
             juce::ValueTree ak("AzKey");
             ak.setProperty("t",fmtDouble(k.t),nullptr);
-            ak.setProperty("az",fmtDouble(k.azDeg),nullptr);
+            const bool hasTurns = std::abs(k.azDeg) > 180.0;
+            ak.setProperty("az",fmtDouble(hasTurns ? std::remainder(k.azDeg, 360.0) : k.azDeg),nullptr);
+            if(hasTurns)ak.setProperty("azUnwrapped",fmtDouble(k.azDeg),nullptr);
             if(k.easing!=verbp::AzimuthEasing::Linear){
                 const char* eName="linear";
                 if(k.easing==verbp::AzimuthEasing::EaseIn)eName="easeIn";
@@ -2156,6 +2170,8 @@ void VerbProcessor::applyStateInformation(const void* data, int size, bool prese
                     verbp::AzimuthKey ak;
                     ak.t=coordinate(pt.getProperty("t"));
                     ak.azDeg=coordinate(pt.getProperty("az"));
+                    if(pt.hasProperty("azUnwrapped"))ak.azDeg=coordinate(pt.getProperty("azUnwrapped"));
+                    else if(std::abs(ak.azDeg)>180.0)ak.azDeg=std::numeric_limits<double>::quiet_NaN();
                     if(pt.hasProperty("easing")){
                         const auto es=pt.getProperty("easing").toString();
                         if(es=="linear")ak.easing=verbp::AzimuthEasing::Linear;
@@ -3189,6 +3205,7 @@ void VerbProcessor::publishWebDiagnostics() {
         // Everything is a function of Position u in [0, 1], described with uIndexed=true and distance[i]=u_i*D.
         const bool lookDiffTiming=dyn&&!rider&&!own.lookPoint&&movingObj(own.lookTarget)&&own.group>=0&&own.group==rawPaths[(size_t)own.lookTarget].group&&!timingEqual(own,rawPaths[(size_t)own.lookTarget]);
         const bool hasActiveKeys=!rider&&verbp::orientModeOf(own)==verbp::OrientMode::Manual&&own.enabled&&own.points.size()>=2&&!own.azKeys.empty();
+        const bool unwrapped=hasActiveKeys&&verbp::hasUnwrappedAzimuth(own.azKeys);
         if(lookDiffTiming||hasActiveKeys){
             verbp::CompiledPath liveO=compiled;liveO.laps=origLaps;
             verbp::CompiledPath liveT;
@@ -3197,7 +3214,7 @@ void VerbProcessor::publishWebDiagnostics() {
             auto stAt=[&](double u)->US{
                 const auto q=liveO.evaluate(u);
                 if(hasActiveKeys)
-                    return {u,q,liveO.evaluateAzimuth(u,baseYaw)};
+                    return {u,q,unwrapped?*verbp::evaluateAzimuthKeys(own.azKeys,u,true):liveO.evaluateAzimuth(u,baseYaw)};
                 const auto tp=liveT.evaluate(u);double look=0;
                 const bool ok=verbp::lookAtYaw(q[0],q[1],tp[0],tp[1],look);
                 return {u,q,verbp::orientedAzimuth(verbp::OrientMode::LookAt,baseYaw,0.0,ok,look,own.orientOffset)};
@@ -3242,7 +3259,8 @@ void VerbProcessor::publishWebDiagnostics() {
             std::function<void(const US&,const US&,int)> refineU=[&](const US& a,const US& b,int depth){
                 if(depth>=18||b.u-a.u<1e-7)return;
                 if(st.size()>=kCap){overflow=true;return;}
-                const double span=std::remainder(b.yaw-a.yaw,360.);
+                const auto deltaYaw=[&](double d){return unwrapped?d:std::remainder(d,360.);};
+                const double span=deltaYaw(b.yaw-a.yaw);
                 bool ok=std::abs(span)<=1.*relax;
                 US mid{};
                 for(int k=0;k<3;++k){
@@ -3250,7 +3268,7 @@ void VerbProcessor::publishWebDiagnostics() {
                     const US m=stAt(a.u+f*(b.u-a.u));if(k==0)mid=m;
                     double e=0;for(int c=0;c<3;++c){const double d=m.q[(size_t)c]-(a.q[(size_t)c]+f*(b.q[(size_t)c]-a.q[(size_t)c]));e+=d*d;}
                     if(std::sqrt(e)>.01*relax)ok=false;
-                    if(std::abs(std::remainder(m.yaw-(a.yaw+span*f),360.))>.25*relax)ok=false;
+                    if(std::abs(deltaYaw(m.yaw-(a.yaw+span*f)))>.25*relax)ok=false;
                     if(!ok)break;
                 }
                 if(ok)return;
@@ -3267,8 +3285,8 @@ void VerbProcessor::publishWebDiagnostics() {
             double D=0;for(size_t i=1;i<st.size();++i)D+=verbp::pathDistance(st[i-1].q,st[i].q);
             D=std::max(D*scale,1e-3);
             p.closed=false;p.uIndexed=true;
-            for(const auto& sm:st){const double a=sm.yaw*verb::kPi/180.;
-                p.poses.push_back({(sm.q[0]+std::cos(a)*ox-std::sin(a)*oy)*scale,(sm.q[1]+std::sin(a)*ox+std::cos(a)*oy)*scale,std::clamp(std::clamp(sm.q[2],0.,top)+oz,0.,top)*scale,sm.yaw});
+            for(const auto& sm:st){const double yaw=unwrapped?std::remainder(sm.yaw,360.):sm.yaw;const double a=yaw*verb::kPi/180.;
+                p.poses.push_back({(sm.q[0]+std::cos(a)*ox-std::sin(a)*oy)*scale,(sm.q[1]+std::sin(a)*ox+std::cos(a)*oy)*scale,std::clamp(std::clamp(sm.q[2],0.,top)+oz,0.,top)*scale,yaw});
                 p.distance.push_back(sm.u*D);}
             if(p.distance.back()>0)paths.push_back(std::move(p));
             return;
@@ -3301,7 +3319,8 @@ void VerbProcessor::publishWebDiagnostics() {
             if(depth>=6||samples.size()+nPts>=8000)return;
             const double dm=.5*(a.d+b.d),dl=dm-refineLap*L;
             const Sample m=sampleAt(dl,rider?restPos:compiled.evaluateArcFraction(L>0?dl/L:0),refineLap);
-            const double span=std::remainder(b.yaw-a.yaw,360.);
+            const auto deltaYaw=[&](double d){return unwrapped?d:std::remainder(d,360.);};
+                const double span=deltaYaw(b.yaw-a.yaw);
             if(std::abs(span)<=1.&&std::abs(std::remainder(m.yaw-(a.yaw+span*.5),360.))<=.25)return;
             refine(a,m,depth+1);samples.push_back(m);refine(m,b,depth+1);
         };

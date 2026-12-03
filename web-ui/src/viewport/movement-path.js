@@ -178,6 +178,22 @@ export function evaluateTimeMap(p, u) {
  const e = applyEasing(keys[lo].easing, s);
  return keys[lo].f + e * (keys[hi].f - keys[lo].f);
 }
+// Invert the same map used for playback. Keep the current Position within a
+// hold, or approach the closest edge of that hold from the direction of travel.
+export function positionForTimeMap(p, fraction, previous) {
+ const target = Math.max(0, Math.min(1, fraction));
+ if (!compilePath(p).hasTiming) return target;
+ const current = evaluateTimeMap(p, previous);
+ if (Math.abs(current - target) < 1e-10) return previous;
+ const forward = current < target;
+ let lo = forward ? previous : 0, hi = forward ? 1 : previous;
+ for (let i = 0; i < 40; i++) {
+  const mid = (lo + hi) / 2, value = evaluateTimeMap(p, mid);
+  if (forward ? value < target : value <= target) lo = mid;
+  else hi = mid;
+ }
+ return forward ? hi : lo;
+}
 function closedFrac(p,u){const clamped=evaluateTimeMap(p,u);if(!p.closed)return clamped;const laps=p.endless?1:Math.max(1,Math.min(64,Math.round(p.laps??1)));const phase=clamped*laps;return phase-Math.floor(phase);}
 export function evaluateEndlessPath(p, uBase, transportPhase) {
  const { points, lengths, length } = compilePath(p);
@@ -210,14 +226,19 @@ export function orientationMode(p){return p?.lookAt?'lookAt':p?.orient?'along':'
 export function hasActiveAzimuthKeys(p) {
  return !!(p?.enabled && (p.points?.length ?? 0) >= 2 && orientationMode(p) === 'manual' && Array.isArray(p.azKeys) && p.azKeys.length > 0);
 }
-export function evaluateAzimuthKeys(keys, u) {
+export const MAX_AZ_KEY_DEGREES = 23040;
+export const hasUnwrappedAzimuth = keys => keys?.some(k => Math.abs(k.az) > 180) ?? false;
+
+export function evaluateAzimuthKeys(keys, u, raw = false) {
  if (!Array.isArray(keys) || keys.length === 0) return null;
  const uc = Number.isFinite(u) ? Math.max(0, Math.min(1, u)) : 0;
  const tPct = uc * 100;
- if (tPct <= keys[0].t) return keys[0].az === 0 ? 0 : keys[0].az;
+ const unwrapped = hasUnwrappedAzimuth(keys);
+ const finish = angle => unwrapped && !raw ? remainder360(angle) : angle === 0 ? 0 : angle;
+ if (tPct <= keys[0].t) return finish(keys[0].az);
  if (tPct >= keys[keys.length - 1].t) {
   const last = keys[keys.length - 1].az;
-  return last === 0 ? 0 : last;
+  return finish(last);
  }
  let loIdx = 0, hiIdx = keys.length;
  while (loIdx < hiIdx) {
@@ -228,11 +249,12 @@ export function evaluateAzimuthKeys(keys, u) {
  const hi = Math.max(1, Math.min(keys.length - 1, loIdx));
  const lo = hi - 1;
  const kLo = keys[lo], kHi = keys[hi];
- if (kLo.easing === 'hold' || kHi.t <= kLo.t) return kLo.az === 0 ? 0 : kLo.az;
+ if (kLo.easing === 'hold' || kHi.t <= kLo.t) return finish(kLo.az);
  const s = (tPct - kLo.t) / (kHi.t - kLo.t);
  const e = applyEasing(kLo.easing, s);
- const delta = remainder360(kHi.az - kLo.az);
- return remainder360(kLo.az + delta * e);
+ const delta = kHi.az - kLo.az;
+ if (unwrapped) return finish(kLo.az + delta * e);
+ return remainder360(kLo.az + remainder360(delta) * e);
 }
 export function pathPositionLocked(state,id) {
  const m=/^(s(\d+)|l)(x|y|z|az|path)$/.exec(id);if(!m)return false;
@@ -354,6 +376,14 @@ export function followOffsetDelta(yawDeg, off) {
  const f = Number(off?.[0]) || 0, l = Number(off?.[1]) || 0, u = Number(off?.[2]) || 0;
  return [c * f - s * l, s * f + c * l, u];
 }
+export function placeFollowerPoint(base, yaw, offset, zTop, scene) {
+ const d = followOffsetDelta(yaw, offset);
+ const origin = [base[0], base[1], Math.max(0, Math.min(zTop, base[2]))];
+ const proposed = [origin[0] + d[0], origin[1] + d[1], origin[2] + d[2]];
+ const pos = scene ? clampOffsetToRoom(scene, origin, proposed, zTop) :
+   [proposed[0], proposed[1], Math.max(0, Math.min(zTop, proposed[2]))];
+ return { pos, base: origin };
+}
 export function singleLapFrac(p, u) { return closedFrac(p, u); }
 // Drawn pose of a follower. The optional scene applies room clearances to the preview.
 export function followerPose(paths, o, uBase, transportPhase = 0, zTop = 30, scene = null) {
@@ -363,13 +393,7 @@ export function followerPose(paths, o, uBase, transportPhase = 0, zTop = 30, sce
  if (r.closed && r.endless) { frac = endlessEffectiveU(r, uBase, transportPhase); base = evaluateEndlessPath(r, uBase, transportPhase); }
  else { frac = closedFrac(r, uBase); base = evaluatePath(r, uBase); }
  const yaw = followYawAtSingleLap(r, frac);
- const d = followOffsetDelta(yaw, r.follow.offset);
- const bz = Math.max(0, Math.min(zTop, base[2]));
- const origin = [base[0], base[1], bz];
- const proposed = [base[0] + d[0], base[1] + d[1], bz + d[2]];
- const pos = scene ? clampOffsetToRoom(scene, origin, proposed, zTop) :
-   [proposed[0], proposed[1], Math.max(0, Math.min(zTop, proposed[2]))];
- return { pos, base: origin, yaw, frac };
+ return { ...placeFollowerPoint(base, yaw, r.follow.offset, zTop, scene), yaw, frac };
 }
 // The follower's offset curve over one lap of the target's geometry (drawing / Unlink preview).
 export function followerCurve(paths, o, samples = 96, zTop = 30) {
@@ -422,6 +446,12 @@ export function followerToOwnPath(paths, o, zTop = 30, samples = 64) {
  if (Array.isArray(f.azKeys) && f.azKeys.length) own.azKeys = JSON.parse(JSON.stringify(f.azKeys));
  return own;
 }
+// Overlay only the timeline/viewport inputs. The bridge state and host parameters stay intact.
+export function withTimelinePosition(state, view) {
+ if (!view.timelineOpen || view.timelineFollowDaw !== false) return state;
+ return { ...state, parameters: { ...state.parameters, values: { ...state.parameters.values, ...view.timelinePositions } } };
+}
+
 export function withPathPoses(state) {
  if(!state.document.paths?.some(p=>(p?.enabled&&p.points?.length>=2)||p?.lookAt||isFollower(p)))return state;
  const values={...state.parameters.values};

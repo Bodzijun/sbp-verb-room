@@ -1,12 +1,21 @@
 import { clone } from '../bridge/contract.js';
 function freeze(value) { if (value && typeof value === 'object' && !Object.isFrozen(value)) { Object.freeze(value); Object.values(value).forEach(freeze); } return value; }
+const TIMELINE_PREF_KEY = 'verb-room.timeline.v1';
+function timelinePreferences() {
+  try {
+    const prefs = JSON.parse(globalThis.localStorage?.getItem(TIMELINE_PREF_KEY) || '{}');
+    return { timelineFollowDaw: prefs?.followDaw !== false, timelineIndependent: prefs?.independent === true };
+  } catch {
+    return { timelineFollowDaw: true, timelineIndependent: false };
+  }
+}
 export function createStore(bridge) {
   const listeners = new Set(), sessionId = `web-${Date.now()}-${Math.random().toString(36).slice(2)}`, transactions = new Map();
   let state = null, serial = 0, queue = Promise.resolve(), ready = false, epoch = 0, queued = 0;
   let telemetry = {}, error = null, cornerJoinResult = null;
-  const view = { page: 'main', tab: 'decay', projection: 'plan', selection: [], portalEdit: null, energy: false, rays: false, tool: 'move', snap: true, autoLink: true, bands: [true, true, true, true, true, true, true] };
+  const view = { page: 'main', tab: 'decay', projection: 'plan', selection: [], portalEdit: null, energy: false, rays: false, tool: 'move', snap: true, autoLink: true, ...timelinePreferences(), bands: [true, true, true, true, true, true, true] };
   const persistedViewState = v => {
-    const { pathOldGhost, pathShapePreview, pathShapeLast, pathPointsOpen, portalEdit, ...rest } = clone(v);
+    const { pathOldGhost, pathShapePreview, pathShapeLast, pathPointsOpen, portalEdit, timelineFollowDaw, timelineIndependent, timelinePositions, ...rest } = clone(v);
     return rest;
   };
   const clearMissingPortal = () => {
@@ -25,7 +34,11 @@ export function createStore(bridge) {
     const p = message.payload;
     if (message.kind === 'snapshot') {
       const first = state === null;
-      if (state?.loadSerial !== p.loadSerial) cornerJoinResult = null;
+      if (state?.loadSerial !== p.loadSerial) {
+        cornerJoinResult = null;
+        if (!view.timelineFollowDaw) view.timelinePositions = Object.fromEntries(
+          Object.entries(p.parameters.values).filter(([id]) => /^(s\d+|l)path$/.test(id)));
+      }
       if ((state?.loadSerial !== p.loadSerial || state?.document.motionTail !== p.document.motionTail)
           && telemetry['status.load']?.motionTail) {
         const { motionTail, ...load } = telemetry['status.load'];
@@ -158,6 +171,17 @@ export function createStore(bridge) {
       }
       if (patch.portalEdit != null) patch.zoneEdit = null;
       if (patch.zoneEdit != null || patch.selection?.length || (patch.tool && patch.tool !== 'move')) patch.portalEdit = null;
+      if ('timelineFollowDaw' in patch || 'timelineIndependent' in patch) {
+        if (patch.timelineFollowDaw === false && view.timelineFollowDaw && state) {
+          patch.timelinePositions = Object.fromEntries(
+            Object.entries(state.parameters.values).filter(([id]) => /^(s\d+|l)path$/.test(id)));
+        }
+        const followDaw = patch.timelineFollowDaw ?? view.timelineFollowDaw;
+        const independent = patch.timelineIndependent ?? view.timelineIndependent;
+        try { globalThis.localStorage?.setItem(TIMELINE_PREF_KEY, JSON.stringify({
+          ...(followDaw ? {} : { followDaw: false }), ...(independent ? { independent: true } : {})
+        })); } catch { /* WebView storage may be unavailable. */ }
+      }
       Object.assign(view, patch);
       clearMissingPortal();
       // Sticky ray source: clearing the selection (orbit, click on empty space, selecting the listener) keeps the rays of the last selected source.

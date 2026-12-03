@@ -2431,6 +2431,17 @@
             }
           ]
         },
+        "times": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 64,
+          "items": {
+            "anyOf": [
+              { "type": "number", "minimum": 0, "maximum": 100 },
+              { "type": "null" }
+            ]
+          }
+        },
         "easing": {
           "enum": [
             "linear",
@@ -2697,8 +2708,8 @@
         },
         "az": {
           "type": "number",
-          "minimum": -180,
-          "maximum": 180
+          "minimum": -23040,
+          "maximum": 23040
         },
         "easing": {
           "enum": [
@@ -2739,8 +2750,8 @@
         },
         "az": {
           "type": "number",
-          "minimum": -180,
-          "maximum": 180
+          "minimum": -23040,
+          "maximum": 23040
         },
         "easing": {
           "enum": [

@@ -3,6 +3,7 @@ const lastPx = new WeakMap();
 // Opaque per-view state, shared with camera/selection/accordion persistence.
 export function inspectorSplitter(rack, store) {
   const mixer = store.view.tab === 'sources';
+  const mix = store.view.tab === 'mix';
   const bar = element('div', { className: 'inspector-splitter', role: 'separator', tabIndex: 0,
     'aria-label': 'Inspector / tabs split', 'aria-orientation': 'horizontal', 'data-focus-key': 'inspector-split',
     title: 'Drag to resize · Arrow Up/Down · double-click or Home resets' });
@@ -10,15 +11,17 @@ export function inspectorSplitter(rack, store) {
   if (lastPx.has(store)) rack.style.setProperty('--inspector-h', `${lastPx.get(store)}px`);
   const limits = () => {
     const macro = rack.querySelector('.macro-row')?.getBoundingClientRect().height || 76;
-    const min = mixer ? 96 : 176;
+    const shared = rack.clientHeight - macro - 18;
+    const min = mixer ? 96 : mix && window.innerHeight < 560 ? 120 : 176;
     const tabsMin = mixer ? 314 : 170;
-    return { min, max: Math.max(min, rack.clientHeight - macro - 18 - tabsMin) };
+    return { min, max: Math.max(min, shared - tabsMin), shared };
   };
   const apply = value => {
-    const { min, max } = limits();
-    // Reserve space for the meter bank and channel controls when Sources is open.
-    const shared = rack.clientHeight - (rack.querySelector('.macro-row')?.getBoundingClientRect().height || 76) - 18;
-    const px = Math.max(min, Math.min(max, value == null ? (mixer ? 0.38 : 0.7) * shared : value * rack.clientHeight));
+    const { min, max, shared } = limits();
+    // Give Mix's rows room at the default split while respecting a saved split.
+    const defaultHeight = mix ? Math.min(0.7 * shared, shared - (window.innerHeight <= 700 ? 242 : 302))
+                              : (mixer ? 0.38 : 0.7) * shared;
+    const px = Math.max(min, Math.min(max, value == null ? defaultHeight : value * rack.clientHeight));
     lastPx.set(store, px);
     rack.style.setProperty('--inspector-h', `${px}px`);
     bar.setAttribute('aria-valuemin', min); bar.setAttribute('aria-valuemax', max); bar.setAttribute('aria-valuenow', Math.round(px));

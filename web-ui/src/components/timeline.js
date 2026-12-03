@@ -2,11 +2,11 @@
 // every edit is an existing command (path.setFlags start/end, path.setPointTiming), so the inspector and the timeline never disagree.
 import { element, button, scrollArea } from './dom.js';
 import { valueField } from './value-field.js';
-import { pathId, evaluateAzimuthKeys, orientationMode, withPathPoses } from '../viewport/movement-path.js';
+import { pathId, evaluateAzimuthKeys, orientationMode, withPathPoses, withTimelinePosition, MAX_AZ_KEY_DEGREES } from '../viewport/movement-path.js';
 import {
-  timelineSections, pathRow, objectRef, newStart, newEnd, newKeyTime, shiftWindows, alignCommands, holdCommands, clamp, snap,
+  timelineSections, pathRow, objectRef, newStart, newEnd, newKeyTime, independentPointTiming, shiftWindows, alignCommands, holdCommands, clamp, snap,
   FULL_VIEW, viewFrac, viewValue, zoomView, panView, rulerTicks, timeToAxis, PATH_EASINGS,
-  AZ_EASINGS, AZ_AT_PLAYHEAD_TOL, newAzKeyTime, clampAzKeyTime, azAngleAt, azimuthCurvePath
+  AZ_EASINGS, AZ_AT_PLAYHEAD_TOL, newAzKeyTime, clampAzKeyTime, azAngleAt, azimuthCurvePath, azimuthDisplayRange
 } from './timeline-model.js';
 
 const EASE_LABEL = { linear: 'Linear', easeIn: 'Ease in', easeOut: 'Ease out', easeInOut: 'Ease in-out' };
@@ -14,7 +14,7 @@ const AZ_EASE_LABEL = { linear: 'Linear', easeIn: 'Ease in', easeOut: 'Ease out'
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const pct = f => `${(f * 100).toFixed(3)}%`;
 const fmt = v => `${Number(v.toFixed(2))}`;
-const fmtAz = v => { const n = Number((v ?? 0).toFixed(1)); return `${n === 0 ? 0 : n}°`; };
+const fmtAz = v => { const n = Number((v ?? 0).toFixed(1)); return `${n > 180 ? "+" : ""}${n === 0 ? 0 : n}°`; };
 let live = null;   // the panel currently shown (module-level keys/handlers talk to the newest one)
 let pointerInside = false; // last pointer interaction was inside the panel (survives re-renders)
 let lastTap = null; // survives the re-render between the two clicks of a double click
@@ -23,7 +23,10 @@ let pendingFocusAzSlider = false;
 
 export function timelinePanel(ctx) {
   const { store, bridge } = ctx;
-  const state = store.state;
+  const timelineState = () => withTimelinePosition(store.state, store.view);
+  const state = timelineState();
+  const followDaw = store.view.timelineFollowDaw !== false;
+  const independent = store.view.timelineIndependent === true;
   const view = store.view.timelineView && store.view.timelineView.hi > store.view.timelineView.lo ? store.view.timelineView : FULL_VIEW;
   const collapsed = store.view.timelineCollapsed || {};
   const sections = timelineSections(state);
@@ -52,14 +55,29 @@ export function timelinePanel(ctx) {
   const selectKey = (o, index) => store.setView({ selection: [objectRef(o)], pathPoint: { object: o, index, point: store.state.document.paths[o].points[index] }, azKey: null }, false);
   const selectAzKey = (o, index) => store.setView({ selection: [objectRef(o)], azKey: { object: o, index }, pathPoint: null }, false);
   const showTip = (el, v, text) => {
-    const inner = innerOf(el);
-    if (!tipEl || tipEl.parentNode !== inner) { tipEl?.remove(); tipEl = element('div', { className: 'tl-tip', role: 'status' }); inner.append(tipEl); }
-    tipEl.textContent = text; setLeft(tipEl, clamp(v, view.lo, view.hi));
+    const track = el.closest('.tl-track');
+    const trackRect = track.getBoundingClientRect(), innerRect = innerOf(el).getBoundingClientRect();
+    if (!tipEl) {
+      tipEl = element('div', { className: 'tl-tip', role: 'status' });
+      document.body.append(tipEl);
+    }
+    tipEl.textContent = text;
+    const x = innerRect.left + innerRect.width * clamp(viewFrac(view, v), 0, 1);
+    const below = trackRect.bottom + 4;
+    tipEl.style.left = `${clamp(x - tipEl.offsetWidth / 2, 2, Math.max(2, window.innerWidth - tipEl.offsetWidth - 2))}px`;
+    tipEl.style.top = `${below + tipEl.offsetHeight <= window.innerHeight - 2 ? below : Math.max(2, trackRect.top - tipEl.offsetHeight - 4)}px`;
   };
   const hideTip = () => { tipEl?.remove(); tipEl = null; };
+  const hoverTip = (key, show) => {
+    key.addEventListener('mousemove', e => {
+      if (!tipEl && (e.movementX || e.movementY) && !root.hasAttribute('data-gesture-active')) show();
+    });
+    key.addEventListener('mouseleave', hideTip);
+  };
   const withPatch = (o, patch) => {
-    const paths = store.state.document.paths.slice(), p = { ...store.state.document.paths[o], ...patch };
-    paths[o] = p; return pathRow({ ...store.state, document: { ...store.state.document, paths } }, o);
+    const sceneState = timelineState();
+    const paths = sceneState.document.paths.slice(), p = { ...store.state.document.paths[o], ...patch };
+    paths[o] = p; return pathRow({ ...sceneState, document: { ...sceneState.document, paths } }, o);
   };
 
   // One gesture = one transaction = one undo step. Commands go out when the value changes, at most every 33 ms; the last one always goes.
@@ -78,6 +96,7 @@ export function timelinePanel(ctx) {
         const key = JSON.stringify(cmds); if (key === sentKey) return; sentKey = key; pending = cmds;
         if (performance.now() - last >= 33) flush(); else if (!timer) timer = setTimeout(flush, 33);
       },
+      hasChanges() { return sentKey !== ''; },
       async end() { flush(); if (began) await store.command({ op: 'transaction.commit' }, tx); },
       cancel() { if (timer) clearTimeout(timer); pending = null; if (began) store.command({ op: 'transaction.cancel' }, tx); began = false; }
     };
@@ -123,11 +142,15 @@ export function timelinePanel(ctx) {
     const id = pathId(driver);
     if (!tryCapture(el, e)) return; root.setAttribute('data-gesture-active', 'true');
     let active = true, pendingU = null, frame = null;
-    bridge.parameters.begin(id);
+    const send = u => {
+      if (followDaw) bridge.parameters.change(id, u);
+      else store.setView({ timelinePositions: { ...store.view.timelinePositions, [id]: u } }, false);
+    };
+    if (followDaw) bridge.parameters.begin(id);
     const apply = ev => {
       const u = Number(clamp(valueAt(ev, el) / 100, 0, 1).toFixed(4)); pendingU = u;
       paintDriverPosition(driver, u);
-      if (frame === null) frame = requestAnimationFrame(() => { frame = null; if (pendingU !== null && active) { bridge.parameters.change(id, pendingU); pendingU = null; } });
+      if (frame === null) frame = requestAnimationFrame(() => { frame = null; if (pendingU !== null && active) { send(pendingU); pendingU = null; } });
     };
     apply(e);
     const move = ev => { if (ev.pointerId === e.pointerId) apply(ev); };
@@ -135,8 +158,8 @@ export function timelinePanel(ctx) {
       if (!active) return; active = false;
       el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', end); el.removeEventListener('pointercancel', end); el.removeEventListener('lostpointercapture', end);
       if (frame !== null) cancelAnimationFrame(frame);
-      if (pendingU !== null) bridge.parameters.change(id, pendingU);
-      bridge.parameters.end(id);
+      if (pendingU !== null) send(pendingU);
+      if (followDaw) bridge.parameters.end(id);
       root.removeAttribute('data-gesture-active'); window.dispatchEvent(new Event('verb-control-end'));
     };
     el.addEventListener('pointermove', move); el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end); el.addEventListener('lostpointercapture', end);
@@ -169,7 +192,7 @@ export function timelinePanel(ctx) {
     const g = gesture('Hold at point ' + (index + 1)); g.send(plan.cmds); g.end();
   }
   function openMenu(e, o, index, current, canHold) {
-    e.preventDefault(); closeMenu();
+    e.preventDefault(); hideTip(); closeMenu();
     const items = PATH_EASINGS.map(name => button(EASE_LABEL[name], () => { closeMenu(); setEasing(o, index, name); },
       { role: 'menuitemradio', 'aria-checked': String(name === current), className: name === current ? 'on' : '' }));
     if (canHold) { const plan = holdPlan(o, index); items.push(element('hr', { className: 'tl-menu-sep' }), button('Hold here (pause)', () => { closeMenu(); addHold(o, index); },
@@ -182,11 +205,18 @@ export function timelinePanel(ctx) {
     menu.querySelector('button')?.focus({ preventScroll: true });
     window.addEventListener('pointerdown', outside, true); window.addEventListener('keydown', menuKey, true);
   }
+  function patchBack(p, index, o, g) {
+    const times = p.times?.slice() ?? Array(p.points.length).fill(null);
+    const entry = refs.get(o);
+    entry.current = withPatch(o, { times });
+    entry.paint(entry.current);
+    g.send([{ op: 'path.setPointTiming', object: o, index, time: times[index], times }]);
+  }
   const clearKeyTime = (o, index) => store.command({ op: 'path.setPointTiming', object: o, index, time: null });
 
   async function addAzKeyAt(o, t) {
     const rawAz = azAngleAt(store.state, o, t);
-    const azNorm = Number(clamp(rawAz, -180, 180).toFixed(4));
+    const azNorm = Number(rawAz.toFixed(4));
     const az = azNorm === 0 ? 0 : azNorm;
     const reply = await store.command({ op: 'path.setAzimuthKey', object: o, t, az });
     if (reply?.kind === 'ack') {
@@ -200,7 +230,7 @@ export function timelinePanel(ctx) {
     store.command({ op: 'path.removeAzimuthKey', object: o, index });
   }
   function openAzMenu(e, o, index, current) {
-    e.preventDefault(); closeMenu();
+    e.preventDefault(); hideTip(); closeMenu();
     const p = store.state.document.paths?.[o];
     if (!p || orientationMode(p) !== 'manual') return;
     const items = AZ_EASINGS.map(name => button(AZ_EASE_LABEL[name], () => {
@@ -222,17 +252,48 @@ export function timelinePanel(ctx) {
     window.addEventListener('pointerdown', outside, true); window.addEventListener('keydown', menuKey, true);
   }
 
+  // Right-click on a source's name: clear that source's keys only, in one undo step. The menu item itself is the confirmation.
+  function clearKeysPlan(o) {
+    const p = store.state.document.paths?.[o], timing = [], azimuth = [];
+    if (!p) return { timing, azimuth };
+    (p.times || []).forEach((t, i) => { if (i > 0 && t !== null && t !== undefined) timing.push({ op: 'path.setPointTiming', object: o, index: i, time: null }); });
+    if (p.azKeys?.length) azimuth.push({ op: 'path.setAzimuthKeys', object: o, keys: [] });
+    return { timing, azimuth, azCount: p.azKeys?.length || 0 };
+  }
+  async function clearKeys(o, cmds, label) {
+    if (!cmds.length || !store.ready) return;
+    if (store.view.azKey?.object === o) store.setView({ azKey: null }, false);
+    const g = gesture(label); g.send(cmds); await g.end();
+  }
+  function openClearMenu(e, o) {
+    e.preventDefault(); hideTip(); closeMenu();
+    const { timing, azimuth, azCount } = clearKeysPlan(o);
+    const name = pathRow(store.state, o)?.label ?? `Object ${o + 1}`;
+    const item = (text, cmds, label, hint) => button(text, () => { closeMenu(); clearKeys(o, cmds, label); },
+      { role: 'menuitem', disabled: !cmds.length, title: cmds.length ? hint : 'Nothing to clear', 'aria-description': hint });
+    menu = element('div', { className: 'tl-menu', role: 'menu', 'aria-label': `Clear keys of ${name}` }, [
+      item(`Clear timing keys (${timing.length})`, timing, `Clear timing keys of ${name}`, `Turns every timing key of ${name} into an automatic point. One undo step.`),
+      item(`Clear azimuth keys (${azCount})`, azimuth, `Clear azimuth keys of ${name}`, `Removes every azimuth key of ${name}. One undo step.`)
+    ]);
+    document.body.append(menu);
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = `${Math.max(2, Math.min(e.clientX, window.innerWidth - w - 2))}px`;
+    menu.style.top = `${Math.max(2, Math.min(e.clientY - 4, window.innerHeight - h - 2))}px`;
+    menu.querySelector('button:not([disabled])')?.focus({ preventScroll: true });
+    window.addEventListener('pointerdown', outside, true); window.addEventListener('keydown', menuKey, true);
+  }
+
   // ---- building one row -----------------------------------------------------------------------------------------------------------
   function buildRow(row, inGroup) {
     const o = row.object, selected = selectedObjects.has(o);
     const parts = { keyEls: new Map(), autoEls: new Map(), lapEls: [], holdEls: [] };
-    const label = button('', () => selectObject(o), { className: 'tl-name', 'aria-pressed': String(selected), 'aria-label': `Select ${row.label}`, title: `${row.label}${row.enabled ? '' : ' (path disabled)'}` });
+    const label = button('', () => selectObject(o), { oncontextmenu: e => openClearMenu(e, o), className: 'tl-name', 'aria-pressed': String(selected), 'aria-label': `Select ${row.label}`, title: `${row.label}${row.enabled ? '' : ' (path disabled)'}` });
     label.append(element('i', { className: 'tl-swatch', style: `--c:${row.colour}` }), element('span', { text: row.label }));
     const rowEl = element('div', { className: `tl-row${selected ? ' selected' : ''}${row.enabled ? '' : ' dim'}${inGroup ? ' in-group' : ''}`, 'data-object': String(o), style: `--c:${row.colour}` });
     const inner = element('div', { className: 'tl-inner' });
     const grid = element('div', { className: 'tl-grid' });
     const restL = element('div', { className: 'tl-rest' }), restR = element('div', { className: 'tl-rest' });
-    const bar = element('div', { className: 'tl-bar', title: `${row.label}: ${fmt(row.start)} - ${fmt(row.end)} % (drag to shift the window)`, 'aria-label': `${row.label} window` });
+    const bar = element('div', { className: 'tl-bar', title: `${row.label}: ${fmt(row.start)} - ${fmt(row.end)} % (${followDaw ? "drag to shift the window" : "drag to scrub; Alt-drag to shift the window"})`, 'aria-label': `${row.label} window` });
     const hStart = element('div', { className: 'tl-h tl-h-start', role: 'slider', tabIndex: 0, 'aria-label': `${row.label} Start %`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'data-handle': 'start' });
     const hEnd = element('div', { className: 'tl-h tl-h-end', role: 'slider', tabIndex: 0, 'aria-label': `${row.label} End %`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'data-handle': 'end' });
     const lapsLabel = row.closed && row.endless
@@ -268,7 +329,7 @@ export function timelinePanel(ctx) {
       r.lapMarks.forEach((v, i) => { if (parts.lapEls[i]) setLeft(parts.lapEls[i], v); });
       r.holds.forEach((h, i) => { if (parts.holdEls[i]) setBar(parts.holdEls[i], h.from, h.to); });
       for (const k of r.keys) {
-        const d = parts.keyEls.get(k.index);
+        const d = parts.keyEls.get(k.index) ?? parts.autoEls.get(k.index);
         if (k.index === 0) { hStart.dataset.ease = k.easing; continue; }
         if (!d) continue;
         setLeft(d, k.x); d.dataset.ease = k.easing; d.classList.toggle('sel', selPoint?.object === o && selPoint.index === k.index);
@@ -289,11 +350,14 @@ export function timelinePanel(ctx) {
     // empty track = scrub this row's Position driver
     track.addEventListener('pointerdown', e => {
       if (e.target.closest('.tl-bar,.tl-h,.tl-key,.tl-auto')) return;
-      selectObject(o); scrub(e, track, row.driver);
+      if (followDaw) selectObject(o);
+      scrub(e, track, row.driver);
+      if (!followDaw) selectObject(o);
     });
     // window shift by the bar body
     bar.addEventListener('pointerdown', e => {
       if (e.target.closest('.tl-key,.tl-auto,.tl-h')) return;
+      if (!followDaw && !e.altKey) { scrub(e, track, row.driver); selectObject(o); return; }
       const p0 = store.state.document.paths[o], origin = valueAt(e, bar), base = { start: p0.start ?? 0, end: p0.end ?? 100 };
       drag(e, bar, { label: `Shift ${row.label} window`, onClick: () => selectObject(o), onMove: (ev, g) => {
         const [w] = shiftWindows([{ ...base, object: o }], valueAt(ev, bar) - origin, ev.shiftKey);
@@ -321,6 +385,11 @@ export function timelinePanel(ctx) {
     handle(hStart, 'start'); handle(hEnd, 'end');
     hStart.addEventListener('contextmenu', e => openMenu(e, o, 0, row.keys[0]?.easing || 'linear', true));
     const pointEl = (d, index, auto) => {
+      hoverTip(d, () => {
+        const r = refs.get(o).current;
+        const item = (auto ? r.autos : r.keys).find(k => k.index === index);
+        if (item) showTip(d, item.x, `Point ${index + 1} · ${fmt(item.time)} %`);
+      });
       d.addEventListener('pointerdown', e => {
         e.stopPropagation(); d.focus({ preventScroll: true });
         const p0 = store.state.document.paths[o];
@@ -328,11 +397,19 @@ export function timelinePanel(ctx) {
         lastTap = null;
         if (isDouble && !auto) { clearKeyTime(o, index); return; }
         drag(e, d, { label: `Time of point ${index + 1}`, onClick: () => { lastTap = { o, index, t: performance.now() }; selectKey(o, index); }, onMove: (ev, g) => {
-          const t = newKeyTime(store.state.document.paths[o], index, valueAt(ev, d), ev.shiftKey);
-          const times = (p0.times ? p0.times.slice() : Array(p0.points.length).fill(null)); times[index] = t;
+          const axis = valueAt(ev, d);
+          const patch = independent ? independentPointTiming(p0, index, axis, ev.shiftKey)
+            : { time: newKeyTime(store.state.document.paths[o], index, axis, ev.shiftKey) };
+          if (!patch) {
+            if (!g.hasChanges()) return;
+            // Returning to the original time restores the drag's starting timing.
+            patchBack(p0, index, o, g);
+            return;
+          }
+          const times = patch.times ?? (p0.times ? p0.times.slice() : Array(p0.points.length).fill(null));
+          times[index] = patch.time;
           refs.get(o).current = withPatch(o, { times }); refs.get(o).paint(refs.get(o).current);
-          g.send([{ op: 'path.setPointTiming', object: o, index, time: t }]);
-          const r = refs.get(o).current; showTip(d, timeToAxis(r.start, r.end, t), `Point ${index + 1} · ${fmt(t)} %`);
+          g.send([{ op: 'path.setPointTiming', object: o, index, ...patch }]);
         } });
       });
       d.addEventListener('contextmenu', e => openMenu(e, o, index, auto ? 'linear' : (store.state.document.paths[o].easings?.[index] || 'linear'), true));
@@ -343,8 +420,9 @@ export function timelinePanel(ctx) {
         const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!dir) return;
         e.preventDefault(); e.stopPropagation();
         const r = pathRow(store.state, o), item = [...r.keys, ...r.autos].find(k => k.index === index); if (!item) return;
-        const t = newKeyTime(p, index, timeToAxis(r.start, r.end, item.time) + dir * (e.shiftKey ? 0.05 : 0.5) * ((r.end - r.start) / 100 || 1), true);
-        if (Math.abs(t - item.time) > 1e-9) store.command({ op: 'path.setPointTiming', object: o, index, time: t });
+        const axis = timeToAxis(r.start, r.end, item.time) + dir * (e.shiftKey ? 0.05 : 0.5) * ((r.end - r.start) / 100 || 1);
+        const patch = independent ? independentPointTiming(p, index, axis, true) : { time: newKeyTime(p, index, axis, true) };
+        if (patch && Math.abs(patch.time - item.time) > 1e-9) store.command({ op: 'path.setPointTiming', object: o, index, ...patch });
       });
     };
     parts.keyEls.forEach((d, i) => pointEl(d, i, false)); parts.autoEls.forEach((d, i) => pointEl(d, i, true));
@@ -373,7 +451,7 @@ export function timelinePanel(ctx) {
         ? `Angle is driven by ${row.azMode === 'along' ? 'Along path' : 'Look at'}`
         : 'Add an azimuth key at the playhead using the current angle'
     });
-    const azLeft = element('div', { className: 'tl-az-name' }, [
+    const azLeft = element('div', { className: 'tl-az-name', oncontextmenu: e => openClearMenu(e, o) }, [
       element('span', { className: 'tl-az-caption', text: 'Azimuth', title: `${row.label} azimuth keys` }),
       azReadout,
       azAddBtn
@@ -422,8 +500,9 @@ export function timelinePanel(ctx) {
     }, [element('div', { className: 'tl-clip' }, [azInner])]);
     azRowEl.append(azLeft, azTrack);
 
-    const yPct = az => ((12 - (clamp(az, -180, 180) / 180) * 9) / 24) * 100;
     const paintAz = r => {
+      const range = azimuthDisplayRange(r.azKeys);
+      const yPct = az => ((12 - (az / range) * 9) / 24) * 100;
       setLeft(azPh, r.position);
       azReadout.textContent = fmtAz(r.azCurrent);
       azCurve.setAttribute('d', azimuthCurvePath(r.azKeys, view, 1000, 24));
@@ -446,14 +525,15 @@ export function timelinePanel(ctx) {
       if (p) {
         const prefix = o === 32 ? 'l' : `s${o + 1}`;
         if (orientationMode(p) === 'manual') {
-          const evAz = p.enabled && p.azKeys?.length ? evaluateAzimuthKeys(p.azKeys, u) : null;
+          const evAz = p.enabled && p.azKeys?.length ? evaluateAzimuthKeys(p.azKeys, u, true) : null;
           curAz = evAz !== null ? evAz : (store.state.parameters?.values?.[prefix + 'az'] ?? 0);
         } else {
+          const state = timelineState();
           const patched = {
-            ...store.state,
+            ...state,
             parameters: {
-              ...store.state.parameters,
-              values: { ...store.state.parameters.values, [pathId(row.driver)]: u }
+              ...state.parameters,
+              values: { ...state.parameters.values, [pathId(row.driver)]: u }
             }
           };
           curAz = withPathPoses(patched).parameters.values[prefix + 'az'] ?? 0;
@@ -475,8 +555,9 @@ export function timelinePanel(ctx) {
 
     azTrack.addEventListener('pointerdown', e => {
       if (e.target.closest('.tl-az-key')) return;
-      selectObject(o);
+      if (followDaw) selectObject(o);
       scrub(e, azTrack, row.driver);
+      if (!followDaw) selectObject(o);
     });
     azTrack.addEventListener('dblclick', async e => {
       if (e.target.closest('.tl-az-key') || !store.ready) return;
@@ -492,6 +573,10 @@ export function timelinePanel(ctx) {
     });
 
     azKeyEls.forEach((kd, keyIndex) => {
+      hoverTip(kd, () => {
+        const key = store.state.document.paths[o]?.azKeys?.[keyIndex];
+        if (key) showTip(kd, key.t, `${fmt(key.t)} % · ${fmtAz(key.az)}`);
+      });
       kd.addEventListener('dblclick', e => { e.stopPropagation(); });
       kd.addEventListener('pointerdown', e => {
         e.stopPropagation(); kd.focus({ preventScroll: true });
@@ -509,7 +594,6 @@ export function timelinePanel(ctx) {
             refs.get(o).current = nextRow;
             refs.get(o).paint(nextRow);
             g.send([{ op: 'path.setAzimuthKey', object: o, index: keyIndex, t }]);
-            showTip(kd, t, `${fmt(t)} % · ${fmtAz(p0.azKeys[keyIndex].az)}`);
           },
           onEnd: cancelled => {
             if (moved && !cancelled) selectAzKey(o, keyIndex);
@@ -639,10 +723,12 @@ export function timelinePanel(ctx) {
       }));
       return editor;
     }
+    // The track spans 360° around zero and grows with the value; dragging past either end keeps adding turns (up to ±23040°).
+    const limitFor = v => Math.max(180, Math.ceil(Math.abs(v) / 180) * 180);
     const currentAz = () => store.state.document.paths?.[o]?.azKeys?.[idx]?.az ?? k.az;
     const snapAz = (v, fine) => {
       const step = fine ? 0.1 : 1;
-      const s = clamp(Math.round(v / step) * step, -180, 180);
+      const s = clamp(Math.round(v / step) * step, -MAX_AZ_KEY_DEGREES, MAX_AZ_KEY_DEGREES);
       const n = Number(s.toFixed(1));
       return n === 0 ? 0 : n;
     };
@@ -651,10 +737,10 @@ export function timelinePanel(ctx) {
       role: 'slider',
       tabIndex: 0,
       'aria-label': 'Selected azimuth key angle',
-      'aria-valuemin': -180,
-      'aria-valuemax': 180,
+      'aria-valuemin': -limitFor(k.az),
+      'aria-valuemax': limitFor(k.az),
       'data-focus-key': 'tl-az-slider',
-      title: 'Drag to set angle (−180…180°) · Shift = fine 0.1°'
+      title: 'Drag to set angle; keep dragging past the end to add turns · Shift = fine 0.1°'
     }, [element('i')]);
     const fieldEl = element('input', {
       type: 'text',
@@ -664,7 +750,9 @@ export function timelinePanel(ctx) {
       inputMode: 'decimal'
     });
     const paintEditor = az => {
-      const norm = clamp((az + 180) / 360, 0, 1);
+      const lim = limitFor(az);
+      const norm = clamp((az + lim) / (2 * lim), 0, 1);
+      sliderEl.setAttribute('aria-valuemin', String(-lim)); sliderEl.setAttribute('aria-valuemax', String(lim));
       sliderEl.style.setProperty('--normal', String(norm));
       sliderEl.setAttribute('aria-valuenow', String(az));
       sliderEl.setAttribute('aria-valuetext', fmtAz(az));
@@ -690,12 +778,13 @@ export function timelinePanel(ctx) {
       const g = gesture(`Edit ${r.label} key angle`);
       const rect = sliderEl.getBoundingClientRect();
       const startX = e.clientX;
-      const startNorm = e.shiftKey ? clamp((currentAz() + 180) / 360, 0, 1) : clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+      const lim0 = limitFor(currentAz());
+      const pressAz = snapAz((2 * clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1) - 1) * lim0, false);
+      const baseAz = e.shiftKey ? currentAz() : pressAz;
       let active = true;
       const applyAngle = (ev, fine) => {
         const delta = (ev.clientX - startX) / Math.max(1, rect.width);
-        const norm = clamp(startNorm + (ev === e ? 0 : delta * (fine ? 0.1 : 1)), 0, 1);
-        const az = snapAz(-180 + norm * 360, fine);
+        const az = ev === e ? pressAz : snapAz(baseAz + delta * 360 * (fine ? 0.1 : 1), fine);
         paintEditor(az);
         g.send([{ op: 'path.setAzimuthKey', object: o, index: idx, az }]);
       };
@@ -726,7 +815,7 @@ export function timelinePanel(ctx) {
       e.preventDefault(); e.stopPropagation();
       const dir = ['ArrowRight', 'ArrowUp'].includes(e.key) ? 1 : -1;
       const step = e.shiftKey ? 0.1 : 1;
-      const next = e.key === 'Home' ? -180 : e.key === 'End' ? 180 : snapAz(currentAz() + dir * step, e.shiftKey);
+      const next = e.key === 'Home' ? -limitFor(currentAz()) : e.key === 'End' ? limitFor(currentAz()) : snapAz(currentAz() + dir * step, e.shiftKey);
       if (Math.abs(next - currentAz()) > 1e-6) {
         pendingFocusAzSlider = true;
         store.command({ op: 'path.setAzimuthKey', object: o, index: idx, az: next });
@@ -738,8 +827,8 @@ export function timelinePanel(ctx) {
       if (textCommitted) return;
       const raw = fieldEl.value.trim().replace(/°$/, '').trim();
       const n = Number(raw);
-      if (!raw || !Number.isFinite(n) || n < -180 || n > 180) {
-        fieldEl.setCustomValidity('Enter −180…180');
+      if (!raw || !Number.isFinite(n) || Math.abs(n) > MAX_AZ_KEY_DEGREES) {
+        fieldEl.setCustomValidity(`Enter −${MAX_AZ_KEY_DEGREES}…${MAX_AZ_KEY_DEGREES}`);
         fieldEl.reportValidity();
         return;
       }
@@ -759,8 +848,8 @@ export function timelinePanel(ctx) {
     });
     const offField = valueField(fieldEl, {
       get: currentAz,
-      min: -180,
-      max: 180,
+      min: -MAX_AZ_KEY_DEGREES,
+      max: MAX_AZ_KEY_DEGREES,
       step: 0.1,
       display: fmtAz,
       edit: v => String(Number(v.toFixed(2))),
@@ -770,13 +859,13 @@ export function timelinePanel(ctx) {
         fieldG = gesture(`Edit ${r.label} key angle`);
       },
       preview: v => {
-        const az = Number(clamp(v, -180, 180).toFixed(2));
+        const az = Number(clamp(v, -MAX_AZ_KEY_DEGREES, MAX_AZ_KEY_DEGREES).toFixed(2));
         const clean = az === 0 ? 0 : az;
         paintEditor(clean);
         fieldG?.send([{ op: 'path.setAzimuthKey', object: o, index: idx, az: clean }]);
       },
       commit: v => {
-        const az = Number(clamp(v, -180, 180).toFixed(2));
+        const az = Number(clamp(v, -MAX_AZ_KEY_DEGREES, MAX_AZ_KEY_DEGREES).toFixed(2));
         const clean = az === 0 ? 0 : az;
         if (fieldG) {
           fieldCommitted = true;
@@ -801,12 +890,20 @@ export function timelinePanel(ctx) {
     editor.dispose = offField;
     return editor;
   }
-  const azEditor = buildAzEditor();
+  // The footer keeps its height when no azimuth key is selected, so the panel does not jump while keys are picked.
+  const azEditor = buildAzEditor() ?? element('div', { className: 'tl-az-footer', 'aria-hidden': 'true' });
   // ruler is built before the rows exist in `refs`, so its scrub looks them up lazily (done above).
   const header = element('div', { className: 'tl-header' }, [
     element('b', { text: 'Path timeline' }),
-    element('span', { className: 'tl-note', text: 'Position 0-100 %' }),
     element('span', { className: 'tl-spacer' }),
+    button('Follow DAW', () => store.setView({ timelineFollowDaw: !followDaw }, false), {
+      className: followDaw ? 'active' : '', 'aria-pressed': String(followDaw), 'aria-label': 'Follow DAW',
+      'data-focus-key': 'timeline-follow-daw', title: 'Follow host Position. Turn off to scrub a local preview without changing audio.'
+    }),
+    button(independent ? 'Independent' : 'Linked', () => store.setView({ timelineIndependent: !independent }, false), {
+      className: independent ? 'active' : '', 'aria-pressed': String(independent), 'aria-label': 'Independent point timing',
+      'data-focus-key': 'timeline-independent', title: 'Switch between linked timing and moving one point while keeping the other markers in place.'
+    }),
     ...(zoomed ? [button('Fit', () => store.setView({ timelineView: null }, false), { title: 'Show Position 0-100 %', 'aria-label': 'Fit timeline' })] : []),
     button(store.view.timelineMin ? '+' : '−', () => store.setView({ timelineMin: !store.view.timelineMin }, false), { className: 'tl-min', 'aria-label': 'Collapse timeline', 'aria-expanded': String(!store.view.timelineMin), title: 'Collapse / expand' }),
     button('×', () => store.setView({ timelineOpen: false }, false), { className: 'tl-close', 'aria-label': 'Close timeline', title: 'Close (Esc)' })
@@ -887,7 +984,7 @@ export function timelinePanel(ctx) {
     }
   });
   const offParams = store.subscribe(({ reason }) => {
-    if (reason !== 'parameters' || !root.isConnected || !store.state) return;
+    if (!followDaw || reason !== 'parameters' || !root.isConnected || !store.state) return;
     const seen = new Set();
     for (const [, entry] of refs) {
       const d = entry.row.driver;
@@ -905,9 +1002,11 @@ export function timelinePanel(ctx) {
     const next = e.shiftKey ? panView(view, Math.sign(e.deltaY || e.deltaX) * (view.hi - view.lo) * 0.1) : zoomView(view, frac, e.deltaY < 0 ? 0.8 : 1.25);
     store.setView({ timelineView: next.lo <= 0 && next.hi >= 100 ? null : next }, false);
   }, { passive: false });
-  root.addEventListener('pointerdown', () => { pointerInside = true; }, true);
-  root.dispose = () => { offParams(); bodyScroll.dispose?.(); azEditor?.dispose?.(); resizeObs?.disconnect(); closeMenu(); if (live?.root === root) live = null; };
-  live = { root, store };
+  root.addEventListener('pointerdown', () => { pointerInside = true; hideTip(); }, true);
+  root.addEventListener('mouseleave', hideTip);
+  root.addEventListener('scroll', hideTip, true);
+  root.dispose = () => { offParams(); bodyScroll.dispose?.(); azEditor?.dispose?.(); resizeObs?.disconnect(); closeMenu(); hideTip(); if (live?.root === root) live = null; };
+  live = { root, store, hideTip };
   return root;
 }
 
@@ -916,6 +1015,7 @@ if (typeof window !== 'undefined' && !window.__verbTimelineKeys) {
   window.__verbTimelineKeys = true;
   window.addEventListener('pointerdown', e => { if (live && !live.root.contains(e.target)) pointerInside = false; }, true);
   window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') live?.hideTip();
     if (!live || (!pointerInside && !live.root.contains(document.activeElement)) || !['Delete', 'Backspace'].includes(e.key) || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     const { store } = live;
     const azKey = store.view.azKey;

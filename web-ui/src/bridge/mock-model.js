@@ -4,7 +4,7 @@ import { layoutOffset } from '../viewport/transducers.js';
 import { normalizeSourceColor } from '../viewport/colour.js';
 import { cornerXY, movedVertexCorners, sameCorner } from '../viewport/corner-snap.js';
 import { joinCorners } from '../state/join-corners.js';
-import { isFollower, followersOf, canBeFollowTarget, followerToOwnPath, MAX_FOLLOW_OFFSET_M, pathGroupDriver, pathId } from '../viewport/movement-path.js';
+import { isFollower, followersOf, canBeFollowTarget, followerToOwnPath, MAX_FOLLOW_OFFSET_M, MAX_AZ_KEY_DEGREES, pathGroupDriver, pathId } from '../viewport/movement-path.js';
 import { ZONE_MAX, ZONE_DEFAULT_HYSTERESIS, ZONE_MAX_EDGE, ZONE_MAX_HYSTERESIS, zoneProblem, nextZoneId } from '../state/trigger-zones.js';
 export function reject(code, message) { throw Object.assign(new Error(message), { code }); }
 function detachFollower(state, source, zTop) {
@@ -537,7 +537,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
       if(!item||typeof item!=='object'||Array.isArray(item))reject('invalid','Expected azimuth key object');
       const t=item.t,az=item.az,easing='easing'in item?item.easing:'linear';
       if(!Number.isFinite(t)||t<0||t>100)reject('invalid','Azimuth key time out of range [0, 100]');
-      if(!Number.isFinite(az)||az<-180||az>180)reject('invalid','Azimuth key angle out of range [-180, 180]');
+      if(!Number.isFinite(az)||Math.abs(az)>MAX_AZ_KEY_DEGREES)reject('invalid','Azimuth key angle out of range [-23040, 23040]');
       if(!validAzEasings.has(easing))reject('invalid','Invalid azimuth key easing');
       return {t:t===0?0:t,az:az===0?0:az,easing};
     };
@@ -565,7 +565,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
       for(let i=0;i<p.azKeys.length;i++){
         const k=p.azKeys[i];
         if(!Number.isFinite(k.t)||k.t<0||k.t>100)reject('invalid','Azimuth key time out of range');
-        if(!Number.isFinite(k.az)||k.az<-180||k.az>180)reject('invalid','Azimuth key angle out of range');
+        if(!Number.isFinite(k.az)||Math.abs(k.az)>MAX_AZ_KEY_DEGREES)reject('invalid','Azimuth key angle out of range');
         if(!validAzEasings.has(k.easing))reject('invalid','Invalid azimuth key easing');
         if(i>0&&!(k.t>p.azKeys[i-1].t))reject('invalid','Azimuth key times must be strictly increasing');
       }
@@ -706,6 +706,11 @@ export function applyMutation(state, command, original = state, presetMaterials 
         const i=command.index;
         if(!next.points[i]||next.points.length<2)reject('invalid','Point does not exist');
         if(!('time'in command)&&!('easing'in command))reject('invalid','Expected time and/or easing');
+        if('times'in command){
+          if(!('time'in command)||!Array.isArray(command.times)||command.times.length!==next.points.length
+             ||command.times.some(t=>t!==null&&!Number.isFinite(t)))reject('invalid','Expected times matching point count and a selected time');
+          next.times=command.times.slice();
+        }
         if('time'in command){
           if(command.time===null||command.time===undefined){if(Array.isArray(next.times))next.times[i]=null;}
           else{
@@ -732,7 +737,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
           if(!('t'in command)&&!('az'in command)&&!('easing'in command))reject('invalid','Expected t, az, and/or easing');
           const ak={...keys[i]};
           if('t'in command){if(!Number.isFinite(command.t)||command.t<0||command.t>100)reject('invalid','Azimuth key time out of range');ak.t=command.t;}
-          if('az'in command){if(!Number.isFinite(command.az)||command.az<-180||command.az>180)reject('invalid','Azimuth key angle out of range');ak.az=command.az;}
+          if('az'in command){if(!Number.isFinite(command.az)||Math.abs(command.az)>MAX_AZ_KEY_DEGREES)reject('invalid','Azimuth key angle out of range');ak.az=command.az;}
           if('easing'in command){if(!validAzEasings.has(command.easing))reject('invalid','Invalid azimuth key easing');ak.easing=command.easing;}
           keys.splice(i,1);keys.push(ak);
           next.azKeys=keys;normalizeAzKeys(next);

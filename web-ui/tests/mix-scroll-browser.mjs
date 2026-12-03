@@ -19,12 +19,13 @@ const { server, url } = await serve();
 let browser;
 try {
   browser = await playwright.chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
-  for (const [width, height] of [[1280, 560], [1024, 480], [1280, 900]]) {
+  for (const [width, height] of [[1280, 560], [1024, 480], [900, 480], [900, 700], [1160, 760], [1280, 900]]) {
     const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`${url}/?fixture=large-hall#mix`);
     await page.waitForFunction(() => window.verbRoom?.store.ready && document.querySelector('.mix-columns'));
+    await page.waitForFunction(() => document.querySelector('.inspector-splitter')?.hasAttribute('aria-valuenow'));
     const info = await page.evaluate(() => {
       const view = document.querySelector('.mix-scroll-view');
       view.scrollTop = view.scrollHeight;
@@ -36,6 +37,9 @@ try {
     console.log(width, height, JSON.stringify(info));
     assert.ok(info.knobs >= 8, 'all Mix knobs rendered');
     assert.ok(info.lastBottom <= info.viewBottom + 1, `last knob reachable at ${width}x${height}`);
+    assert.ok(info.viewBottom <= height, `Mix scroll area stays inside the window at ${width}x${height}`);
+    if (height === 480) assert.ok(info.scrolls && info.top > 0, `Mix scrolls at ${width}x${height}`);
+    if (height >= 700) assert.ok(!info.scrolls, `all Mix controls fit at ${width}x${height}`);
     assert.deepEqual(errors, []);
     await page.close();
   }

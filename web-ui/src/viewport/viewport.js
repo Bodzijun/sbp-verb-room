@@ -1,5 +1,5 @@
 import { modKey } from '../state/platform.js';
-import { compilePath, evaluatePath, evaluateTimeMap, endlessTransportPhase, endlessEffectiveU, evaluateAzimuthKeys, hasActiveAzimuthKeys, pathGroupDriver, pathId, pathPositionLocked, withPathPoses, wanderEndEnvelope, isFollower, followerCurve, followerPose, evaluateEndlessPath } from './movement-path.js';
+import { compilePath, evaluatePath, evaluateTimeMap, positionForTimeMap, endlessTransportPhase, endlessEffectiveU, evaluateAzimuthKeys, hasActiveAzimuthKeys, hasUnwrappedAzimuth, MAX_AZ_KEY_DEGREES, withTimelinePosition, pathGroupDriver, pathId, pathPositionLocked, withPathPoses, wanderEndEnvelope, isFollower, resolveFollowPath, followYawTable, placeFollowerPoint, followerCurve, followerPose, evaluateEndlessPath, pathArcPoint } from './movement-path.js';
 import { generatePathShapeForRoom } from './path-shapes.js';
 import { facingAngle, cursorEnergyLevel } from './t13.js';
 import { viewportState, positionId } from './effective-scene.js';
@@ -16,7 +16,7 @@ import { viewportPalette } from './palette.js';
 import { materialColour, rayColour, surfaceRole, sourceMarkerColour, sourceLabelColour, isValidSourceColorHex } from './colour.js';
 import { skyEscapeGuides } from './rays.js';
 import { mockRays, enginePaths, rayStyle, describeRay } from './ray-model.js';
-import { finiteGrid, gridStep, projectedSegment, clipPolygonNear } from './grid.js';
+import { finiteGrid, gridStep, projectedSegment, clipNear, clipPolygonNear } from './grid.js';
 import { effectiveStep, autoStep, pixelsPerMetre, visibleGrid } from './snap.js';
 import { cornerXY, movedVertexCorners, sameCorner, snapTranslation, snapVertex, visibleCorners, wallCorners } from './corner-snap.js';
 import { viewportEvent } from '../state/render-policy.js';
@@ -26,6 +26,51 @@ import { zoneList, zoneColour, zoneOutline, zoneProblem, polygonSimple, liveOccu
 // Default material strokes stay inside the warm canvas palette. Explicit user
 // colours and theme overrides are preserved; alpha never depends on class/type.
 const same = (a, b) => a.kind === b.kind && a.index === b.index;
+const clampUnit = value => Math.max(0, Math.min(1, value));
+const nearestLap = (fraction, reference) => fraction + Math.round(reference - fraction);
+const pathDragHint = 'Drag along the path to write Position automation. Start with Shift/Alt to edit base pose.';
+const markerObject = ref => ref?.kind === 'listener' ? 32 : ref?.kind === 'source' && ref.channel === undefined ? ref.index : null;
+
+export function projectDragPath(path, camera, width, height, place = p => p) {
+  const { points, lengths, length } = compilePath(path);
+  const perspective = camera.view === '3d', segments = [];
+  if (length <= 1e-9) return segments;
+  for (let i = 1; i < points.length; i++) {
+    if (lengths[i] === lengths[i - 1]) continue;
+    const a = place(points[i - 1], i), b = place(points[i], i);
+    const clipped = clipNear(a, b, camera);
+    if (!clipped) continue;
+    const start = project(clipped[0], camera, width, height), end = project(clipped[1], camera, width, height);
+    let from = lengths[i - 1] / length, to = lengths[i] / length;
+    if (clipped[0] !== a || clipped[1] !== b) {
+      const da = project(a, camera, width, height)[2], db = project(b, camera, width, height)[2];
+      const span = to - from;
+      to = from + span * (end[2] - da) / (db - da);
+      from += span * (start[2] - da) / (db - da);
+    }
+    const dx = end[0] - start[0], dy = end[1] - start[1];
+    segments.push({ x: start[0], y: start[1], dx, dy, square: dx * dx + dy * dy,
+      from, to, aDepth: perspective ? start[2] : 1, bDepth: perspective ? end[2] : 1 });
+  }
+  return segments;
+}
+
+export function nearestDragArc(segments, [x, y], reference, closed) {
+  let best = null, distance = Infinity;
+  for (const { x: ax, y: ay, dx, dy, square, from, to, aDepth, bDepth } of segments) {
+    const t = square > 1e-12 ? clampUnit(((x - ax) * dx + (y - ay) * dy) / square) : 0;
+    const d = (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2;
+    // Convert screen interpolation back to the segment's world/arc fraction.
+    const worldT = t * aDepth / ((1 - t) * bDepth + t * aDepth);
+    const localRef = closed ? nearestLap(reference, (from + to) / 2) : reference;
+    const f = square > 1e-12 ? from + worldT * (to - from) : Math.max(from, Math.min(to, localRef));
+    const arc = closed ? nearestLap(f, reference) : f;
+    if (d < distance - 1e-6 || (Math.abs(d - distance) <= 1e-6 && Math.abs(arc - reference) < Math.abs(best - reference))) {
+      distance = d; best = arc;
+    }
+  }
+  return best;
+}
 function segmentDistance(p, a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
   return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
@@ -35,8 +80,10 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
   const overlayFactor=()=>authorStore.view.page==='edit'?1/((authorStore.state.parameters.effective.sizePercent??100)/100):1;
   const overlayPoint=p=>p.map(x=>x*overlayFactor());
   const sizeFactor=()=>authorStore.view.page==='edit'?1:(authorStore.state.parameters.effective.sizePercent??100)/100;
+  const detachedTimeline = () => authorStore.view.timelineOpen && authorStore.view.timelineFollowDaw === false;
+  const timelineState = () => withTimelinePosition(authorStore.state, authorStore.view);
   const store=new Proxy(authorStore,{get(target,key){
-    if(key==='state')return viewportState(target.state,target.view.page==='edit');
+    if(key==='state')return viewportState(timelineState(),target.view.page==='edit');
     if(key==='command')return (command,...args)=>target.command(command.op==='source.setPointOffset'?{...command,offsetM:command.offsetM.map(x=>x/sizeFactor())}:command,...args);
     return target[key];
   }});
@@ -68,7 +115,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       return { active: true, index: sel.index, key: p.azKeys[sel.index] };
     }
     const driver = pathGroupDriver(state.document.paths, obj);
-    const u = Math.max(0, Math.min(1, state.parameters?.values?.[pathId(driver)] ?? 0));
+    const u = Math.max(0, Math.min(1, withTimelinePosition(state, store.view).parameters?.values?.[pathId(driver)] ?? 0));
     const playhead = u * 100;
     let bestIdx = -1, bestDist = Infinity;
     for (let i = 0; i < p.azKeys.length; i++) {
@@ -91,7 +138,10 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     store.command(cmd, d.tx);
   }
   function queueAzKeyRotate(d, angle) {
-    const clean = Number(Math.max(-180, Math.min(180, angle)).toFixed(3));
+    const unwrapped = hasUnwrappedAzimuth(authorStore.state.document.paths?.[d.obj]?.azKeys);
+    const limit = unwrapped ? MAX_AZ_KEY_DEGREES : 180;
+    const target = unwrapped ? angle + 360 * Math.round((d.liveAz - angle) / 360) : angle;
+    const clean = Number(Math.max(-limit, Math.min(limit, target)).toFixed(3));
     const az = clean === 0 ? 0 : clean;
     d.liveAz = az;
     d.azDirty = az !== d.initialAz || d.began;
@@ -337,7 +387,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         const pathObj = authorStore.state.document.paths?.[objIdx];
         if (pathObj && hasActiveAzimuthKeys(pathObj)) {
           const driver = pathGroupDriver(authorStore.state.document.paths, objIdx);
-          const u = Math.max(0, Math.min(1, authorStore.state.parameters.values[pathId(driver)] ?? 0));
+          const u = Math.max(0, Math.min(1, timelineState().parameters.values[pathId(driver)] ?? 0));
           const patched = pathObj.azKeys.map((k, i) => i === dNow.azKeyIndex ? { ...k, az: dNow.liveAz } : k);
           const ev = evaluateAzimuthKeys(patched, u);
           if (ev !== null) yawDeg = ev;
@@ -950,6 +1000,69 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     for(const [id,value] of Object.entries(pose))bridge.parameters.change(id,positionId(id)?canonical(authorStore.state.parameters.descriptors.parameters.find(d=>d.id===id),value/sizeFactor()):value);
     lastPoseTime=performance.now();
   }
+  function queuePose() {
+    const remaining = 1000 / 60 - (performance.now() - lastPoseTime);
+    if (remaining <= 0) flushPose();
+    else if (poseTimer === null) poseTimer = setTimeout(flushPose, remaining);
+  }
+  function markerPath(ref) {
+    const object = markerObject(ref);
+    if (object === null) return null;
+    const { paths, sources } = authorStore.state.document;
+    const path = resolveFollowPath(paths, object);
+    if (!path?.enabled || path.points?.length < 2) return null;
+    const target = isFollower(path) ? path.follow.target : object;
+    return target !== 32 && target >= sources.length ? null : { object, path, target };
+  }
+  function pathTransport(path) {
+    const tr = authorStore.telemetry?.['status.load']?.transport ?? authorStore.state.load?.transport;
+    const playing = !detachedTimeline() && (tr ? !!tr.playing : bridge.mode === 'mock');
+    const rate = tr?.sampleRate > 0 ? tr.sampleRate : authorStore.state.host?.sampleRate || 48000;
+    const period = path.endlessPeriodS >= 0.25 ? path.endlessPeriodS : 8;
+    const samples = Number.isFinite(tr?.samplePos) ? tr.samplePos : 48000;
+    return { playing, phase: playing ? endlessTransportPhase(samples, rate, period) : 0 };
+  }
+  function startPathDrag({ object, path, target }, start, pointerId) {
+    const { document, parameters } = authorStore.state;
+    const id = pathId(pathGroupDriver(document.paths, target));
+    const descriptor = parameters.descriptors.parameters.find(p => p.id === id);
+    const u = clampUnit(parameters.values[id] ?? 0);
+    const endless = !!(path.closed && path.endless);
+    const laps = path.closed && !endless ? Math.max(1, Math.min(64, Math.round(path.laps ?? 1))) : 1;
+    const phase = endless ? pathTransport(path).phase : 0;
+    const arc = evaluateTimeMap(path, u) * laps + phase;
+    const factor = sizeFactor(), scalePoint = p => p.map(v => v * factor);
+    const zTop = Math.max(0.5, Math.min(30, Number(document.scene.heightM) || 30));
+    const linked = object !== target;
+    const headings = linked ? followYawTable(compilePath(path), path.closed) : null;
+    const place = linked ? (p, i) => scalePoint(placeFollowerPoint(p, headings[i], path.follow.offset, zTop, document.scene).pos) : scalePoint;
+    const segments = projectDragPath(path, camera, width, height, place);
+    if (!segments.length) return null;
+    const anchor = linked ? followerPose(document.paths, object, u, phase, zTop, document.scene).pos : pathArcPoint(path, arc);
+    const screenAnchor = project(scalePoint(anchor), camera, width, height);
+    if (!screenAnchor.every(Number.isFinite) || (camera.view === '3d' && screenAnchor[2] <= 0)) return null;
+    return { type: 'pathPosition', pointerId, path, id, descriptor, start, screenAnchor, segments,
+      initial: { [id]: u }, u, arc, phase, endless, laps };
+  }
+  function movePathDrag(d, p) {
+    if ((!d.last && Math.hypot(p[0] - d.start[0], p[1] - d.start[1]) < 3) ||
+        (d.last && p[0] === d.last[0] && p[1] === d.last[1])) return;
+    d.last = p;
+    const cursor = d.screenAnchor.slice(0, 2).map((v, i) => v + p[i] - d.start[i]);
+    d.arc = nearestDragArc(d.segments, cursor, d.arc, d.path.closed);
+    if (d.endless) d.phase = nearestLap(pathTransport(d.path).phase, d.phase);
+    // The host parameter is bounded. Hold its edge through a seam crossing
+    // when no adjacent lap is representable, so automation never wraps 1 → 0.
+    const u = canonical(d.descriptor, positionForTimeMap(d.path, (d.arc - d.phase) / d.laps, d.u));
+    if (u === d.u) return;
+    if (!d.ids) {
+      bridge.parameters.begin(d.id);
+      d.ids = [d.id];
+    }
+    d.u = u;
+    pendingPose = { [d.id]: u };
+    queuePose();
+  }
   function finish(cancel=false,restore=true){
     if(!drag)return;
     const ending=drag;
@@ -963,7 +1076,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         if(!cancel)flushAzKeyRotate(ending);
         if(ending.began)store.command({op:cancel?'transaction.cancel':'transaction.commit'},ending.tx);
       }else{
-        if(cancel&&ending.ids)pendingPose=restore?Object.fromEntries(ending.ids.map(id=>[id,ending.initial[id]])):null;
+        if(cancel&&ending.ids)pendingPose=restore?(ending.restorePose ?? Object.fromEntries(ending.ids.map(id=>[id,ending.initial[id]]))):null;
         flushPose();
         if(ending.tx)store.command({op:cancel?'transaction.cancel':'transaction.commit'},ending.tx);
       }
@@ -972,6 +1085,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     }finally{
       drag=null;pendingPose=null;
       for(const id of ending.ids||[])bridge.parameters.end(id);
+      if (ending.type === 'pathPosition') hover.textContent = '';
       schedule();root.dispatchEvent(new Event('interactionend'));
     }
   }
@@ -1017,10 +1131,10 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       delete root.dataset.rigLinks;
       return;
     }
-    const vals=withPathPoses(authorStore.state).parameters.values;
-    const status = authorStore.telemetry?.['status.load'];
+    const vals=withPathPoses(timelineState()).parameters.values;
+    const status = detachedTimeline() ? null : authorStore.telemetry?.['status.load'];
     const livePositions = new Map((status?.rigPoses || []).map(({source, xyz}) => [source, xyz]));
-    const transport = status?.transport ?? authorStore.state.load?.transport;
+    const transport = detachedTimeline() ? null : status?.transport ?? authorStore.state.load?.transport;
     const storedPosition = source => ['x', 'y', 'z'].map(axis => vals[`s${source + 1}${axis}`] ?? 0);
     const rig=[];
     paths.forEach((p,o)=>{
@@ -1210,14 +1324,9 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       }
       if(!isDraft && p.enabled && p.points.length>=2){
         const driver = pathGroupDriver(paths, o);
-        const uBase = Math.max(0, Math.min(1, Number(authorStore.state.parameters.values[pathId(driver)] ?? 0)));
+        const uBase = Math.max(0, Math.min(1, Number(timelineState().parameters.values[pathId(driver)] ?? 0)));
         const isEndless = !!(p.closed && p.endless);
-        const tr = authorStore.telemetry?.['status.load']?.transport || authorStore.state?.load?.transport || null;
-        const sr = Number.isFinite(tr?.sampleRate) && tr.sampleRate > 0 ? tr.sampleRate : (authorStore.state?.host?.sampleRate || 48000);
-        const periodS = Number.isFinite(p.endlessPeriodS) && p.endlessPeriodS >= 0.25 ? p.endlessPeriodS : 8;
-        const isPlaying = tr ? !!tr.playing : (bridge.mode === 'mock' && isEndless);
-        const samplePos = tr && Number.isFinite(tr.samplePos) ? tr.samplePos : (isPlaying ? 48000 : 0);
-        const phase = isEndless && isPlaying ? endlessTransportPhase(samplePos, sr, periodS) : 0;
+        const { playing: isPlaying, phase } = isEndless ? pathTransport(p) : { playing: false, phase: 0 };
         let uEff;
         if (isEndless) {
           uEff = endlessEffectiveU(p, uBase, phase);
@@ -1283,6 +1392,9 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
           ctx.beginPath();ctx.moveTo(cm[0],cm[1]-6);ctx.lineTo(cm[0]+6,cm[1]);ctx.lineTo(cm[0],cm[1]+6);ctx.lineTo(cm[0]-6,cm[1]);ctx.closePath();ctx.stroke();
           ctx.beginPath();ctx.arc(cm[0],cm[1],2.4,0,Math.PI*2);ctx.fill();
           ctx.restore();
+        }
+        if (isEndless && (camera.view !== '3d' || cm[2] > 0)) {
+          hitCache.push({ ref: { kind: o === 32 ? 'listener' : 'source', index: o === 32 ? 0 : o }, screen: [cm], radius: 6 });
         }
         if (isEndless && (o === activeObj || !endlessMarkerInfo)) {
           endlessMarkerInfo = {
@@ -1573,7 +1685,11 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         }
       }
     }
-    if(e.button!==2&&ref&&['source','listener'].includes(ref.kind)&&pathPositionLocked(authorStore.state,(ref.kind==='listener'?'l':`s${ref.index+1}`)+'x')){store.setView({selection:[ref]});return;}
+    const movingPath = markerPath(ref);
+    if (e.button !== 2 && ref?.kind === 'source' && ref.channel !== undefined && pathPositionLocked(authorStore.state, `s${ref.index + 1}x`)) {
+      store.setView({ selection: [ref] });
+      return;
+    }
     if(isDrawing()&&e.button===2){endDraft();return;}
     if(e.button===2&&!preview){
       if(mouseLocked()||!['plan','3d'].includes(camera.view))return;
@@ -1590,7 +1706,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         bridge.parameters.begin(id);drag={type:'face',ref:selected,ids:[id],initial:{...store.state.parameters.values},start:p,camera};facePointer(p);
       }
     } else if(preview){drag={type:'orbit',start:p,camera,labels:new Map(labelVisibility)};}
-    else if (e.button === 1 || e.shiftKey && e.button === 0 && store.view.tool!=='box' && !(store.view.page==='edit'&&ref&&!isDrawing())) {
+    else if (e.button === 1 || e.shiftKey && e.button === 0 && !movingPath && store.view.tool!=='box' && !(store.view.page==='edit'&&ref&&!isDrawing())) {
       if (store.state.document.editorFlags.navLocked) return;
       drag = { type: 'pan', camera, start: p,labels:new Map(labelVisibility) };
     } else if (store.view.page === 'edit' && ['room','zoneBox'].includes(store.view.tool) && e.button === 0) {
@@ -1609,7 +1725,11 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     else if (ref && ['source', 'listener'].includes(ref.kind)) {
       if(mouseLocked()){store.setView({selection:[{kind:ref.kind,index:ref.index}]});return;}
       queueMicrotask(() => store.setView({ selection: [{ kind: ref.kind, index: ref.index }] }, false));
-      if (ref.kind === 'source' && ref.channel !== undefined && e.button === 0) {
+      if (movingPath && e.button === 0 && store.view.timelineFollowDaw === false) return;
+      if (movingPath && e.button === 0 && !e.shiftKey && !e.altKey) {
+        drag = startPathDrag(movingPath, p, e.pointerId);
+        if (drag) hover.textContent = pathDragHint;
+      } else if (ref.kind === 'source' && ref.channel !== undefined && e.button === 0) {
         const tx = `point-${Date.now()}`, pt = sourcePoints(store.state, ref.index).find(point => point.channel === ref.channel), local = pt.local;
         const hitZ = camera.view === '3d' ? pt.position[2] : null;
         drag = { type: 'point', ref, tx, start: p, camera, local, hitZ, lastSent: 0, inFlight: false }; store.command({ op: 'transaction.begin', label: 'Move channel point' }, tx);
@@ -1629,6 +1749,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       } else {
         const ids = camera.view === 'front' ? [`${prefix}x`, `${prefix}z`] : camera.view === 'side' ? [`${prefix}y`, `${prefix}z`] : [`${prefix}x`, `${prefix}y`];
         ids.forEach(id => bridge.parameters.begin(id)); drag = { type: 'pose', ref, ids, start: p, camera, initial: { ...store.state.parameters.values } };
+        if (movingPath) drag.restorePose = Object.fromEntries(ids.map(id => [id, authorStore.state.parameters.values[id] * sizeFactor()]));
       }
       }
     } else if (ref && store.view.page === 'edit') {
@@ -1656,6 +1777,10 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
   onCanvas('pointerleave',()=>{cursorLevel=null;hover.textContent='';schedule();});
   onCanvas('pointermove', e => {
     const p = screen(e);
+    if (drag?.type === 'pathPosition') {
+      if (drag.pointerId === e.pointerId) movePathDrag(drag, p);
+      return;
+    }
     if (drag?.type === 'portal') { updatePortalDrag(drag, p); return; }
     if(drag?.type==='draftPoint'){
       if(!drag.moved && Math.hypot(p[0]-drag.start[0],p[1]-drag.start[1])>=3)drag.moved=true;
@@ -1690,7 +1815,10 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     if(drag?.type==='zone'){updateZoneDrag(drag,p,e);schedule();return;}
     if(isDrawing()&&camera.view==='plan'){draftCursor=drawingPoint(p,e);schedule();if(!drag)return;}
     if (!drag) {
-      const ref=pick(p);canvas.title=ref?.kind==='source'?store.state.document.sources[ref.index]?.name:ref?.kind==='listener'?'Listener':'';
+      const ref=pick(p);
+      const title=ref?.kind==='source'?store.state.document.sources[ref.index]?.name:ref?.kind==='listener'?'Listener':'';
+      canvas.title = !preview && !mouseLocked() && markerPath(ref) ?
+        `${title} · ${store.view.timelineFollowDaw === false ? 'Enable Follow DAW to drag along the path.' : pathDragHint}` : title;
       if (store.view.energy && energy && binary && camera.view === 'plan') {
         const world = pointOnTargetPlane(p, camera, width, height).map(x=>x/overlayFactor()), d = binary.descriptor, x = Math.floor((world[0] - d.x0) / d.dx), y = Math.floor((world[1] - d.y0) / d.dy);
         cursorLevel=cursorEnergyLevel(world,d,energy.db);schedule();
@@ -1718,8 +1846,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         if (drag.type === 'rotate') value = ((value + 180) % 360 + 360) % 360 - 180;
         pendingPose[id] = canonical(d, value);
       });
-      if (performance.now() - lastPoseTime >= 1000 / 60) flushPose();
-      else if(poseTimer===null)poseTimer=setTimeout(flushPose,Math.max(0,1000/60-(performance.now()-lastPoseTime)));
+      queuePose();
     } else if (drag.tx) {
       const [a, b, onHeightPlane] = surfaceDragPlane(drag, p);
       if (drag.type === 'point') {
@@ -1738,6 +1865,10 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     store.view.camera = camera; schedule();
   });
   onCanvas('pointerup', e => {
+    if (drag?.type === 'pathPosition') {
+      if (e.pointerId === drag.pointerId) { movePathDrag(drag, screen(e)); finish(); }
+      return;
+    }
     if (drag?.type === 'portal') { updatePortalDrag(drag, screen(e)); finish(); return; }
     if (drag?.type === 'draftPoint') {
       if (drag.moved && store.view.pathDraft) store.setView({ pathDraft: store.view.pathDraft.map(q => q.slice()) });
@@ -1783,6 +1914,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
   onCanvas('contextmenu', e => e.preventDefault());
   onCanvas('wheel', e => {
     e.preventDefault();
+    if (drag?.type === 'pathPosition') return;
     autoFrame = false;
     const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * height : e.deltaY;
     const clampedDy = Math.max(-240, Math.min(240, dy));
@@ -1854,6 +1986,8 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
   let geometry = null, poseKey = '', viewKey = '';
   const off = store.subscribe(({ reason }) => {
     if (reason === 'resync' || reason === 'transactionfailed') finish(true);
+    if (reason === 'view' && (drag?.type === 'pathPosition' || drag?.restorePose) &&
+        store.view.timelineFollowDaw === false) finish(true, false);
     if (reason === 'status.load' && store.state?.document?.paths?.some(p => p?.enabled && p?.closed && p?.endless && p?.points?.length >= 2)) {
       schedule();
       return;

@@ -653,6 +653,7 @@ private:
     std::vector<verbp::PointMap> livePoints;                // guarded by dispLock
     double prev[verbp::kMaxSources + 1][4] = {};
     double prevRaw[verbp::kMaxSources + 1][4] = {};
+    bool prevAzUnwrapped[verbp::kMaxSources + 1] = {};
     double prevPtOff[verbp::kMaxPoints][3] = {};
     uint64_t samplesSinceMove[verbp::kMaxSources + 1] = {};
     std::chrono::steady_clock::time_point lastProcessWall{};
