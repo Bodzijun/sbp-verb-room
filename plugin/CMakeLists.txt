@@ -203,7 +203,9 @@ if(VERB_WEB_UI_WIN)
   target_compile_definitions(VerbWebBridgeTest PRIVATE ${VERB_WEB_DEFINITIONS})
   target_include_directories(VerbWebBridgeTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 else()
-  target_compile_definitions(VerbWebBridgeTest PRIVATE JUCE_WEB_BROWSER=0)
+  # The update checker compares the manifest against the plug-in version; without this define the bridge test falls back to
+  # "development" (never older than a release) and the update tests report upToDate on non-Windows platforms.
+  target_compile_definitions(VerbWebBridgeTest PRIVATE JUCE_WEB_BROWSER=0 "VERB_WEB_PLUGIN_VERSION=\"${PROJECT_VERSION}\"")
 endif()
 target_compile_definitions(VerbWebBridgeTest PRIVATE JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
 target_link_libraries(VerbWebBridgeTest PRIVATE verbcore juce::juce_audio_utils juce::juce_recommended_config_flags)
