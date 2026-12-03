@@ -754,7 +754,10 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
       const fit = generatePathShapeForRoom(shapeParams, store.state.document.scene, false);
       if (fit.outsideRoom) {
         warningEl.hidden = false;
-        warningEl.textContent = `Outside room bounds — Fit to room scales to ${Number(fit.fittedParams.radiusX.toFixed(2))} m (Apply clamps automatically).`;
+        const zOnly = fit.appliedZScale < 1 && fit.appliedScale >= 1;
+        warningEl.textContent = zOnly
+          ? `Outside room height — Fit to room limits Start Z to ${Number(fit.fittedParams.z.toFixed(2))} m and End Z to ${Number(fit.fittedParams.zEnd.toFixed(2))} m (Apply clamps automatically).`
+          : `Outside room bounds — Fit to room scales to ${Number(fit.fittedParams.radiusX.toFixed(2))} m (Apply clamps automatically).`;
         if (fitRoomBtn) fitRoomBtn.hidden = false;
       } else {
         warningEl.hidden = true;

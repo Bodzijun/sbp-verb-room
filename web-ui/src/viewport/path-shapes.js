@@ -510,23 +510,50 @@ export function generatePathShapeForRoom(params, scene = null, clampToRoom = tru
     ? params.radiusY
     : baseRx * (meta.defaultRadiusYRatio ?? 1);
 
-  const makeScaled = s => ({
-    ...fit,
-    radiusX: r4(Math.max(0.05, baseRx * s)),
-    radiusY: r4(Math.max(0.02, baseRy * s))
-  });
-
-  let appliedScale = 1;
-  let fittedParams = makeScaled(1);
-  if (!isCompiledPathInsideRoom(scene, polygons, generateRawPathShape(fittedParams), clearanceXY, clearanceZ)) {
-    let lo = 0.02, hi = 1.0;
+  // `zt` compresses Start/End Z toward their mean (spirals only). A closed spiral has a vertical jump from the last
+  // point back to the first one; the smooth curve overshoots there, so a Start Z that differs from End Z near the
+  // floor or ceiling can leave the room no matter how small the radii are. Shrinking the radii cannot fix that and
+  // used to collapse the spiral to a thin needle, so the height span is reduced first and the radii are kept.
+  const makeScaled = (s, zt = 1) => {
+    const out = {
+      ...fit,
+      radiusX: r4(Math.max(0.05, baseRx * s)),
+      radiusY: r4(Math.max(0.02, baseRy * s))
+    };
+    if (zt < 1 && Number.isFinite(fit.zEnd)) {
+      const zMid = 0.5 * (fit.z + fit.zEnd);
+      out.z = r4(zMid + (fit.z - zMid) * zt);
+      out.zEnd = r4(zMid + (fit.zEnd - zMid) * zt);
+    }
+    return out;
+  };
+  const inside = (sc, zt) => isCompiledPathInsideRoom(scene, polygons, generateRawPathShape(makeScaled(sc, zt)), clearanceXY, clearanceZ);
+  const bisectLargest = test => {
+    let lo = 0, hi = 1;
     for (let it = 0; it < 24; it++) {
       const mid = 0.5 * (lo + hi);
-      if (isCompiledPathInsideRoom(scene, polygons, generateRawPathShape(makeScaled(mid)), clearanceXY, clearanceZ)) lo = mid;
-      else hi = mid;
+      if (test(mid)) lo = mid; else hi = mid;
     }
-    appliedScale = lo;
-    fittedParams = makeScaled(lo);
+    return lo;
+  };
+
+  let appliedScale = 1;
+  let appliedZScale = 1;
+  let fittedParams = makeScaled(1, 1);
+  if (!inside(1, 1)) {
+    if (Number.isFinite(fit.zEnd) && fit.zEnd !== fit.z && inside(1, 0)) {
+      appliedZScale = bisectLargest(zt => inside(1, zt));
+      fittedParams = makeScaled(1, appliedZScale);
+    } else {
+      if (Number.isFinite(fit.zEnd) && fit.zEnd !== fit.z && !inside(0.02, 1)) appliedZScale = 0;
+      let lo = 0.02, hi = 1.0;
+      for (let it = 0; it < 24; it++) {
+        const mid = 0.5 * (lo + hi);
+        if (inside(mid, appliedZScale)) lo = mid; else hi = mid;
+      }
+      appliedScale = lo;
+      fittedParams = makeScaled(lo, appliedZScale);
+    }
   }
   const fittedPath = generateRawPathShape(fittedParams);
 
@@ -537,7 +564,8 @@ export function generatePathShapeForRoom(params, scene = null, clampToRoom = tru
     fittedParams,
     outsideRoom: true,
     clamped: clampToRoom,
-    appliedScale
+    appliedScale,
+    appliedZScale
   };
 }
 

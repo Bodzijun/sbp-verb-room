@@ -9,6 +9,7 @@
 - **Bake and automation ranges.** **Capture DAW pass for Bake** sits inside **Bake late tail** and is available with Motion off. Play the movement once, stop the capture and press **Bake path**. **Fit range** beside Pose lets you fit the default coordinate range to the scene. Click **Confirm fit** to apply it. Changing the range rescales existing X/Y/Z envelopes.
 - **Editor details.** **Outputs** in Sources shows or hides the Out 1–4 bus section in both Rows and Strips. Timeline tooltips stay clear of key markers, interface text resists accidental selection, and Mix → Output has more consistent spacing.
 - **Directivity converter for Windows.** The Windows archive includes `tools/` with **VerbDir Converter.cmd**, the executable and its helper files. CSV conversion works without Python. HDF5 SOFA needs Python 3 with numpy and h5py. **Set up SOFA support** checks and installs the packages. The launcher reports missing dependencies and missing executables.
+- Fixed: Spiral shape no longer collapses when Start Z differs from End Z
 
 ## Compatibility
 
