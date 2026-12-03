@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Verb Room — фізично змодельований ревербератор VST3. Намалюйте кімнату, і Motion оновлюватиме пізній хвіст у реальному часі під час руху.">
-  <title>Verb Room 0.5.2 — Фізично змодельований ревербератор із Motion і стем-шинами</title>
+  <title>Verb Room 0.5.2 — Фізично змодельований ревербератор з Echo Portals, Motion і стем-шинами</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230a121b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2318b0ca%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%209%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%272.2%27 opacity=%27.7%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713.5%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%271.6%27 opacity=%27.4%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="../style.css">
   <link rel="alternate" hreflang="en" href="../index.html">
@@ -458,24 +458,24 @@
         <h2 id="whats-new-title">Що нового в 0.5.2</h2>
         <div class="features">
           <div>
+            <h3>Акустичні портали (Preview) — 3D Echo Portals</h3>
+            <p>Розміщуйте до <strong>8</strong> спрямованих 3D-відбивачів луни в будь-якій точці сцени (<code>X/Y ±200 м</code>, <code>Z 0–30 м</code>, <strong>Facing</strong>, <strong>Width</strong> <code>0.5–40 м</code>, <strong>Level</strong>), щоб моделювати далекі відлуння від скель, лісосмуг, фасадів чи ущелин без розширення стін і без перетрасування пізнього хвоста.</p>
+            <p>Режими <strong>Distance</strong> (фізична затримка + <strong>Extra delay</strong>) або <strong>Time</strong> (<code>0–1500 мс</code>), <strong>Feedback</strong> (<code>0–85 %</code>), <strong>Taps</strong> (<code>1–8</code>), <strong>Diffusion</strong>, <strong>Damping</strong>, <strong>Spread</strong> і <strong>Wind mod</strong>. Спрямована панорама в поточну розкладку (включно з <code>Out 1–4</code> і <code>Export IR</code>) та перетягування у <strong>Plan</strong>, <strong>Front</strong>, <strong>Side</strong> (по <code>Z</code>) і <strong>3D</strong> за один крок Undo.</p>
+          </div>
+          <div>
             <h3>Decca Tree (LRC) і Stereo (Spaced AB)</h3>
             <p>Додано 3-канальний масив <strong>Decca Tree (LRC)</strong> (<code>L, R, C = Out 1, 2, 3</code> із параметрами <strong>L–R spacing</strong>, <strong>Center forward</strong> і <strong>Center trim</strong>, синхронізованим із Dry Fold down <code>C</code>) та 2-канальний <strong>Stereo (Spaced AB)</strong> (<strong>L–R spacing</strong>).</p>
             <p>Підтримується розширення габаритів <strong>Fit to scene</strong>, 2D/3D-візуалізація й повзунки у WebView і Classic UI без додавання нових параметрів хоста.</p>
           </div>
           <div>
-            <h3>Лісові сцени й Portals (Preview)</h3>
+            <h3>Відкриті простори й ліс</h3>
             <p>Додано матеріал клатера <code>Tree_bark</code>, розширені межі (<strong>Count</strong> <code>0–100</code>, висота до <code>20 / 25 м</code>), опційний токен <code>.txt</code> <code>[materialName]</code> і два вбудовані пресети: <strong>Forest (open clearing)</strong> і <strong>Forest (dense canopy)</strong>.</p>
-            <p>Додано <strong>Portals (Preview)</strong> у <strong>Edit room → Scene</strong>: до восьми спрямованих Echo Portal на кімнату з редагуванням у проєкціях <strong>Plan</strong>, <strong>Front</strong>, <strong>Side</strong> і <strong>3D</strong> за один крок Undo.</p>
+            <p>Обидва пресети Forest одразу містять налаштовані <strong>Echo Portals</strong> (у відкритій галявині <code>2</code> асиметричні портали, у густому лісі <code>1</code> відбивач узлісся з прозорими кронами).</p>
           </div>
           <div>
-            <h3>Порівняння A/B у шапці й Per-Stem експорт IR</h3>
-            <p>Додано сесійні кнопки <code>[ A | B ]</code> і копіювання <code>A→B / B→A</code> у шапці WebView зі збереженням локальних прапорців редактора між перемиканнями та завантаженням кімнат без запису у <code>.verbroom</code> чи проєкт.</p>
-            <p>Розширено <code>Export IR</code> у WebView та Classic UI режимами <strong>Per point (flat)</strong>, <strong>Per point by stem folders (<code>Out1–4</code>)</strong> і лінійним <strong>Per stem mix WAV (<code>Out 1–4</code>)</strong> із фільтром <strong>All / Out 1–4</strong>.</p>
-          </div>
-          <div>
-            <h3>Sources, Theme і базова архітектура 0.5.x</h3>
+            <h3>Порівняння A/B у шапці, Per-Stem IR і поліпшення UI</h3>
+            <p>Додано сесійне порівняння <code>[ A | B ]</code> (зберігає локальні прапорці редактора між перемиканнями та пресетами) й режими <code>Export IR</code> <strong>Per point (flat)</strong>, <strong>Per point by stem folders (<code>Out1–4</code>)</strong> і лінійний <strong>Per stem mix WAV (<code>Out 1–4</code>)</strong>.</p>
             <p>Розширено колонки <code>Sources → Rows</code> під двозначні канали, додано <strong>Theme → Source colours instead of theme role</strong> для кольорів джерел у 2D/3D-в’юпорті, виправлено пошук локальних матеріалів сцени, arm64 XML-допуски CI й атомарну інвалідацію <code>BakeState::Outdated</code>.</p>
-            <p>На базі 0.5.x: чотири стем-шини виходу (<code>Out 1–4</code>), до 32 вхідних шин, Dry Fold down і вбудована перевірка оновлень <code>latest.json</code>.</p>
           </div>
         </div>
       </div>
@@ -673,9 +673,9 @@
         <h2 id="changes">Що змінилося у 0.5.2</h2>
         <div>
           <ul>
+            <li><strong>Акустичні портали (Preview) — 3D Echo Portals.</strong> До 8 спрямованих 3D-відбивачів луни із затримкою Distance/Time, Feedback, Taps, Diffusion, Damping, Spread і Wind mod, просторовою панорамою в усі формати виходу та редагуванням у Plan, Front, Side і 3D без перетрасування хвоста.</li>
             <li><strong>Масиви Decca Tree і Spaced AB.</strong> Додано 3-канальний Decca Tree (LRC) і 2-канальний Spaced AB із Center trim, синхронізованим із Dry Fold down <code>C</code>, та повзунками у WebView і Classic UI.</li>
-            <li><strong>Пресети Forest і Portals (Preview).</strong> Додано матеріал клатера <code>Tree_bark</code> до <code>100</code> / <code>25 м</code>, два вбудовані пресети Forest і до 8 спрямованих Echo Portal у проєкціях Plan, Front, Side і 3D.</li>
-            <li><strong>Порівняння A/B у шапці й Per-Stem експорт IR.</strong> Сесійний <code>[ A | B ]</code> зі збереженням прапорців редактора та режими експорту <code>Per point (flat)</code>, <code>Per point by stem folders</code> і лінійний <code>Per stem mix WAV</code>.</li>
+            <li><strong>Пресети Forest, A/B у шапці й Per-Stem експорт IR.</strong> Матеріал <code>Tree_bark</code> до <code>100</code> / <code>25 м</code>, два пресети Forest із готовими Echo Portals, сесійний <code>[ A | B ]</code> і три режими експорту IR по <code>Out 1–4</code>.</li>
             <li><strong>Sources, Theme і стабільність CI.</strong> Розширено колонки Sources під двозначні канали, додано кольори джерел у Theme, arm64 XML-допуски CI, атомарний <code>testP4Undo</code> і перевірено сумісність <code>0.5.1 → 0.5.2</code>.</li>
           </ul>
           <p><a href="#video-040">Переглянути демо 0.4.0</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.5.2_uk.md">Повні нотатки випуску 0.5.2</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_uk.md">Дорожня карта до 1.0</a></p>

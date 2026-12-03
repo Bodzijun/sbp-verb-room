@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Verb Room is a physically based VST3 room reverb. Draw a room, then use Motion to update the late tail in real time as sources and the listener move.">
-  <title>Verb Room 0.5.2 – Physically based room reverb with Motion and stem buses</title>
+  <title>Verb Room 0.5.2 – Physically based room reverb with Echo Portals, Motion and stem buses</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230a121b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2318b0ca%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%209%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%272.2%27 opacity=%27.7%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713.5%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%271.6%27 opacity=%27.4%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <link rel="alternate" hreflang="uk" href="uk/index.html">
@@ -458,24 +458,24 @@
         <h2 id="whats-new-title">What’s new in 0.5.2</h2>
         <div class="features">
           <div>
+            <h3>Acoustic Portals (Preview) — 3D Echo Portals</h3>
+            <p>Place up to <strong>8</strong> directional 3D echo reflectors anywhere in the scene (<code>X/Y ±200 m</code>, <code>Z 0–30 m</code>, <strong>Facing</strong>, <strong>Width</strong> <code>0.5–40 m</code>, <strong>Level</strong>) to model distant slapbacks and echoes off cliffs, treeline banks, building facades, or canyons without enlarging walls or re-tracing the late tail.</p>
+            <p>Supports <strong>Distance</strong> (physical travel delay + <strong>Extra delay</strong>) or <strong>Time</strong> (<code>0–1500 ms</code>), <strong>Feedback</strong> (<code>0–85 %</code>), <strong>Taps</strong> (<code>1–8</code>), <strong>Diffusion</strong>, <strong>Damping</strong>, <strong>Spread</strong>, and <strong>Wind mod</strong>. Spatialized directionally into your active output layout (including <code>Out 1–4</code> stems and <code>Export IR</code>) and draggable in <strong>Plan</strong>, <strong>Front</strong>, <strong>Side</strong> (<code>Z</code> drag), and <strong>3D</strong> with single-step Undo.</p>
+          </div>
+          <div>
             <h3>Decca Tree (LRC) and Stereo (Spaced AB)</h3>
             <p>Added 3-channel <strong>Decca Tree (LRC)</strong> (<code>L, R, C = Out 1, 2, 3</code> with <strong>L–R spacing</strong>, <strong>Center forward</strong>, and <strong>Center trim</strong> synced with Dry Fold down <code>C</code>) and 2-channel <strong>Stereo (Spaced AB)</strong> (<strong>L–R spacing</strong>).</p>
             <p>Includes <strong>Fit to scene</strong> automation footprint expansion plus full 2D/3D geometry visualization and sliders in both WebView and Classic UI, with zero new host parameters.</p>
           </div>
           <div>
-            <h3>Outdoor / Forest spaces and Portals (Preview)</h3>
-            <p>Added the <code>Tree_bark</code> clutter material, expanded clutter bounds (<strong>Count</strong> <code>0–100</code>, heights up to <code>20 / 25 m</code>), an optional <code>.txt</code> <code>[materialName]</code> token, and two built-in presets: <strong>Forest (open clearing)</strong> and <strong>Forest (dense canopy)</strong>.</p>
-            <p>Added <strong>Portals (Preview)</strong> under <strong>Edit room → Scene</strong>: up to eight directional Echo portals per room, editable across <strong>Plan</strong>, <strong>Front</strong>, <strong>Side</strong>, and <strong>3D</strong> views with single-step Undo.</p>
+            <h3>Outdoor and Forest spaces</h3>
+            <p>Added the <code>Tree_bark</code> clutter material, expanded clutter bounds (<strong>Count</strong> <code>0–100</code>, heights up to <code>20 / 25 m</code>), an optional <code>.txt</code> <code>[materialName]</code> token, and two built-in starter presets: <strong>Forest (open clearing)</strong> and <strong>Forest (dense canopy)</strong>.</p>
+            <p>Both Forest presets ship with tuned <strong>Echo Portals</strong> out of the box (open clearing has <code>2</code> asymmetric portals; dense canopy pairs <code>1</code> woodland-bank portal with breathable overhead foliage).</p>
           </div>
           <div>
-            <h3>Header A/B compare and Per-Stem IR Export</h3>
-            <p>Added session-only <code>[ A | B ]</code> and <code>A→B / B→A</code> copy buttons in the WebView header, preserving local editor flags across switches and room preset loads without altering <code>.verbroom</code> or project state.</p>
-            <p>Extended <code>Export IR</code> in WebView and Classic UI with <strong>Per point (flat)</strong>, <strong>Per point by stem folders (<code>Out1–4</code>)</strong>, and linear <strong>Per stem mix WAV (<code>Out 1–4</code>)</strong> modes plus <strong>All / Out 1–4</strong> filtering.</p>
-          </div>
-          <div>
-            <h3>Sources, Theme &amp; 0.5.x stem foundation</h3>
-            <p>Widened <code>Sources → Rows</code> columns for two-digit channels, added <strong>Theme → Source colours instead of theme role</strong> for per-source 2D/3D viewport markers, and fixed scene-local material preset lookup alongside macOS CI XML tolerances and atomic <code>BakeState::Outdated</code> undo invalidation.</p>
-            <p>Built on the 0.5.x foundation: four output stem buses (<code>Out 1–4</code>), up to 32 aux input buses, Dry Fold down, and built-in <code>latest.json</code> update checks.</p>
+            <h3>Header A/B compare, Per-Stem IR &amp; UI polish</h3>
+            <p>Added session-only <code>[ A | B ]</code> header comparison (preserving local editor flags across switches and presets) plus <code>Export IR</code> modes <strong>Per point (flat)</strong>, <strong>Per point by stem folders (<code>Out1–4</code>)</strong>, and linear <strong>Per stem mix WAV (<code>Out 1–4</code>)</strong>.</p>
+            <p>Widened <code>Sources → Rows</code> columns for two-digit channels, added <strong>Theme → Source colours instead of theme role</strong> for per-source 2D/3D viewport markers, fixed scene-local material preset lookup, and improved macOS arm64 CI parity and <code>testP4Undo</code> determinism.</p>
           </div>
         </div>
       </div>
@@ -673,9 +673,9 @@
         <h2 id="changes">What changed in 0.5.2</h2>
         <div>
           <ul>
+            <li><strong>Acoustic Portals (Preview) — 3D Echo Portals.</strong> Up to 8 directional 3D echo reflectors with Distance/Time delay, Feedback, Taps, Diffusion, Damping, Spread, and Wind mod, spatialized into all output layouts and editable in Plan, Front, Side, and 3D with zero tail retrace.</li>
             <li><strong>Decca Tree &amp; Spaced AB arrays.</strong> Added 3-channel Decca Tree (LRC) and 2-channel Spaced AB microphone arrays with Center trim synced to Dry Fold down <code>C</code> and WebView/Classic UI sliders.</li>
-            <li><strong>Forest presets &amp; Portals (Preview).</strong> Added <code>Tree_bark</code> clutter up to <code>100</code> / <code>25 m</code>, two built-in Forest starter spaces, and up to 8 directional Echo Portals editable in Plan, Front, Side, and 3D views.</li>
-            <li><strong>Header A/B &amp; Per-Stem IR Export.</strong> Added session-only <code>[ A | B ]</code> comparison keeping editor flags and <code>Per point (flat)</code>, <code>Per point by stem folders</code>, and linear <code>Per stem mix WAV</code> IR export modes.</li>
+            <li><strong>Forest presets, Header A/B &amp; Per-Stem IR Export.</strong> Added <code>Tree_bark</code> clutter up to <code>100</code> / <code>25 m</code>, two Forest presets with built-in Echo Portals, session-only <code>[ A | B ]</code> comparison, and 3-mode <code>Out 1–4</code> IR export.</li>
             <li><strong>Sources, Theme &amp; CI stability.</strong> Widened Sources columns for 2-digit channels, added Theme per-source colours, widened non-Windows XML tolerances for arm64, fixed <code>testP4Undo</code> invalidation timing, and verified settled <code>0.5.1 → 0.5.2</code> compatibility.</li>
           </ul>
           <p><a href="#video-040">Watch the 0.4.0 demo</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.5.2_en.md">Read the 0.5.2 release notes</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_en.md">See the roadmap to 1.0</a></p>

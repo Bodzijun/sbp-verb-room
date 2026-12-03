@@ -2,8 +2,8 @@
   "version": "0.5.2",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "Added Decca Tree (LRC) and Stereo (Spaced AB) orchestral microphone arrays with Center trim synced to Dry Fold down.",
-    "Added Forest (open clearing / dense canopy) outdoor presets, Tree_bark clutter up to 100 / 25 m, and Portals (Preview) Echo Portals in Plan, Front, Side, and 3D.",
+    "Introduced Acoustic Portals (Preview): up to 8 directional 3D Echo Portals per room (Distance/Time delay, Feedback, Taps, Diffusion, Damping, Spread, Wind mod) editable in Plan, Front, Side, and 3D with zero tail retrace.",
+    "Added Decca Tree (LRC) and Stereo (Spaced AB) orchestral microphone arrays (with Center trim synced to Dry Fold down), Tree_bark clutter up to 100 / 25 m, and Forest (open clearing / dense canopy) presets with Echo Portals.",
     "Added session-only header A/B compare, Per-Stem IR Export (Out 1-4), Sources row & Theme source-colour display polish, and CI/bake-undo stability fixes."
   ]
 }
