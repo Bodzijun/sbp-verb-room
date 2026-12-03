@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Verb Room — фізично змодельований ревербератор VST3. Намалюйте кімнату, і Motion оновлюватиме пізній хвіст у реальному часі під час руху.">
-  <title>Verb Room 0.5.2 — Фізично змодельований ревербератор з Echo Portals, Motion і стем-шинами</title>
+  <title>Verb Room 0.5.3 — Фізично змодельований ревербератор з Echo Portals, Motion і стем-шинами</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230a121b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2318b0ca%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%209%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%272.2%27 opacity=%27.7%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713.5%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%271.6%27 opacity=%27.4%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="../style.css">
   <link rel="alternate" hreflang="en" href="../index.html">
@@ -31,7 +31,7 @@
     <section class="hero" aria-labelledby="title">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="release">VST3 · 0.5.2 альфа</p>
+          <p class="release">VST3 · 0.5.3 альфа</p>
           <h1 id="title">Намалюйте кімнату.<br><em>Почуйте її в русі.</em></h1>
           <p class="lead">Фізично змодельований ревербератор. Побудуйте простір зі стін і матеріалів та рухайте в ньому джерела звуку й слухача. У Motion пізня реверберація реагує на цей рух у реальному часі без Bake.</p>
           <div class="hero-actions">
@@ -455,27 +455,26 @@
     <section class="section" id="whats-new" aria-labelledby="whats-new-title">
       <div class="wrap">
         <svg class="divider-wave" viewBox="0 0 128 28" aria-hidden="true"><path d="M0 14h24l5-5 5 10 6-15 6 20 7-13 7 7 6-7 5 6 5-3h52"/></svg>
-        <h2 id="whats-new-title">Що нового в 0.5.2</h2>
+        <h2 id="whats-new-title">Що нового в 0.5.3</h2>
         <div class="features">
           <div>
-            <h3>Акустичні портали (Preview) — 3D Echo Portals</h3>
-            <p>Розміщуйте до <strong>8</strong> спрямованих 3D-відбивачів луни в будь-якій точці сцени (<code>X/Y ±200 м</code>, <code>Z 0–30 м</code>, <strong>Facing</strong>, <strong>Width</strong> <code>0.5–40 м</code>, <strong>Level</strong>), щоб моделювати далекі відлуння від скель, лісосмуг, фасадів чи ущелин без розширення стін і без перетрасування пізнього хвоста.</p>
-            <p>Режими <strong>Distance</strong> (фізична затримка + <strong>Extra delay</strong>) або <strong>Time</strong> (<code>0–1500 мс</code>), <strong>Feedback</strong> (<code>0–85 %</code>), <strong>Taps</strong> (<code>1–8</code>), <strong>Diffusion</strong>, <strong>Damping</strong>, <strong>Spread</strong> і <strong>Wind mod</strong>. Спрямована панорама в поточну розкладку (включно з <code>Out 1–4</code> і <code>Export IR</code>) та перетягування у <strong>Plan</strong>, <strong>Front</strong>, <strong>Side</strong> (по <code>Z</code>) і <strong>3D</strong> за один крок Undo.</p>
+            <h3>Запис руху перетягуванням уздовж траєкторії</h3>
+            <p>Коли траєкторія ввімкнена, перетягніть маркер джерела чи слухача в Plan, Front, Side або 3D, і Verb Room запише в хост один жест <strong>Path position</strong>: режими <strong>Touch</strong>, <strong>Latch</strong> і <strong>Write</strong> фіксують криву одним рухом. Із <strong>Shift</strong> або <strong>Alt</strong> редагується базова поза X/Y, як і раніше.</p>
+            <p>Для груп і зв’язаних траєкторій пишеться драйвер групи. Коли <strong>Follow DAW</strong> вимкнено, у хост нічого не надходить.</p>
           </div>
           <div>
-            <h3>Decca Tree (LRC) і Stereo (Spaced AB)</h3>
-            <p>Додано 3-канальний масив <strong>Decca Tree (LRC)</strong> (<code>L, R, C = Out 1, 2, 3</code> із параметрами <strong>L–R spacing</strong>, <strong>Center forward</strong> і <strong>Center trim</strong>, синхронізованим із Dry Fold down <code>C</code>) та 2-канальний <strong>Stereo (Spaced AB)</strong> (<strong>L–R spacing</strong>).</p>
-            <p>Підтримується розширення габаритів <strong>Fit to scene</strong>, 2D/3D-візуалізація й повзунки у WebView і Classic UI без додавання нових параметрів хоста.</p>
+            <h3>Таймлайн: Follow DAW і багатооборотний азимут</h3>
+            <p>Таймлайн може слідувати за Position із хоста, редагує ключі в режимі <strong>Linked</strong> або <strong>Independent</strong>, а ключі азимута тепер виходять за ±180° для кількох обертів. Правий клік по імені джерела очищає його ключі часу чи азимута одним кроком Undo.</p>
+            <p>Нова кнопка <strong>Outputs</strong> у Sources показує або ховає смуги шин <code>OUT 1–4</code>.</p>
           </div>
           <div>
-            <h3>Відкриті простори й ліс</h3>
-            <p>Додано матеріал клатера <code>Tree_bark</code>, розширені межі (<strong>Count</strong> <code>0–100</code>, висота до <code>20 / 25 м</code>), опційний токен <code>.txt</code> <code>[materialName]</code> і два вбудовані пресети: <strong>Forest (open clearing)</strong> і <strong>Forest (dense canopy)</strong>.</p>
-            <p>Обидва пресети Forest одразу містять налаштовані <strong>Echo Portals</strong> (у відкритій галявині <code>2</code> асиметричні портали, у густому лісі <code>1</code> відбивач узлісся з прозорими кронами).</p>
+            <h3>Зрозуміліша автоматизація й запікання</h3>
+            <p><strong>Capture DAW pass for Bake</strong> замінює <em>Record automation</em> і розташована всередині <strong>Bake late tail</strong>. Кнопка <strong>Fit range</strong> біля Pose з’являється, поки діапазон автоматизації стандартний ±200 м, тож невеликі рухи більше не виглядають пласкими на доріжці DAW.</p>
+            <p>Виправлено: спіраль більше не стискається, коли Start Z відрізняється від End Z.</p>
           </div>
           <div>
-            <h3>Порівняння A/B у шапці, Per-Stem IR і поліпшення UI</h3>
-            <p>Додано сесійне порівняння <code>[ A | B ]</code> (зберігає локальні прапорці редактора між перемиканнями та пресетами) й режими <code>Export IR</code> <strong>Per point (flat)</strong>, <strong>Per point by stem folders (<code>Out1–4</code>)</strong> і лінійний <strong>Per stem mix WAV (<code>Out 1–4</code>)</strong>.</p>
-            <p>Розширено колонки <code>Sources → Rows</code> під двозначні канали, додано <strong>Theme → Source colours instead of theme role</strong> для кольорів джерел у 2D/3D-в’юпорті, виправлено пошук локальних матеріалів сцени, arm64 XML-допуски CI й атомарну інвалідацію <code>BakeState::Outdated</code>.</p>
+            <h3>Конвертер директивності в пакеті</h3>
+            <p>Пакет Windows тепер містить теку <code>tools</code> із <code>verbdir_tool.exe</code> і вікном VerbDir Converter. <strong>Set up SOFA support</strong> знаходить Python і сам ставить <code>numpy</code> та <code>h5py</code>; файлам CSV нічого додаткового не потрібно. У мануалі з’явилися огляд маршрутизації та розділ про профілі джерел.</p>
           </div>
         </div>
       </div>
@@ -576,7 +575,7 @@
 
     <section class="section" id="download" aria-labelledby="download-title">
       <div class="wrap">
-        <h2 id="download-title">Завантажити Verb Room 0.5.2</h2>
+        <h2 id="download-title">Завантажити Verb Room 0.5.3</h2>
         <p class="narrow">Windows x64, macOS Universal і Linux x86_64. Суму визначаєте ви, можна завантажити за нуль. Платежі підтримують розробку.</p>
         <div class="download-actions">
           <a class="cta" href="https://ko-fi.com/s/405ebacfcc">Завантажити Verb Room на Ko-fi</a>
@@ -616,16 +615,16 @@
         <h3 class="checksum-title">SHA-256 пакетів</h3>
         <dl class="hashes">
           <div>
-            <dt>VerbRoom-0.5.2-win64.zip</dt>
-            <dd><code>becab26aa4e5cca2fa801e49157c39ff3dc2ad45bb94ead9e094bcf52342fc1f</code></dd>
+            <dt>VerbRoom-0.5.3-win64.zip</dt>
+            <dd><code>d2a96f0ff035f99e73ac8638fa9757f6113dfd7d34ea242a674e937b5e4cc51f</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.5.2-macos-universal.zip</dt>
-            <dd><code>00d2e742681a7003054956e7dc260ada2c1e3ca8b08d77908cb02914ff320078</code></dd>
+            <dt>VerbRoom-0.5.3-macos-universal.zip</dt>
+            <dd><code>a4c740feed1aafa9d2b763d78e0b3628444c2ef04884cae3084eac2f819acdf9</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.5.2-linux-x86_64.tar.gz</dt>
-            <dd><code>35a0f4a049cb81fe47357a63d57a1433faef2c5ededf9bb8b92127038a721058</code></dd>
+            <dt>VerbRoom-0.5.3-linux-x86_64.tar.gz</dt>
+            <dd><code>81a68ae3c00a10d855a6c4dc531e3627bf09708a0ea01f26cc74f48217687373</code></dd>
           </div>
         </dl>
       </div>
@@ -658,7 +657,7 @@
         <h2 id="limits">Відомі обмеження</h2>
         <ul>
           <li>Verb Room — альфа-версія. Плагін тестували в REAPER під Windows. Автоматизовані перевірки продуктивності охоплюють сцени з багатьма джерелами. Прослуховування в реальних сесіях і тести продуктивності на старіших чотириядерних системах ще попереду.</li>
-          <li>Версію 0.2.0 перевіряв на реальному Mac тестувальник зі спільноти; 0.2.1–0.5.2 на Mac ще не перевіряли. Щоб скористатися командами хоста, яких редактор macOS не обробляє, клацніть поза вікном плагіна. Збірка для Linux має лише класичний інтерфейс, і в реальному хості її ще не пробували.</li>
+          <li>Версію 0.2.0 перевіряв на реальному Mac тестувальник зі спільноти; 0.2.1–0.5.3 на Mac ще не перевіряли. Щоб скористатися командами хоста, яких редактор macOS не обробляє, клацніть поза вікном плагіна. Збірка для Linux має лише класичний інтерфейс, і в реальному хості її ще не пробували.</li>
           <li>Враховуйте час запуску Motion і спільне згасання від п’яти джерел. Прив’язані джерела використовують живий хвіст. MIDI out у Creative під час відтворення, що повертається до семплера, який подає аудіо у Verb Room, перевірено в REAPER на Windows. Варіанти маршрутизації та Bake описано в <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.4.0_uk.md">огляді 0.4.0</a>.</li>
           <li>Мультивихід VST3 (<code>Out 1–4</code> і від <code>Sources</code> до <code>Sources 32</code>) залежить від підтримки хоста. У REAPER увімкніть допоміжні входи й виходи в Pin Connector і задайте <code>Plug-in bus size = 2</code>. Хости, що ігнорують допоміжні виходи ефектів, усе одно можуть рендерити стеми послідовно через Source <strong>Solo</strong>.</li>
           <li>Геометрія 2,5D обмежена вертикальними стінами й горизонтальними підлогами, стелями та плитами. Модель ґрунтується на геометричній акустиці без низькочастотних кімнатних мод. Пізній хвіст оцінюється статистично.</li>
@@ -670,15 +669,15 @@
 
     <section class="section" aria-labelledby="changes">
       <div class="wrap split">
-        <h2 id="changes">Що змінилося у 0.5.2</h2>
+        <h2 id="changes">Що змінилося у 0.5.3</h2>
         <div>
           <ul>
-            <li><strong>Акустичні портали (Preview) — 3D Echo Portals.</strong> До 8 спрямованих 3D-відбивачів луни із затримкою Distance/Time, Feedback, Taps, Diffusion, Damping, Spread і Wind mod, просторовою панорамою в усі формати виходу та редагуванням у Plan, Front, Side і 3D без перетрасування хвоста.</li>
-            <li><strong>Масиви Decca Tree і Spaced AB.</strong> Додано 3-канальний Decca Tree (LRC) і 2-канальний Spaced AB із Center trim, синхронізованим із Dry Fold down <code>C</code>, та повзунками у WebView і Classic UI.</li>
-            <li><strong>Пресети Forest, A/B у шапці й Per-Stem експорт IR.</strong> Матеріал <code>Tree_bark</code> до <code>100</code> / <code>25 м</code>, два пресети Forest із готовими Echo Portals, сесійний <code>[ A | B ]</code> і три режими експорту IR по <code>Out 1–4</code>.</li>
-            <li><strong>Sources, Theme і стабільність CI.</strong> Розширено колонки Sources під двозначні канали, додано кольори джерел у Theme, arm64 XML-допуски CI, атомарний <code>testP4Undo</code> і перевірено сумісність <code>0.5.1 → 0.5.2</code>.</li>
+            <li><strong>Автоматизація перетягуванням.</strong> Перетягування маркера вздовж увімкненої траєкторії пише один жест <code>Path position</code> (Touch, Latch, Write); Shift чи Alt лишає вільне редагування X/Y.</li>
+            <li><strong>Таймлайн.</strong> Follow DAW, ключі Linked або Independent, багатооборотні ключі азимута, очищення ключів по джерелу й перемикач <strong>Outputs</strong> у Sources.</li>
+            <li><strong>Зрозуміліша автоматизація.</strong> <strong>Capture DAW pass for Bake</strong> усередині Bake late tail і кнопка <strong>Fit range</strong> біля Pose.</li>
+            <li><strong>Конвертер і виправлення.</strong> Тека <code>tools</code> із конвертером директивності в пакеті Windows, виправлення Start Z спіралі та перевірена сумісність <code>0.5.2 → 0.5.3</code>.</li>
           </ul>
-          <p><a href="#video-040">Переглянути демо 0.4.0</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.5.2_uk.md">Повні нотатки випуску 0.5.2</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_uk.md">Дорожня карта до 1.0</a></p>
+          <p><a href="#video-040">Переглянути демо 0.4.0</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.5.3_uk.md">Повні нотатки випуску 0.5.3</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_uk.md">Дорожня карта до 1.0</a></p>
           <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_uk.md">Посібник користувача</a>, зокрема про запікання шляхів.</p>
         </div>
       </div>
@@ -696,7 +695,7 @@
       </div>
     </section>
   </main>
-  <footer class="footer"><div class="wrap"><p>Verb Room 0.5.2 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Підтримати проєкт</a><a lang="en" hreflang="en" href="../index.html">English version</a></div></div></footer>
+  <footer class="footer"><div class="wrap"><p>Verb Room 0.5.3 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Підтримати проєкт</a><a lang="en" hreflang="en" href="../index.html">English version</a></div></div></footer>
   <dialog class="support-dialog" id="support-dialog" aria-labelledby="support-dialog-title">
     <div class="support-dialog-panel">
       <div class="support-dialog-head">

@@ -1,9 +1,9 @@
 {
-  "version": "0.5.2",
+  "version": "0.5.3",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "Introduced Acoustic Portals (Preview): up to 8 directional 3D Echo Portals per room (Distance/Time delay, Feedback, Taps, Diffusion, Damping, Spread, Wind mod) editable in Plan, Front, Side, and 3D with zero tail retrace.",
-    "Added Decca Tree (LRC) and Stereo (Spaced AB) orchestral microphone arrays (with Center trim synced to Dry Fold down), Tree_bark clutter up to 100 / 25 m, and Forest (open clearing / dense canopy) presets with Echo Portals.",
-    "Added session-only header A/B compare, Per-Stem IR Export (Out 1-4), Sources row & Theme source-colour display polish, and CI/bake-undo stability fixes."
+    "Drag a marker along an enabled path to record one Path position gesture (Touch, Latch, Write); Shift/Alt keeps free X/Y editing.",
+    "Timeline: Follow DAW, Linked or Independent keys, multi-turn azimuth keys, per-source key clearing, Outputs toggle in Sources.",
+    "Capture DAW pass for Bake, Fit range button, Spiral Start Z fix, and a tools folder with the directivity converter in the Windows package."
   ]
 }
