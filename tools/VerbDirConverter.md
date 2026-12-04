@@ -28,6 +28,9 @@ For CSV input details and a prompt you can give to an agent with terminal access
 
 `verbdir_tool --help` lists the unchanged CSV, SOFA, WAV-directory and validation options used by `tools/VerbDirConverter.ps1`.
 
+### If "Set up SOFA support" fails (h5py cannot be built)
+If the log shows `Failed building wheel for h5py` or `Unable to load dependency HDF5`, your Python is probably too new: prebuilt `h5py` packages for the newest Python version are often not published yet, so pip tries to compile it. Install **Python 3.13 or 3.12** (python.org; it can sit next to the newer one), close the converter, start it again and press **Set up SOFA support**. On Windows the converter now prefers 3.13 / 3.12 / 3.11 / 3.10 through the `py` launcher; on macOS and Linux select one with `export VERBDIR_PYTHON=python3.13`.
+
 SOFA extraction supports **HDF5 SOFA only**, via Python 3 with `numpy` and `h5py` (`python -m pip install numpy h5py`). There is no native NetCDF3 Classic reader. The earlier E13 progress log's native-NetCDF3 statement was incorrect. Re-export Classic files as HDF5 SOFA before conversion.
 
 The assumed source-relative frame is +x forward, +y left, +z up. SourceView/SourceUp and world-position offsets are not transformed. Use data already expressed in that frame. `--clockwise-azimuth` flips handedness for both spherical and Cartesian positions. Multi-file averages match coordinates within 1e-6 unit-vector distance; incompatible or ambiguous/duplicate grids are rejected rather than averaged by row.

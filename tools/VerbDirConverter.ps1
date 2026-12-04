@@ -90,15 +90,40 @@ else {
 
 # SOFA extraction is done by tools\sofa_to_verbdir.py, which needs Python 3 + numpy + h5py. Find a working Python
 # (the 'python' command, or the Windows 'py' launcher) and tell the user exactly what is missing.
-function Find-Python {
-    foreach ($c in @($env:VERBDIR_PYTHON, 'python')) {
-        if (-not $c) { continue }
-        try { $v = & $c -c "import sys; print(sys.version_info[0])" 2>$null; if ($LASTEXITCODE -eq 0 -and "$v".Trim() -eq '3') { return $c } } catch { }
+# Python candidates, best first. The newest Python often has no prebuilt h5py yet (pip then tries to build it and fails),
+# so older versions found through the 'py' launcher are preferred. A Python that already has numpy + h5py always wins.
+function Get-PythonCandidates {
+    $list = New-Object System.Collections.ArrayList
+    if ($env:VERBDIR_PYTHON) { [void]$list.Add($env:VERBDIR_PYTHON) }
+    foreach ($ver in @('3.13', '3.12', '3.11', '3.10')) {
+        try {
+            $exe = & py "-$ver" -c "import sys; print(sys.executable)" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path "$exe".Trim())) { [void]$list.Add("$exe".Trim()) }
+        } catch { }
     }
+    [void]$list.Add('python')
     try {
         $exe = & py -3 -c "import sys; print(sys.executable)" 2>$null
-        if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path "$exe".Trim())) { return "$exe".Trim() }
+        if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path "$exe".Trim())) { [void]$list.Add("$exe".Trim()) }
     } catch { }
+    return $list
+}
+function Get-PythonVersion($c) {
+    try {
+        $v = & $c -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null
+        if ($LASTEXITCODE -eq 0 -and "$v".Trim() -match '^3\.\d+$') { return "$v".Trim() }
+    } catch { }
+    return $null
+}
+function Find-Python {
+    $usable = New-Object System.Collections.ArrayList
+    foreach ($c in (Get-PythonCandidates)) {
+        if (-not (Get-PythonVersion $c)) { continue }
+        & $c -c "import numpy, h5py" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { return $c }
+        [void]$usable.Add($c)
+    }
+    if ($usable.Count -gt 0) { return $usable[0] }
     return $null
 }
 function Test-SofaSupport($install) {
@@ -116,13 +141,14 @@ function Test-SofaSupport($install) {
     }
     $form.Cursor = 'WaitCursor'; $log.AppendText("`r`nInstalling numpy and h5py for $py ...`r`n"); $form.Refresh()
     try {
-        $out = & $py -m pip install --user numpy h5py 2>&1 | Out-String
+        $out = & $py -m pip install --user --only-binary=:all: numpy h5py 2>&1 | Out-String
         $log.AppendText(($out -replace "(?<!`r)`n", "`r`n"))
     } catch { $log.AppendText("pip failed: $($_.Exception.Message)`r`n") }
     $form.Cursor = 'Default'
     & $py -c "import numpy, h5py" 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { $log.AppendText("`r`nSOFA support is ready.`r`n"); return $true }
-    $log.AppendText("`r`nInstallation did not finish. Open a Command Prompt and run:`r`n  python -m pip install numpy h5py`r`nthen press 'Set up SOFA support' again.`r`n")
+    $pyVer = Get-PythonVersion $py
+    $log.AppendText("`r`nInstallation did not finish. Python $pyVer may be too new: prebuilt h5py packages for the newest Python are often not published yet.`r`nInstall Python 3.13 (or 3.12) from https://www.python.org/downloads/ next to it (tick 'Add python.exe to PATH' is not required), close this converter, start it again and press 'Set up SOFA support'. The converter picks Python 3.13 / 3.12 / 3.11 / 3.10 automatically through the Windows 'py' launcher.`r`nIf it is a different problem, open a Command Prompt and run:`r`n  python -m pip install numpy h5py`r`n")
     return $false
 }
 

@@ -45,6 +45,10 @@ python_hint() {
 pip_hint() {
     cat >&2 <<'EOF'
 SOFA needs numpy and h5py in the selected Python environment.
+If pip tries to build h5py from source and fails (for example "Unable to load dependency HDF5"), your Python is
+probably too new: prebuilt h5py packages for the newest Python are often not published yet. Use Python 3.13 or 3.12
+(python.org, or "brew install python@3.13") and select it, for example:
+  export VERBDIR_PYTHON=python3.13
 If pip reports externally-managed-environment (PEP 668 on newer Linux/Homebrew),
 you can set up a virtual environment and use it for conversion:
   python3 -m venv .verbdir-venv
@@ -76,7 +80,7 @@ if [ "$1" = --setup-sofa ]; then
         y|Y|yes|YES|Yes) ;;
         *) printf 'Installation declined.\n' >&2; exit 1 ;;
     esac
-    if "$VERBDIR_PYTHON" -m pip install --user numpy h5py && sofa_ready; then
+    if "$VERBDIR_PYTHON" -m pip install --user --only-binary=:all: numpy h5py && sofa_ready; then
         printf 'SOFA support is ready in %s.\n' "$VERBDIR_PYTHON"
         exit 0
     fi
