@@ -12,6 +12,23 @@ from pathlib import Path
 from binary_readme import write_binary_readme
 
 
+def stage_converter(source: Path, build: Path, stage: Path, windows: bool) -> None:
+    tools = stage / "tools"
+    tools.mkdir()
+    launcher_files = ("VerbDir Converter.cmd", "VerbDirConverter.ps1") if windows else ("verbdir-converter.sh",)
+    executable = build / ("Release/verbdir_tool.exe" if windows else "verbdir_tool")
+    shutil.copy2(executable, tools)
+    for filename in (*launcher_files, "VerbDirConverter.md", "sofa_to_verbdir.py"):
+        shutil.copy2(source / "tools" / filename, tools)
+    examples = tools / "examples"
+    examples.mkdir()
+    shutil.copy2(source / "tools/examples/example_directivity.csv", examples)
+    if not windows:
+        for filename in (executable.name, "verbdir-converter.sh"):
+            path = tools / filename
+            path.chmod(path.stat().st_mode | 0o111)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
@@ -51,6 +68,7 @@ def main():
     shutil.copy2(source / "THIRD_PARTY_DIRECTIVITY.md", stage / "THIRD_PARTY_DIRECTIVITY.md")
     shutil.copytree(source / "docs", stage / "docs")
     shutil.copytree(source / "presets", stage / "Presets")
+    stage_converter(source, args.build_dir.resolve(), stage, windows)
     web_on = re.search(r"^VERB_WEB_UI:BOOL=(.+)$", cache, re.MULTILINE)
     web_on = bool(web_on) and web_on.group(1).strip().upper() in ("ON", "TRUE", "1", "YES")
     # Web UI backend compiled in: system WKWebView on macOS; Linux is built without a web UI (classic interface only).
@@ -61,11 +79,6 @@ def main():
     if not windows:
         (stage / "BUILDINFO.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     if windows:
-        tools = stage / "tools"
-        tools.mkdir()
-        shutil.copy2(args.build_dir.resolve() / "Release/verbdir_tool.exe", tools)
-        for file in ("VerbDir Converter.cmd", "VerbDirConverter.ps1", "VerbDirConverter.md", "sofa_to_verbdir.py"):
-            shutil.copy2(source / "tools" / file, tools)
         instructions = (
             f"Verb Room {version} - Windows x64 (AVX2/FMA)\n"
             '1. Save your project, close your DAW and copy the whole "Verb Room.vst3" folder to\n'
@@ -103,9 +116,16 @@ def main():
             "Extract the tar.gz archive to preserve executable permissions.\n"
         )
         archive = output / f"{name}.tar.gz"
+    if not windows:
+        instructions += (
+            "For directivity conversion, open the extracted tools/ directory in a terminal and run\n"
+            "  ./verbdir-converter.sh examples/example_directivity.csv --order 1 --license CC0-1.0\n"
+            "See tools/VerbDirConverter.md for syntax and HDF5 SOFA setup.\n"
+        )
     instructions += (
         "Reopen the DAW and rescan plug-ins if needed. Actual host compatibility requires testing.\n"
         "Presets are in Presets/; see docs/Presets_0.1.10_en.md for import and Keep I/O.\n"
+        "For AI-assisted directivity conversion, see docs/Directivity_AI_assisted_en.md.\n"
         "This package does not contain orchestral instruments or samples.\n"
     )
     (stage / "INSTALL.txt").write_text(instructions, encoding="utf-8")

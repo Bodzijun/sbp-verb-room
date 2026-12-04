@@ -1,0 +1,9 @@
+azimuth_deg,elevation_deg,125,250,500,1000,2000,4000,8000
+# Synthetic first-order pattern: linear amplitude = 1 + k * cos(elevation) * cos(azimuth).
+# Generated for Verb Room. License: CC0-1.0.
+0,0,1.05,1.1,1.2,1.3,1.4,1.5,1.6
+90,0,1,1,1,1,1,1,1
+180,0,0.95,0.9,0.8,0.7,0.6,0.5,0.4
+270,0,1,1,1,1,1,1,1
+0,90,1,1,1,1,1,1,1
+0,-90,1,1,1,1,1,1,1

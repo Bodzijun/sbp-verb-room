@@ -8,6 +8,12 @@ on:
     paths:
       - '.github/workflows/vst3.yml'
       - 'ci/**'
+      - 'tools/verbdir-converter.sh'
+      - 'tools/VerbDirConverter.md'
+      - 'tools/sofa_to_verbdir.py'
+      - 'tools/examples/**'
+      - 'docs/Directivity_AI_assisted_*.md'
+      - 'docs/Packaging_en.md'
       - 'CMakeLists.txt'
       - 'plugin/**'
       - 'src/**'
@@ -19,6 +25,12 @@ on:
     paths:
       - '.github/workflows/vst3.yml'
       - 'ci/**'
+      - 'tools/verbdir-converter.sh'
+      - 'tools/VerbDirConverter.md'
+      - 'tools/sofa_to_verbdir.py'
+      - 'tools/examples/**'
+      - 'docs/Directivity_AI_assisted_*.md'
+      - 'docs/Packaging_en.md'
       - 'CMakeLists.txt'
       - 'plugin/**'
       - 'src/**'
@@ -79,8 +91,8 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DVERB_BUILD_PLUGIN=ON -DVERB_AVX2=OFF "${extra[@]}"
 
-      - name: Build plug-in and tests
-        run: cmake --build build --target VerbPlugin_VST3 VerbPluginTest tail_regression quality_test energy_test stage2_test tail_transition_test --parallel 2
+      - name: Build plug-in, converter and tests
+        run: cmake --build build --target VerbPlugin_VST3 verbdir_tool VerbPluginTest tail_regression quality_test energy_test stage2_test tail_transition_test --parallel 2
 
       - name: Verify and ad-hoc sign macOS Universal bundle
         if: runner.os == 'macOS'
@@ -89,6 +101,9 @@ jobs:
           lipo "$bundle/Contents/MacOS/Verb Room" -verify_arch arm64 x86_64
           codesign --force --deep --sign - "$bundle"
           codesign --verify --deep --strict "$bundle"
+          lipo -verify_arch arm64 x86_64 build/verbdir_tool
+          codesign --force --sign - build/verbdir_tool
+          codesign --verify --strict build/verbdir_tool
 
       - name: Package
         id: package
@@ -102,6 +117,26 @@ jobs:
           artifact="${artifact%.zip}"
           printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
           printf 'name=%s\n' "$artifact" >> "$GITHUB_OUTPUT"
+
+      - name: Converter smoke
+        continue-on-error: true
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+          PACKAGE_NAME: ${{ steps.package.outputs.name }}
+        run: |
+          scratch="$(mktemp -d "$RUNNER_TEMP/verbdir-smoke.XXXXXX")"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            ditto -x -k "$ARCHIVE" "$scratch"
+          else
+            tar -xzf "$ARCHIVE" -C "$scratch"
+          fi
+          tools="$scratch/$PACKAGE_NAME/tools"
+          test -x "$tools/verbdir_tool"
+          test -x "$tools/verbdir-converter.sh"
+          profile="$scratch/example_directivity.verbdir"
+          "$tools/verbdir-converter.sh" "$tools/examples/example_directivity.csv" \
+            -o "$profile" --order 1 --license CC0-1.0
+          "$tools/verbdir_tool" --validate "$profile"
 
       - name: Upload package
         uses: actions/upload-artifact@v7

@@ -6,6 +6,26 @@
 2. **`.csv`** files convert immediately. **`.sofa`** files need Python 3 with the `numpy` and `h5py` packages (a free one-time install): press **Set up SOFA support** once. The window tells you what is missing: install Python from python.org (tick *Add python.exe to PATH*), restart the converter, press **Set up SOFA support** again, and it installs the packages for you.
 3. Pick the file (or a folder of files), check the profile name, press **Convert**, then load the resulting `.verbdir` in Verb Room: source **Instrument** → **Load .verbdir file…**.
 
+## Quick start (macOS / Linux)
+
+1. Extract the full VST3 download and open a terminal in the extracted folder. Keep the files in `tools/` together. From that folder run:
+
+   ```sh
+   cd tools
+   ./verbdir-converter.sh my.csv
+   ```
+
+2. To try the included synthetic example, run `./verbdir-converter.sh examples/example_directivity.csv --order 1 --license CC0-1.0`. The script chooses the ID and name from the filename, saves the profile beside the input, and validates the result. Use `-o` to choose a different output path and `--help` to see the available options. CSV and WAV directory conversion work without Python.
+3. For HDF5 SOFA, run `./verbdir-converter.sh --setup-sofa`. It checks for Python 3, `numpy` and `h5py` and asks before installing packages for the current user. The macOS system `python3` may prompt to install Xcode Command Line Tools. You can also use Python from python.org or install it with `brew install python`. On distributions and Homebrew versions that enforce PEP 668, the setup command explains how to use a virtual environment and select its Python with `VERBDIR_PYTHON`.
+4. If Gatekeeper blocks the converter, check that you trust the downloaded archive. The wrapper removes the quarantine attribute from its selected `verbdir_tool` on macOS and sets its executable bit. If the wrapper itself has lost its executable permission, run `sh ./verbdir-converter.sh` with your input path.
+5. In Verb Room, select the source and choose **Instrument → Load .verbdir file…**.
+
+The macOS and Linux builds are checked through CI. The project owner has no Mac for hands-on testing.
+
+For CSV input details and a prompt you can give to an agent with terminal access, see [AI-assisted directivity conversion](../docs/Directivity_AI_assisted_en.md).
+
+## Converter details
+
 `verbdir_tool --help` lists the unchanged CSV, SOFA, WAV-directory and validation options used by `tools/VerbDirConverter.ps1`.
 
 SOFA extraction supports **HDF5 SOFA only**, via Python 3 with `numpy` and `h5py` (`python -m pip install numpy h5py`). There is no native NetCDF3 Classic reader. The earlier E13 progress log's native-NetCDF3 statement was incorrect. Re-export Classic files as HDF5 SOFA before conversion.

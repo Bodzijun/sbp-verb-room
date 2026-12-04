@@ -59,6 +59,10 @@ need testers.
   (start / end, per-point time, easing), laps and closed paths, groups that move together, orientation (along the path
   or looking at another object, also between moving objects), a timeline panel, and **baked tails** along a path that
   are computed in the background.
+- **Motion (0.4.0):** a separate switch beside **Physical / Creative** that adapts the late tail in real time as sources and the listener move, with no Bake step.
+- **Path shapes and wander (0.4.0):** eight parametric shapes (Circle, Ellipse, Figure-8, Square, Rectangle, Triangle, Star, Spiral), **Endless** closed paths driven by the host transport, a shared random **Path wander**, and **Link to path** followers with local offsets.
+- **Trigger zones and MIDI out (0.4.0):** up to 16 box or polygon zones with soft edges and hysteresis feed the modulation matrix and `Mod Out 1–16`; modulation routes can send MIDI notes, CC and keyswitches from a declared VST3 MIDI output.
+- **Echo Portals (Preview, 0.5.2):** up to 8 directional echo reflectors for cliffs, treelines and facades; plus Decca Tree and Spaced AB microphone arrays and outdoor starter presets.
 - **Ambisonics:** AmbiX output in 1st, 2nd and 3rd order.
 - **Source directivity** from user-supplied data files, profile folders and aiming.
 - **New creative controls:** Size, Pre-delay, Stereo width, Ducking, and a Freeze that really holds the tail.
@@ -137,7 +141,8 @@ We would like to call the next major version 1.0 when the following is in place.
 - Other plug-in formats (CLAP, AU) if there is demand.
 
 **7. Creative tools (candidates after the basics above)**
-- **Motion modulation (Done in 0.3.0 for 11 drivers and 8 sound targets + Host output only):** a Creative-mode matrix that lets movement drive sound. Implemented drivers: distance to listener, to a point, or to the nearest wall, azimuth, elevation, X/Y/Z, 3D speed, radial speed, and path position; implemented targets: source gain, LPF/HPF, low/high shelf, Early/Tail level, Wet/dry mix, and `Host output only` (via `Mod Out 1–16`), with multi-segment curves and attack/release smoothing. Direct occlusion driver and Doppler, Width, Duck, and directivity-amount targets remain planned.
+- **Motion modulation (Done in 0.3.0 for 11 drivers and 8 sound targets + Host output only):** a Creative-mode matrix that lets movement drive sound. Implemented drivers: distance to listener, to a point, or to the nearest wall, azimuth, elevation, X/Y/Z, 3D speed, radial speed, and path position, plus (0.4.0) **In zone**, **Zone index** and **Distance to zone** from trigger zones; implemented targets: source gain, LPF/HPF, low/high shelf, Early/Tail level, Wet/dry mix, and `Host output only` (via `Mod Out 1–16`), with multi-segment curves and attack/release smoothing. Direct occlusion driver and Doppler, Width, Duck, and directivity-amount targets remain planned.
+- **Path wander, trigger zones and MIDI out (done in 0.4.0).** See *Where we are*. A swarm of many voices and zone-triggered one-shots beyond MIDI notes remain candidates.
 - **Path LFO and orbits (Path LFO done in 0.3.0):** an LFO (`0.05–8 Hz`, Sine/Triangle/Saw/Square/Smooth random) modulates path position with transport sync, edge warning, and **Keep inside path** while preserving baked tables; host-tempo sync, orbits round the listener, and a Doppler speed limit remain planned.
 - **Animated geometry:** doors, hatches and walls that open and close on the timeline (transmission, height and
   position as automation), tied to the material automation slots above.

@@ -213,6 +213,9 @@ def main():
 
     if os.path.isdir(args.input):
         files = sorted(glob.glob(os.path.join(args.input, "*.sofa")))
+    elif os.path.isfile(args.input):
+        # Prefer a literal filename, even if it contains glob metacharacters.
+        files = [args.input]
     elif "*" in args.input or "?" in args.input:
         files = sorted(glob.glob(args.input))
     else:

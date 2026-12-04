@@ -20,13 +20,17 @@ def write_binary_readme(stage: Path, version: str, target: str) -> None:
             "The package is ad-hoc signed, not notarized. If macOS blocks it, right-click the plug-in and choose "
             "Open, or run `xattr -dr com.apple.quarantine \"Verb Room.vst3\"`. The new web interface uses the system "
             "WKWebView; to use the classic interface, press `Classic UI` in the Theme menu or set `VERB_UI=classic`.\n\n"
-            "See INSTALL.txt for this build's macOS requirements and signing status.",
+            "See INSTALL.txt for this build's macOS requirements and signing status.\n\n"
+            "To convert directivity profiles, open the extracted `tools/` folder in Terminal and run "
+            "`./verbdir-converter.sh` with your input path.",
         ),
         "linux-x86_64": (
             "Linux x86_64",
             "Extract the tar.gz archive to preserve file permissions, then copy the entire "
             "`Verb Room.vst3` directory to `~/.vst3/`.\n\n"
-            "See INSTALL.txt for this build's system-library requirements.",
+            "See INSTALL.txt for this build's system-library requirements.\n\n"
+            "To convert directivity profiles, open the extracted `tools/` folder in a terminal and run "
+            "`./verbdir-converter.sh` with your input path.",
         ),
     }
     platform_name, installation = instructions[target]
@@ -37,9 +41,9 @@ def write_binary_readme(stage: Path, version: str, target: str) -> None:
         ("Positioned dry and scene organization", "docs/Spatial_editor_0.1.12_en.md"),
         ("Preset exchange and Keep I/O", "docs/Presets_0.1.10_en.md"),
         ("Cross-platform builds", "docs/Cross_platform_builds_en.md"),
+        ("Directivity converter", "tools/VerbDirConverter.md"),
+        ("AI-assisted directivity conversion", "docs/Directivity_AI_assisted_en.md"),
     ]
-    if target == "win64":
-        guides.append(("Directivity converter", "tools/VerbDirConverter.md"))
     links = [f"- [{label}]({path})" for label, path in guides if (stage / path).is_file()]
     text = (
         f"# Verb Room {version}\n\n"
