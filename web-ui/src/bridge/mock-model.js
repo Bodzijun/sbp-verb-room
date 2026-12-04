@@ -1,4 +1,5 @@
 import { clone } from './contract.js';
+import { DRIVER_MAP, TARGET_MAP, driverMeta, isGlobalTarget, hasValidReference, targetMeta } from '../components/modulation-model.js';
 import { budget, channels, surface, surfaceRefs, layerKey, translatedWallLinks, WALL_CORNER_TOLERANCE } from '../state/selectors.js';
 import { layoutOffset } from '../viewport/transducers.js';
 import { normalizeSourceColor } from '../viewport/colour.js';
@@ -410,6 +411,10 @@ export function applyMutation(state, command, original = state, presetMaterials 
         if (r.object === idx || r.targetObject === idx) continue;
         if (r.object > idx && r.object < 32) r.object -= 1;
         if (r.targetObject > idx && r.targetObject < 32) r.targetObject -= 1;
+        if (r.refObject === idx) {
+          delete r.refObject;
+          r.enabled = false;
+        } else if (r.refObject > idx) r.refObject -= 1;
         kept.push(r);
       }
       if (kept.length) d.modulation.routes = kept;
@@ -826,27 +831,24 @@ export function applyMutation(state, command, original = state, presetMaterials 
     }
   } else if (op.startsWith('modulation.')) {
     const kMaxModRoutes = 64;
-    const validDrivers = new Set(['distanceToListener', 'distanceToPoint', 'azimuthToListener', 'elevation', 'x', 'y', 'z', 'speed', 'radialSpeed', 'pathPosition', 'distanceToNearestWall', 'inZone', 'zoneIndex', 'distanceToZone']);
-    const validTargets = new Set(['sourceGain', 'sourceLowPass', 'sourceHighPass', 'sourceLowShelf', 'sourceHighShelf', 'earlyLevel', 'tailLevel', 'mix', 'none']);
-    const globalTargets = new Set(['earlyLevel', 'tailLevel', 'mix', 'none']);
-    const targetBounds = {
-      sourceGain: [-60, 12],
-      sourceLowPass: [20, 20000],
-      sourceHighPass: [20, 20000],
-      sourceLowShelf: [-12, 12],
-      sourceHighShelf: [-12, 12],
-      earlyLevel: [-60, 6],
-      tailLevel: [-48, 12],
-      mix: [-100, 100],
-      none: [0, 1]
-    };
+
     const parseRoute = item => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) reject('invalid', 'Expected modulation route object');
       const enabled = 'enabled' in item ? item.enabled : true;
       if (typeof enabled !== 'boolean') reject('invalid', 'enabled must be a boolean');
       if (!Number.isInteger(item.object) || item.object < 0 || item.object > 32 || (item.object < 32 && item.object >= d.sources.length)) reject('invalid', 'object does not exist');
-      if (!validDrivers.has(item.driver)) reject('invalid', 'Invalid modulation driver');
-      if (!validTargets.has(item.target)) reject('invalid', 'Invalid modulation target');
+      if (!DRIVER_MAP.has(item.driver)) reject('invalid', 'Invalid modulation driver');
+      const dm = driverMeta(item.driver);
+      if (dm.requiresSource && item.object === 32) reject('invalid', 'This driver requires a source');
+      if ('refObject' in item && (!dm.hasReference || !Number.isInteger(item.refObject) ||
+          item.refObject < 0 || item.refObject > 31)) reject('invalid', 'refObject must be a source index for this driver');
+      if (enabled && dm.hasReference && !hasValidReference(item, d.sources.length))
+        reject('invalid', 'This driver requires a different existing source');
+      if (!TARGET_MAP.has(item.target)) reject('invalid', 'Invalid modulation target');
+      for (const [key, type, min, max] of [['portalId', 'portalLevel', 0, 999999999], ['outBus', 'outBusLevel', 1, 4]]) {
+        if (key in item && (item.target !== type || !Number.isInteger(item[key]) || item[key] < min || item[key] > max))
+          reject('invalid', `Invalid address for the modulation target: ${key}`);
+      }
       let point;
       if ('point' in item) {
         if (!Array.isArray(item.point) || item.point.length !== 3 || item.point.some(v => !Number.isFinite(v))) reject('invalid', 'point must be [x, y, z]');
@@ -855,7 +857,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
       }
       const targetObject = 'targetObject' in item ? item.targetObject : -1;
       if (!Number.isInteger(targetObject) || targetObject < -1 || targetObject > 31) reject('invalid', 'targetObject out of range');
-      if (globalTargets.has(item.target)) {
+      if (isGlobalTarget(item.target)) {
         if (targetObject !== -1) reject('invalid', 'Global targets require targetObject -1');
       } else if (targetObject >= d.sources.length || (targetObject === -1 && item.object === 32)) {
         reject('invalid', 'targetObject does not refer to a valid source');
@@ -884,7 +886,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
         if (typeof smooth !== 'boolean') reject('invalid', 'Curve node smooth must be boolean');
         return { x: nd.x, y: nd.y, smooth };
       });
-      const [tgtLo, tgtHi] = targetBounds[item.target] || [-60, 12];
+      const { min: tgtLo, max: tgtHi } = targetMeta(item.target);
       const clampedOutRange = [
         Math.max(tgtLo, Math.min(tgtHi, cv.outputRange[0])),
         Math.max(tgtLo, Math.min(tgtHi, cv.outputRange[1]))
@@ -896,6 +898,9 @@ export function applyMutation(state, command, original = state, presetMaterials 
       } else if ('zoneId' in item && (!Number.isInteger(item.zoneId) || item.zoneId < 0 || item.zoneId > 9999)) reject('invalid', 'zoneId out of range');
       if (point && item.driver === 'distanceToPoint') out.point = point;
       else if (item.driver === 'distanceToPoint') out.point = [0, 0, 0];
+      if (item.portalId) out.portalId = item.portalId;
+      if (item.outBus) out.outBus = item.outBus;
+      if (dm.hasReference && 'refObject' in item) out.refObject = item.refObject;
       // V04e: optional MIDI out block (same validation as the processor).
       if ('midi' in item) {
         const m = item.midi;

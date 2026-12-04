@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 #include <cstdio>
 #include <sstream>
@@ -26,6 +27,203 @@ static std::shared_ptr<const verb::DirectivityProfile> profile(int id=0){
 static verb::Scene scene(){
  std::istringstream in("sr 48000\nlength .3\nheight 3\nmaterial W .3 .3 .3 .3 .3 .3 .3 .2 .5\nfloor W\nceiling W\nwall 0 0 6 0 W\nwall 6 0 6 5 W\nwall 6 5 0 5 W\nwall 0 5 0 0 W\nsource S 1 2 1 0 .5\nreceiver R 4 2 1\n");return verb::parseScene(in,"directivity regression");
 }
+static void testStaticProfileTransition() {
+    auto setup = scene();
+    setup.sources[0].directivity = profile(1357);
+    setup.sources[0].instrumentAmount = .35;
+    setup.sources.resize(8, setup.sources[0]);
+    verb::EngineConfig cfg;
+    cfg.sharedTail = true;
+    cfg.tailThread = false;
+    cfg.tailRays = 1000;
+    cfg.rebuildWorkers = 1;
+    cfg.erOrder = 1;
+    verb::Engine base(setup, cfg), modulated(setup, cfg);
+    base.setSoloMask(1);
+    modulated.setSoloMask(1);
+    verb::DirectivityAmountOverlay overlay{{}, 0xff};
+    constexpr int block = 128;
+    float in[block]{}, outBase[block]{}, outMod[block]{};
+    const float* ip[] = {in,in,in,in,in,in,in,in};
+    float* baseOp[] = {outBase}, *modOp[] = {outMod};
+    int sample = 0;
+    auto process = [&](const verb::DirectivityAmountOverlay* modulation, bool reset = false) {
+        for (float& v : in) v = .02f * (float)std::sin((2 * verb::kPi * 733 / 48000) * sample++);
+        base.process(ip, baseOp, block);
+        modulated.process(ip, modOp, block, nullptr, 0., nullptr, 0, reset, modulation);
+        double squared = 0;
+        for (int j = 0; j < block; ++j) {
+            const double diff = (double)outBase[j] - outMod[j];
+            squared += diff * diff;
+        }
+        return std::sqrt(squared / block);
+    };
+    for (int i = 0; i < 420; ++i) process(nullptr);
+    const double initial = process(nullptr), first = process(&overlay);
+    double active = first;
+    for (int i = 0; i < 20; ++i) active = process(&overlay);
+    double afterSeek = process(&overlay, true);
+    for (int i = 0; i < 6; ++i) afterSeek = std::min(afterSeek, process(&overlay));
+    for (int i = 0; i < 20; ++i) process(&overlay);
+    const double release = process(nullptr);
+    double restored = release;
+    for (int i = 0; i < 20; ++i) restored = process(nullptr);
+    printf("A6 static sine difference RMS %.8g first %.8g active %.8g seek %.8g release %.8g restored %.8g\n",
+           initial, first, active, afterSeek, release, restored);
+    check(initial == 0. && first > 0. && first < active * .5 && active > 1e-4 &&
+          afterSeek < active * .85 && release > active * .5 && restored == 0.,
+          "A6 static points in round-robin reach both endpoints after a 20 ms audio ramp");
+}
+
+static void testAmountOverlay() {
+    constexpr double baseAmount = .35;
+    for (const auto& p : {profile(1234), verb::findBuiltinDirectivity("brass_trumpet_bell_model")}) {
+        check(p != nullptr, "A6 instrument profile is available");
+        if (!p) continue;
+        double worstPower = 0.0, worstPolar = 0.0;
+        verb::Transducer source;
+        source.directivity = p;
+        for (double q : {0., .5, 1.}) {
+            source.instrumentAmount = baseAmount * q;
+            std::array<double, verb::NB> power{};
+            constexpr int points = 8192;
+            for (int i = 0; i < points; ++i) {
+                const double z = 1. - 2. * (i + .5) / points;
+                const double r = std::sqrt(1 - z*z), phi = 2.399963229728653 * i;
+                double gain[verb::NB]{};
+                verb::dirGainBands(source, {r*std::cos(phi), r*std::sin(phi), z}, gain);
+                for (int b = 0; b < verb::NB; ++b) power[b] += gain[b] * gain[b];
+            }
+            const auto polar = p->horizontalSlice(6, 72, source.instrumentAmount);
+            const auto full = p->horizontalSlice(6, 72, 1.);
+            for (size_t i = 0; i < polar.size(); ++i)
+                worstPolar = std::max(worstPolar, std::abs(double(polar[i]) * polar[i]
+                    - (1. - baseAmount*q + baseAmount*q*full[i]*full[i])));
+            for (double sum : power) worstPower = std::max(worstPower, std::abs(sum / points - 1.));
+        }
+        printf("A6 %s worst spherical power error %.8g, polar power error %.8g\n", p->id.c_str(), worstPower, worstPolar);
+        check(worstPower < .003 && worstPolar < 1e-6, "A6 spherical and polar power at 0/50/100%");
+
+        for (bool screened : {false, true}) {
+            auto sc = scene();
+            if (screened) {
+                std::istringstream in(
+                    "sr 48000\nlength .3\nheight 3\nmaterial W .3 .3 .3 .3 .3 .3 .3 .2 .5\n"
+                    "floor W\nceiling W\nwall 0 0 6 0 W\nwall 6 0 6 5 W\nwall 6 5 0 5 W\nwall 0 5 0 0 W\n"
+                    "wall 2.5 1.35 2.5 2.65 W 0 3\ndiffraction 1\nsource S 1 2 1 0 .5\nreceiver R 4 2 1\n");
+                sc = verb::parseScene(in, "A6 blocked direct");
+            }
+            sc.sources[0].directivity = p;
+            sc.sources[0].instrumentAmount = baseAmount;
+            sc.sources[0].gainDb = -3.5;
+            sc.sources.push_back(sc.sources[0]);
+            sc.sources.back().pos.y = 2.1;
+            verb::EngineConfig cfg;
+            cfg.sharedTail = true;
+            cfg.tailThread = false;
+            cfg.rebuildWorkers = 1;
+            cfg.tailRays = 2000;
+            cfg.erOrder = 1;
+            cfg.groups = 2;
+            cfg.sourceGroups = {0, 1};
+            verb::Portal portal;
+            portal.id = 1;
+            portal.pos = {3., 4.5, 1.5};
+            portal.widthM = 1.;
+            portal.echo.delayMode = verb::EchoDelayMode::Time;
+            portal.echo.delayMs = 80;
+            static constexpr int block = 128, renderBlocks = 150;
+            using Response = std::array<std::vector<float>, 2>;
+            auto render = [&](int solo, double manualAmount, double multiplier, bool echo, bool analytic = false, int warmBlocks = 420) {
+                auto setup = sc;
+                setup.sources[0].instrumentAmount = manualAmount;
+                if (analytic) {
+                    setup.sources[0].directivity.reset();
+                    setup.sources[0].pattern = .8;
+                    setup.sources[0].azimuthDeg = 180;
+                }
+                verb::Engine engine(setup, cfg);
+                if (echo) engine.setPortals({portal});
+                engine.setSoloMask(solo);
+                float in[2][block]{}, out[2][block]{};
+                const float* ip[] = {in[0], in[1]};
+                float* op[] = {out[0], out[1]};
+                const verb::DirectivityAmountOverlay overlay{{multiplier}, 1};
+                auto run = [&] {
+                    audio = true;
+                    engine.process(ip, op, block, nullptr, 0., nullptr, 0, false, multiplier < 0 ? nullptr : &overlay);
+                    audio = false;
+                };
+                for (int i = 0; i < warmBlocks; ++i) run();
+                Response response;
+                for (int i = 0; i < renderBlocks; ++i) {
+                    in[0][0] = in[1][0] = i == 0 ? .125f : 0.f;
+                    run();
+                    for (int ch = 0; ch < 2; ++ch) response[ch].insert(response[ch].end(), out[ch], out[ch] + block);
+                }
+                return response;
+            };
+            const auto maxError = [](const auto& a, const auto& b) {
+                double err = 0.;
+                for (size_t i = 0; i < a.size(); ++i) err = std::max(err, std::abs(double(a[i]) - b[i]));
+                return err;
+            };
+            const auto sameBytes = [](const Response& a, const Response& b) {
+                for (size_t ch = 0; ch < a.size(); ++ch)
+                    if (a[ch].size() != b[ch].size() ||
+                        std::memcmp(a[ch].data(), b[ch].data(), a[ch].size() * sizeof(float)) != 0)
+                        return false;
+                return true;
+            };
+            const auto peak = [&](const auto& a) { return maxError(a, std::vector<float>(a.size())); };
+            for (int solo : {1, 2, 4}) {
+                const auto base = render(solo, baseAmount, -1, false);
+                const auto one = render(solo, baseAmount, 1, false);
+                const auto half = render(solo, baseAmount, .5, false);
+                const auto zero = render(solo, baseAmount, 0, false);
+                const auto expectedHalf = render(solo, baseAmount*.5, -1, false);
+                const auto expectedZero = render(solo, 0, -1, false);
+                const double change = maxError(base[0], half[0]);
+                printf("A6 %s screened=%d split=%d peak %.8g half change %.8g half error %.8g zero error %.8g\n",
+                       p->id.c_str(), screened, solo, peak(base[0]), change, maxError(half[0], expectedHalf[0]),
+                       maxError(zero[0], expectedZero[0]));
+                check(sameBytes(base, one) && peak(base[0]) > 1e-8 && peak(base[1]) > 1e-8,
+                      "A6 unity from first callback is byte identical at base 35%, with two stems");
+                check(base[1] == half[1] && half[1] == zero[1], "A6 unaddressed stem is unchanged");
+                if (solo == 4) check(base == half && base == zero, "A6 isolated late tail is identical");
+                else check(change > 1e-7 && maxError(half[0], expectedHalf[0]) < 2e-7 &&
+                           maxError(zero[0], expectedZero[0]) < 2e-7,
+                           solo == 2 ? "A6 early follows 50/0% manual references" :
+                           screened ? "A6 diffraction follows 50/0% manual references" :
+                                      "A6 direct follows 50/0% manual references");
+            }
+            if (!screened) {
+                const auto firstBlockBase = render(0, baseAmount, -1, true, false, 0);
+                const auto firstBlockUnity = render(0, baseAmount, 1, true, false, 0);
+                check(sameBytes(firstBlockBase, firstBlockUnity),
+                      "A6 first-block impulse matches bytes at 100%, including Portal and tail");
+                check(render(1, baseAmount, 0, false, true) == render(1, baseAmount, -1, false, true),
+                      "A6 a signed analytic pattern ignores the overlay");
+                const auto base = render(2, baseAmount, -1, false);
+                const auto portalBase = render(2, baseAmount, -1, true);
+                const auto zero = render(2, baseAmount, 0, false);
+                const auto portalZero = render(2, baseAmount, 0, true);
+                auto returnBase = portalBase, returnZero = portalZero;
+                for (size_t ch = 0; ch < base.size(); ++ch)
+                    for (size_t i = 0; i < base[ch].size(); ++i) {
+                        returnBase[ch][i] -= base[ch][i];
+                        returnZero[ch][i] -= zero[ch][i];
+                    }
+                const double err = maxError(returnBase[0], returnZero[0]);
+                printf("A6 isolated Portal peak %.8g error %.8g\n", peak(returnBase[0]), err);
+                check(peak(returnBase[0]) > 1e-8 && err < 2e-8 && returnBase[1] == returnZero[1],
+                      "A6 Portal feed remains at the base Amount in both stems");
+            }
+        }
+    }
+    check(allocations == 0, "A6 profile overlay allocates nothing in Engine::process");
+}
+
 int main(){
  for(int order:{0,8}){
   verb::DirectivityProfile p;p.id="negative";p.name="Negative";p.order=order;
@@ -58,6 +256,8 @@ int main(){
   }
  }
  allocations=0;audioDeletes=0;
+ testAmountOverlay();
+ testStaticProfileTransition();
  for(bool shared:{false,true}){
   auto sc=scene();verb::EngineConfig cfg;cfg.tailRays=1500;cfg.rebuildWorkers=1;cfg.manualWorker=true;cfg.sharedTail=shared;cfg.motionMode=0;cfg.tailRefreshMs=1;
   verb::Engine e(sc,cfg);float in[128]{},out[128]{};const float* ip[]={in};float* op[]={out};
@@ -323,6 +523,18 @@ int main(){
    }
    printf("E22 moving-source bake with corrected aim max error=%.3f dB\n", worstDb);
    check(worstDb <= 1.0, "E22 moving-source baked table with corrected aim accuracy <= 1.0 dB");
+
+   const verb::DirectivityAmountOverlay overlay{{0.}, 1};
+   const auto tailRefresh = eng.tailRefreshCount();
+   for (int i = 0; i < 16; ++i) {
+    eng.process(ip, op.data(), 128, nullptr, 0., nullptr, 0, false, &overlay);
+    eng.runWorkerStep();
+   }
+   const auto afterOverlay = eng.bakedTablesSnapshot();
+   check(eng.bakeStats().state == verb::Engine::BakeState::Baked && afterOverlay.size() == 1 &&
+         afterOverlay[0]->contentSig == tables[0]->contentSig &&
+         afterOverlay[0]->amplitude == tables[0]->amplitude && eng.tailRefreshCount() == tailRefresh,
+         "A6 overlay keeps the installed Bake tables and does not request a tail refresh");
 
    // Changing profile aim correction invalidates baked table
    eng.setSourceDirectivity(0, trumpet, 1.0, traceSc.sources[0].pattern, 45.0, 30.0, -25.0);

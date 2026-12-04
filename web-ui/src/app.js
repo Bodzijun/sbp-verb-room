@@ -1,4 +1,5 @@
 import { modKey } from './state/platform.js';
+import { hasSpatialRouting } from './components/modulation-model.js';
 import {analysisFooterState} from './components/analysis-progress.js';
 import { inspectorSplitter } from './components/inspector-splitter.js';
 import { bakeFooterText } from './components/path-bake.js';
@@ -483,8 +484,9 @@ async function init() {
       const prefsSig = rendered && rendered.preferences === state.preferences ? rendered.prefsSig : JSON.stringify({ ...(state.preferences || {}), sessionViewState: undefined });
       // Host channel counts / layout feed the inspector and the source budget text: a host change must rebuild them.
       const hostSig = JSON.stringify(state.host || null);
-      if (!rendered || docSig !== rendered.docSig || prefsSig !== rendered.prefsSig || hostSig !== rendered.hostSig || rendered.mode !== state.parameters.values.mode || rendered.bridgeMode !== bridge.mode || rendered.ready !== store.ready || viewKey !== rendered.viewKey || reason === 'catalogs.list') {
-        rendered = { document:state.document, preferences:state.preferences, docSig, prefsSig, hostSig, mode:state.parameters.values.mode, bridgeMode:bridge.mode, ready:store.ready, viewKey };
+      const spatialRouting = hasSpatialRouting(state);
+      if (!rendered || docSig !== rendered.docSig || prefsSig !== rendered.prefsSig || hostSig !== rendered.hostSig || spatialRouting !== rendered.spatialRouting || rendered.mode !== state.parameters.values.mode || rendered.bridgeMode !== bridge.mode || rendered.ready !== store.ready || viewKey !== rendered.viewKey || reason === 'catalogs.list') {
+        rendered = { document:state.document, preferences:state.preferences, docSig, prefsSig, hostSig, spatialRouting, mode:state.parameters.values.mode, bridgeMode:bridge.mode, ready:store.ready, viewKey };
         render();
       }
     }

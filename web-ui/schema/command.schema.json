@@ -2981,9 +2981,16 @@
             "distanceToNearestWall",
             "inZone",
             "zoneIndex",
-            "distanceToZone"
+            "distanceToZone",
+            "heightAboveFloor",
+            "angleOffAxis",
+            "directOcclusion",
+            "sourceToSourceDistance"
           ]
         },
+        "portalId": { "type": "integer", "minimum": 0, "maximum": 999999999, "description": "Stable portal ID. Omitted or zero addresses all enabled portals." },
+        "outBus": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Physical Out bus. An omitted address is unavailable." },
+        "refObject": { "type": "integer", "minimum": 0, "maximum": 31, "description": "Reference source index for sourceToSourceDistance." },
         "zoneId": {"type": "integer", "minimum": 0, "maximum": 9999, "description": "V04c: zone id for the inZone / distanceToZone drivers (required, >= 1); ignored (0) for other drivers."},
         "point": {
           "type": "array",
@@ -3003,7 +3010,10 @@
             "earlyLevel",
             "tailLevel",
             "mix",
-            "none"
+            "none",
+            "portalLevel",
+            "outBusLevel",
+            "directivityAmount"
           ]
         },
         "hostOut": { "type": "integer", "minimum": 0, "maximum": 16 },
@@ -3029,6 +3039,42 @@
         "attackMs": { "type": "number", "minimum": 0, "maximum": 2000 },
         "releaseMs": { "type": "number", "minimum": 0, "maximum": 5000 }
       },
+      "allOf": [
+        {
+          "if": { "required": ["portalId"] },
+          "then": { "properties": { "target": { "const": "portalLevel" } } }
+        },
+        {
+          "if": { "required": ["outBus"] },
+          "then": { "properties": { "target": { "const": "outBusLevel" } } }
+        },
+        {
+          "if": { "properties": { "target": { "enum": ["portalLevel", "outBusLevel"] } } },
+          "then": { "properties": { "targetObject": { "const": -1 } } }
+        },
+        {
+          "if": { "properties": { "target": { "const": "directivityAmount" } } },
+          "then": {
+            "properties": {
+              "curve": { "properties": { "outputRange": { "items": { "minimum": -100, "maximum": 0 } } } }
+            },
+            "if": { "properties": { "object": { "const": 32 } } },
+            "then": { "required": ["targetObject"], "properties": { "targetObject": { "minimum": 0 } } }
+          }
+        },
+        {
+          "if": { "required": ["refObject"] },
+          "then": { "properties": { "driver": { "const": "sourceToSourceDistance" } } }
+        },
+        {
+          "if": { "properties": { "driver": { "enum": ["angleOffAxis", "sourceToSourceDistance", "directOcclusion"] } } },
+          "then": { "properties": { "object": { "maximum": 31 } } }
+        },
+        {
+          "if": { "properties": { "driver": { "const": "sourceToSourceDistance" }, "enabled": { "const": true } } },
+          "then": { "required": ["refObject"] }
+        }
+      ],
       "required": ["object", "driver", "curve", "target"],
       "additionalProperties": false
     },

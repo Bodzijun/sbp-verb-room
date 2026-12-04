@@ -6,6 +6,8 @@
 //    partitioned FFT convolution. Tail IRs are shifted by the convolver block so the total latency is zero.
 //  - process() never allocates or locks. Setters are thread-safe (atomics, last value wins).
 #pragma once
+#include <array>
+#include <cstdint>
 #include <memory>
 #include <limits>
 
@@ -71,6 +73,18 @@ struct AutoLevelEnergy {
     struct Point { std::array<double, NB> direct{}, early{}, late{}; };
     std::vector<Point> points;
 };
+struct PortalLevelDelta {
+    int id = 0;
+    double db = 0.0;
+};
+
+// Only entries selected by points are read. An omitted point targets unity.
+struct DirectivityAmountOverlay {
+    static constexpr int maxPoints = 64;
+    std::array<double, maxPoints> amount;
+    std::uint64_t points = 0;
+};
+
 class Engine {
 public:
     Engine(const Scene& scene, const EngineConfig& cfg);
@@ -97,6 +111,19 @@ public:
     void setSourceAzimuth(int src, double deg);
     void setListener(double x, double y, double z, double yawDeg);
     void notifyJump();
+
+    struct DirectOcclusionPoint {
+        double sumT2;
+        int receiverCount;
+        bool valid;
+    };
+    static constexpr int kDirectOcclusionPoints = 64;
+    using DirectOcclusionSnapshot = std::array<DirectOcclusionPoint, kDirectOcclusionPoints>;
+    // Audio owner only, between calls to process(). The plugin derives this request
+    // from its lock-free route mailbox. Bit i tracks acoustic source point i.
+    void requestDirectOcclusion(std::uint64_t points, bool reset = false) noexcept;
+    // Null during a pending world or transport change. Any untracked point is invalid.
+    const DirectOcclusionSnapshot* directOcclusionSnapshot() const noexcept;
     void setReceiverSpread(double metres);  // radius of the pickup cloud (no effect when spatialTaps == 1)
     // Level of the discrete early reflections relative to the direct sound, dB (-60..+6). Lowering it reduces the
     // depth of the comb filtering that direct sound + a strong reflection produce (the "flanger" colour).
@@ -137,7 +164,14 @@ public:
 
     // Audio thread. in[numSources()], out[numGroups()*numReceivers()], any n >= 0.
     // Group g, receiver r is out[g*numReceivers()+r].
-    void process(const float* const* in, float* const* out, int n, const float* dryDetector = nullptr);
+    void process(const float* const* in, float* const* out, int n, const float* dryDetector = nullptr,
+                 double portalAllDb = 0.0, const PortalLevelDelta* portalLevels = nullptr,
+                 int portalLevelCount = 0, bool resetOverlays = false,
+                 const DirectivityAmountOverlay* directivityAmounts = nullptr);
+    // Audio thread only. Reads the profile used by the last control period.
+    bool directivityAmountAvailable(int point) const noexcept;
+    // Audio thread only. Zero addresses all currently enabled portals.
+    bool portalLevelAvailable(int id) const noexcept;
 
     // Diagnostics (audio thread safe).
     int activeTaps() const;

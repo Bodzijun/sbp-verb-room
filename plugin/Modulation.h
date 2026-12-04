@@ -1,4 +1,5 @@
 #pragma once
+#include "../src/rt_engine.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -42,9 +43,16 @@ enum class ModDriver : uint8_t {
     DistanceToNearestWall = 10,
     InZone = 11,          // V04c: 0..1 (hard with hysteresis, or soft edge) for route.zoneId
     ZoneIndex = 12,       // V04c: 0 = outside every zone, 1..N = first zone (list order) containing the object
-    DistanceToZone = 13   // V04c: signed distance (m) to route.zoneId: negative inside, positive outside
+    DistanceToZone = 13,  // V04c: signed distance (m) to route.zoneId: negative inside, positive outside
+    HeightAboveFloor,
+    AngleOffAxis,
+    SourceToSourceDistance,
+    DirectOcclusion
 };
-inline constexpr ModDriver kLastModDriver = ModDriver::DistanceToZone;
+inline constexpr ModDriver kLastModDriver = ModDriver::DirectOcclusion;
+inline bool modDriverNeedsSource(ModDriver d) noexcept {
+    return d == ModDriver::AngleOffAxis || d == ModDriver::SourceToSourceDistance || d == ModDriver::DirectOcclusion;
+}
 inline bool modDriverUsesZone(ModDriver d) noexcept { return d == ModDriver::InZone || d == ModDriver::DistanceToZone; }
 inline bool modDriverIsZone(ModDriver d) noexcept { return d == ModDriver::InZone || d == ModDriver::ZoneIndex || d == ModDriver::DistanceToZone; }
 
@@ -57,7 +65,10 @@ enum class ModTarget : uint8_t {
     EarlyLevel = 5,
     TailLevel = 6,
     Mix = 7,
-    None = 8
+    None = 8,
+    PortalLevel,
+    OutBusLevel,
+    DirectivityAmount
 };
 
 inline const char* modDriverName(ModDriver d) noexcept {
@@ -76,6 +87,10 @@ inline const char* modDriverName(ModDriver d) noexcept {
     case ModDriver::InZone: return "inZone";
     case ModDriver::ZoneIndex: return "zoneIndex";
     case ModDriver::DistanceToZone: return "distanceToZone";
+    case ModDriver::SourceToSourceDistance: return "sourceToSourceDistance";
+    case ModDriver::AngleOffAxis: return "angleOffAxis";
+    case ModDriver::DirectOcclusion: return "directOcclusion";
+    case ModDriver::HeightAboveFloor: return "heightAboveFloor";
     default: return "distanceToListener";
     }
 }
@@ -95,6 +110,10 @@ inline bool parseModDriver(std::string_view s, ModDriver& out) noexcept {
     if (s == "inZone") { out = ModDriver::InZone; return true; }
     if (s == "zoneIndex") { out = ModDriver::ZoneIndex; return true; }
     if (s == "distanceToZone") { out = ModDriver::DistanceToZone; return true; }
+    if (s == "sourceToSourceDistance") { out = ModDriver::SourceToSourceDistance; return true; }
+    if (s == "angleOffAxis") { out = ModDriver::AngleOffAxis; return true; }
+    if (s == "directOcclusion") { out = ModDriver::DirectOcclusion; return true; }
+    if (s == "heightAboveFloor") { out = ModDriver::HeightAboveFloor; return true; }
     return false;
 }
 
@@ -109,6 +128,9 @@ inline const char* modTargetName(ModTarget t) noexcept {
     case ModTarget::TailLevel: return "tailLevel";
     case ModTarget::Mix: return "mix";
     case ModTarget::None: return "none";
+    case ModTarget::PortalLevel: return "portalLevel";
+    case ModTarget::OutBusLevel: return "outBusLevel";
+    case ModTarget::DirectivityAmount: return "directivityAmount";
     default: return "sourceGain";
     }
 }
@@ -122,16 +144,24 @@ inline bool parseModTarget(std::string_view s, ModTarget& out) noexcept {
     if (s == "earlyLevel") { out = ModTarget::EarlyLevel; return true; }
     if (s == "tailLevel") { out = ModTarget::TailLevel; return true; }
     if (s == "mix") { out = ModTarget::Mix; return true; }
+    if (s == "portalLevel") { out = ModTarget::PortalLevel; return true; }
+    if (s == "directivityAmount") { out = ModTarget::DirectivityAmount; return true; }
+    if (s == "outBusLevel") { out = ModTarget::OutBusLevel; return true; }
     if (s == "none") { out = ModTarget::None; return true; }
     return false;
 }
 
+inline constexpr int kModOutBusCount = 4;
+inline bool modTargetIsAddressed(ModTarget t) noexcept {
+    return t == ModTarget::PortalLevel || t == ModTarget::OutBusLevel;
+}
+
 inline bool modTargetIsGlobal(ModTarget t) noexcept {
-    return t == ModTarget::EarlyLevel || t == ModTarget::TailLevel || t == ModTarget::Mix || t == ModTarget::None;
+    return t == ModTarget::EarlyLevel || t == ModTarget::TailLevel || t == ModTarget::Mix || t == ModTarget::None || modTargetIsAddressed(t);
 }
 
 inline bool modTargetIsRoomGlobal(ModTarget t) noexcept {
-    return t == ModTarget::EarlyLevel || t == ModTarget::TailLevel || t == ModTarget::Mix;
+    return t == ModTarget::EarlyLevel || t == ModTarget::TailLevel || t == ModTarget::Mix || t == ModTarget::PortalLevel;
 }
 
 inline double modTargetMin(ModTarget t) noexcept {
@@ -144,6 +174,9 @@ inline double modTargetMin(ModTarget t) noexcept {
     case ModTarget::EarlyLevel: return -60.0;
     case ModTarget::TailLevel: return -48.0;
     case ModTarget::Mix: return -100.0;
+    case ModTarget::PortalLevel: return -48.0;
+    case ModTarget::OutBusLevel: return -60.0;
+    case ModTarget::DirectivityAmount: return -100.0;
     case ModTarget::None: return 0.0;
     default: return -60.0;
     }
@@ -159,6 +192,9 @@ inline double modTargetMax(ModTarget t) noexcept {
     case ModTarget::EarlyLevel: return 6.0;
     case ModTarget::TailLevel: return 12.0;
     case ModTarget::Mix: return 100.0;
+    case ModTarget::PortalLevel: return 48.0;
+    case ModTarget::OutBusLevel: return 12.0;
+    case ModTarget::DirectivityAmount: return 0.0;
     case ModTarget::None: return 1.0;
     default: return 12.0;
     }
@@ -259,6 +295,9 @@ struct ModulationRoute {
     int hostOut = 0; // 0 = off, 1..16 = Mod Out 1..16
     double attackMs = 15.0;
     double releaseMs = 80.0;
+    int portalId = 0; // PortalLevel only, 0 = All
+    int outBus = 0;   // OutBusLevel only, 0 = unassigned
+    int refObject = -1; // SourceToSourceDistance only
     int zoneId = 0;  // V04c: zone referenced by InZone / DistanceToZone (0 = none)
     ModMidiOut midi{}; // V04e: optional MIDI out (mode Off = absent; never part of APVTS)
 
@@ -266,9 +305,21 @@ struct ModulationRoute {
         return enabled == b.enabled && object == b.object && driver == b.driver &&
                pointX == b.pointX && pointY == b.pointY && pointZ == b.pointZ &&
                curve == b.curve && targetObject == b.targetObject && target == b.target &&
-               hostOut == b.hostOut && attackMs == b.attackMs && releaseMs == b.releaseMs && zoneId == b.zoneId && midi == b.midi;
+               portalId == b.portalId && outBus == b.outBus &&
+               hostOut == b.hostOut && attackMs == b.attackMs && releaseMs == b.releaseMs && zoneId == b.zoneId && refObject == b.refObject && midi == b.midi;
     }
 };
+
+inline bool modReferenceValid(const ModulationRoute& r, int numSources) noexcept {
+    return r.driver != ModDriver::SourceToSourceDistance ||
+           (r.refObject >= 0 && r.refObject < numSources && r.refObject != r.object);
+}
+
+inline uint32_t modRouteMidiIdentity(const ModulationRoute& r) noexcept {
+    // 6 object bits, 5 driver bits, 14 zone bits, 1 enabled bit and 6 reference bits.
+    return uint32_t(r.object) | (uint32_t(r.driver) << 6) | (uint32_t(r.zoneId) << 11) |
+           (uint32_t(r.enabled) << 25) | (uint32_t(r.refObject + 1) << 26);
+}
 
 inline bool validModCurve(const ModCurve& c) noexcept {
     if (!std::isfinite(c.inputMin) || !std::isfinite(c.inputMax) ||
@@ -290,9 +341,16 @@ inline bool validModCurve(const ModCurve& c) noexcept {
 inline bool validModRoute(const ModulationRoute& r) noexcept {
     if (r.object < 0 || r.object > kModListenerObject) return false;
     if ((uint8_t)r.driver > (uint8_t)kLastModDriver) return false;
+    if (modDriverNeedsSource(r.driver) && r.object == kModListenerObject) return false;
+    if (r.refObject < -1 || r.refObject >= kModMaxSources ||
+        (r.refObject >= 0 && r.driver != ModDriver::SourceToSourceDistance)) return false;
     if (r.zoneId < 0 || r.zoneId > kMaxTriggerZoneId) return false;
-    if ((uint8_t)r.target > (uint8_t)ModTarget::None) return false;
+    if ((uint8_t)r.target > (uint8_t)ModTarget::DirectivityAmount) return false;
     if (r.hostOut < 0 || r.hostOut > kMaxModHostOuts) return false;
+    if (r.portalId < 0 || r.portalId > verb::kMaxPortalId ||
+        (r.portalId != 0 && r.target != ModTarget::PortalLevel)) return false;
+    if (r.outBus < 0 || r.outBus > kModOutBusCount ||
+        (r.outBus != 0 && r.target != ModTarget::OutBusLevel)) return false;
     if (!validModMidiOut(r.midi)) return false;
     if (!std::isfinite(r.pointX) || !std::isfinite(r.pointY) || !std::isfinite(r.pointZ)) return false;
     if (r.pointX < -200.0 || r.pointX > 200.0 || r.pointY < -200.0 || r.pointY > 200.0 ||
@@ -312,9 +370,15 @@ inline bool validModRoute(const ModulationRoute& r) noexcept {
 inline void sanitizeModRoute(ModulationRoute& r) noexcept {
     r.object = std::clamp(r.object, 0, kModListenerObject);
     if ((uint8_t)r.driver > (uint8_t)kLastModDriver) r.driver = ModDriver::DistanceToListener;
+    if (r.driver != ModDriver::SourceToSourceDistance || r.refObject < 0 || r.refObject >= kModMaxSources)
+        r.refObject = -1;
     r.zoneId = std::clamp(r.zoneId, 0, kMaxTriggerZoneId);
-    if ((uint8_t)r.target > (uint8_t)ModTarget::None) r.target = ModTarget::SourceGain;
+    if ((uint8_t)r.target > (uint8_t)ModTarget::DirectivityAmount) r.target = ModTarget::SourceGain;
     r.hostOut = std::clamp(r.hostOut, 0, kMaxModHostOuts);
+    if (r.target != ModTarget::PortalLevel || r.portalId < 0 || r.portalId > verb::kMaxPortalId)
+        r.portalId = 0;
+    if (r.target != ModTarget::OutBusLevel || r.outBus < 0 || r.outBus > kModOutBusCount)
+        r.outBus = 0;
     sanitizeModMidiOut(r.midi);
     r.pointX = std::clamp(std::isfinite(r.pointX) ? r.pointX : 0.0, -200.0, 200.0);
     r.pointY = std::clamp(std::isfinite(r.pointY) ? r.pointY : 0.0, -200.0, 200.0);
@@ -438,6 +502,16 @@ inline bool pointInZoneSnapshot(const ZoneSnapshotPoly& poly, double x, double y
         if (std::hypot(x - ax - t * dx, y - ay - t * dy) < 1e-7) return true;
     }
     return false;
+}
+
+inline double heightAboveFloor(const WallSnapshot& walls, double x, double y, double z) noexcept {
+    double floor = 0.0;
+    for (int i = 0; i < walls.floorZoneCount && i < kMaxZoneSnapshotPolys; ++i) {
+        const auto& zone = walls.floorZones[(size_t)i];
+        if (zone.z > floor && zone.z <= z + 1e-7 && pointInZoneSnapshot(zone, x, y))
+            floor = zone.z;
+    }
+    return std::max(0.0, z - floor);
 }
 
 inline void wallSnapshotVerticalBoundsAt(const WallSnapshot& ws, double x, double y, double& zFloor, double& zCeil) noexcept {
@@ -715,12 +789,18 @@ struct SourceFilterChain {
     }
 };
 
+struct DirectOcclusionInputs {
+    std::array<double, kModMaxSources> percent;
+    uint32_t valid = 0;
+};
+
 struct SourceModState {
     double gainDb = 0.0;
     double lpfHz = 20000.0;
     double hpfHz = 20.0;
     double lowShelfDb = 0.0;
     double highShelfDb = 0.0;
+    double directivityDeltaPp = 0.0;
     bool hasGain = false;
     bool hasLpf = false;
     bool hasHpf = false;
@@ -732,6 +812,11 @@ struct GlobalModState {
     double earlyDb = 0.0;
     double tailDb = 0.0;
     double mixPct = 0.0;
+    double portalAllDb = 0.0;
+    std::array<verb::PortalLevelDelta, kMaxModRoutes> portalLevels{};
+    int portalLevelCount = 0;
+    std::array<double, kModOutBusCount> outBusDb{};
+    bool hasDirectivityDelta = false;
     bool hasEarly = false;
     bool hasTail = false;
     bool hasMix = false;
@@ -757,6 +842,8 @@ public:
     std::array<double, kMaxModRoutes> routeState{};
     std::array<double, kMaxModRoutes> routeNormState{};
     std::array<bool, kMaxModRoutes> routeWasActive{};
+    std::array<int, kMaxModRoutes> routeLevelAddresses{};
+    std::array<uint8_t, kMaxModRoutes> routeReferenceKeys{}; // refObject + 1, or 0 without a reference
     std::array<double, kMaxModHostOuts> hostSlotState{};
     std::array<bool, kMaxModHostOuts> hostSlotHadOwner{};
     std::array<bool, kMaxModHostOuts> hostSlotFading{};
@@ -777,10 +864,19 @@ public:
         routeState.fill(0.0);
         routeNormState.fill(kModHostOutNeutral);
         routeWasActive.fill(false);
+        routeReferenceKeys.fill(0);
+        routeLevelAddresses.fill(0);
         hostSlotState.fill(kModHostOutNeutral);
         hostSlotHadOwner.fill(false);
         hostSlotFading.fill(false);
         for (auto& pf : pointFilters) pf.reset();
+    }
+
+    void resetLevelRoutes() noexcept {
+        for (size_t i = 0; i < routeLevelAddresses.size(); ++i) {
+            if (routeLevelAddresses[i] != 0) routeState[i] = 0.0;
+        }
+        routeLevelAddresses.fill(0);
     }
 
     bool hasAnyWetFilter() const noexcept {
@@ -855,7 +951,8 @@ public:
         float* outTargetValues = nullptr,
         uint8_t* outActive = nullptr,
         double* outHostSlotNorm = nullptr,
-        const TriggerZoneTracker* zones = nullptr) noexcept
+        const TriggerZoneTracker* zones = nullptr,
+        const DirectOcclusionInputs* occlusion = nullptr) noexcept
     {
         for (int s = 0; s < kModMaxSources; ++s) outSources[(size_t)s] = SourceModState{};
         outGlobal = GlobalModState{};
@@ -895,6 +992,27 @@ public:
             prevDistToListener[(size_t)o] = distL;
         }
 
+        std::array<double, kModMaxSources + 1> heights;
+        std::array<double, kModMaxSources> offAxisAngles;
+        uint64_t heightCached = 0;
+        uint32_t angleCached = 0;
+        const auto finitePosition = [&](int o) noexcept {
+            return std::isfinite(poses[o][0]) && std::isfinite(poses[o][1]) && std::isfinite(poses[o][2]);
+        };
+        const auto validDriverPose = [&](const ModulationRoute& r) noexcept {
+            if (r.driver < ModDriver::HeightAboveFloor) return true;
+            if (!finitePosition(r.object)) return false;
+            if (r.driver == ModDriver::DirectOcclusion)
+                return r.object < numSources && occlusion && (occlusion->valid & (uint32_t{1} << r.object));
+            if (r.driver == ModDriver::AngleOffAxis)
+                return r.object != kModListenerObject && std::isfinite(poses[r.object][3]) &&
+                       finitePosition(kModListenerObject);
+            if (r.driver == ModDriver::SourceToSourceDistance)
+                return r.object != kModListenerObject && modReferenceValid(r, numSources) &&
+                       finitePosition(r.refObject);
+            return true;
+        };
+
         auto driverValue = [&](const ModulationRoute& r) noexcept -> double {
             const int o = r.object;
             if (o < 0 || (o >= numSources && o != kModListenerObject)) return 0.0;
@@ -929,6 +1047,33 @@ public:
             case ModDriver::InZone: return zones ? zones->inZone(o, r.zoneId) : 0.0;
             case ModDriver::ZoneIndex: return zones ? (double)zones->zoneIndex(o) : 0.0;
             case ModDriver::DistanceToZone: return zones ? zones->distanceTo(o, r.zoneId) : kTriggerZoneFar;
+            case ModDriver::HeightAboveFloor: {
+                const auto mask = uint64_t{1} << o;
+                if (!(heightCached & mask)) {
+                    heights[(size_t)o] = heightAboveFloor(walls, ox, oy, oz);
+                    heightCached |= mask;
+                }
+                return heights[(size_t)o];
+            }
+            case ModDriver::AngleOffAxis: {
+                const auto mask = uint32_t{1} << o;
+                if (!(angleCached & mask)) {
+                    const double dx = lx - ox, dy = ly - oy;
+                    const double distance = std::hypot(std::hypot(dx, dy), lz - oz);
+                    const double yaw = poses[o][3] * kModPi / 180.0;
+                    const double projection = dx * std::cos(yaw) + dy * std::sin(yaw);
+                    offAxisAngles[(size_t)o] = distance < 1e-6 ? 0.0 :
+                        std::acos(std::clamp(projection / distance, -1.0, 1.0)) * 180.0 / kModPi;
+                    angleCached |= mask;
+                }
+                return offAxisAngles[(size_t)o];
+            }
+            case ModDriver::DirectOcclusion:
+                return occlusion->percent[(size_t)o];
+            case ModDriver::SourceToSourceDistance: {
+                const auto* ref = poses[r.refObject];
+                return std::hypot(std::hypot(ox - ref[0], oy - ref[1]), oz - ref[2]);
+            }
             default: return 0.0;
             }
         };
@@ -940,11 +1085,25 @@ public:
 
         for (int idx = 0; idx < set.count && idx < kMaxModRoutes; ++idx) {
             const auto& r = set.routes[(size_t)idx];
-            const bool srcValid = (r.object >= 0 && (r.object < numSources || r.object == kModListenerObject));
             const int tgtSrc = modTargetIsGlobal(r.target)
                 ? -1
                 : (r.targetObject >= 0 ? r.targetObject : (r.object < numSources ? r.object : -1));
-            const bool tgtValid = modTargetIsGlobal(r.target) || (tgtSrc >= 0 && tgtSrc < numSources);
+            const bool directivityTarget = r.target == ModTarget::DirectivityAmount;
+            const int levelAddress = r.target == ModTarget::PortalLevel ? r.portalId + 1
+                : r.target == ModTarget::OutBusLevel ? -(r.outBus + 1)
+                : directivityTarget ? -(kModOutBusCount + 3 + tgtSrc) : 0;
+            if (routeLevelAddresses[(size_t)idx] != levelAddress || (levelAddress != 0 && !r.enabled)) {
+                routeState[(size_t)idx] = 0.0;
+                routeLevelAddresses[(size_t)idx] = levelAddress;
+            }
+            const auto refKey = static_cast<uint8_t>(r.refObject + 1);
+            if (routeReferenceKeys[(size_t)idx] != refKey) {
+                routeNormState[(size_t)idx] = kModHostOutNeutral;
+                routeReferenceKeys[(size_t)idx] = refKey;
+            }
+            const bool srcValid = r.object >= 0 && (r.object < numSources || r.object == kModListenerObject) &&
+                                  validDriverPose(r);
+            const bool tgtValid = modTargetIsGlobal(r.target) || (tgtSrc >= 0 && tgtSrc < numSources) || directivityTarget;
             const bool active = r.enabled && srcValid && tgtValid && blend > 1e-9;
 
             double raw = 0.0;
@@ -954,7 +1113,9 @@ public:
                 raw = driverValue(r);
                 normRaw = std::clamp(r.curve.evaluateNormalized(raw), 0.0, 1.0);
                 if (r.target != ModTarget::None) {
-                    const double val = r.curve.evaluate(raw);
+                    double val = r.curve.evaluate(raw);
+                    if (r.target == ModTarget::PortalLevel || directivityTarget)
+                        val = std::clamp(val, modTargetMin(r.target), modTargetMax(r.target));
                     goal = targetToFilterSmootherSpace(r.target, val);
                 }
             }
@@ -1043,6 +1204,19 @@ public:
                 outGlobal.mixPct += val;
                 outGlobal.hasMix = true;
                 break;
+            case ModTarget::PortalLevel:
+                if (r.portalId == 0) outGlobal.portalAllDb += val;
+                else if (val != 0.0) outGlobal.portalLevels[(size_t)outGlobal.portalLevelCount++] = {r.portalId, val};
+                break;
+            case ModTarget::OutBusLevel:
+                if (r.outBus > 0) outGlobal.outBusDb[(size_t)r.outBus - 1] += val;
+                break;
+            case ModTarget::DirectivityAmount:
+                if (val != 0.0 && tgtSrc >= 0 && tgtSrc < numSources) {
+                    outSources[(size_t)tgtSrc].directivityDeltaPp += val;
+                    outGlobal.hasDirectivityDelta = true;
+                }
+                break;
             case ModTarget::None:
                 break;
             }
@@ -1051,6 +1225,8 @@ public:
             routeState[(size_t)idx] = 0.0;
             routeNormState[(size_t)idx] = kModHostOutNeutral;
             routeWasActive[(size_t)idx] = false;
+            routeReferenceKeys[(size_t)idx] = 0;
+            routeLevelAddresses[(size_t)idx] = 0;
             if (outRawDrivers) outRawDrivers[idx] = 0.f;
             if (outTargetValues) outTargetValues[idx] = 0.f;
             if (outActive) outActive[idx] = 0;
@@ -1156,6 +1332,12 @@ inline void remapModRoutesOnSourceRemove(std::vector<ModulationRoute>& routes, i
         if (r.object == removedIndex || r.targetObject == removedIndex) continue;
         if (r.object > removedIndex && r.object < kModListenerObject) --r.object;
         if (r.targetObject > removedIndex && r.targetObject < kModListenerObject) --r.targetObject;
+        if (r.refObject == removedIndex) {
+            r.refObject = -1;
+            r.enabled = false;
+        } else if (r.refObject > removedIndex) {
+            --r.refObject;
+        }
         if (validModRoute(r)) kept.push_back(r);
     }
     routes = std::move(kept);

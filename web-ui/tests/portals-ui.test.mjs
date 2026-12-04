@@ -103,19 +103,22 @@ test('Portals inspector sliders and gestures in all four projections through the
   assert.equal(await panel.locator('input[type="number"]').count(), 0);
   assert.equal(await panel.locator('.value-slider .track[role="slider"]').count(), 13);
   assert.equal(await panel.locator('.value-slider .readout').count(), 13);
-  const edit = async (label, value) => {
+  const edit = async (label, value, path, expected = value) => {
     const field = panel.locator('.readout').and(panel.getByLabel(`${label} value`, { exact: true }));
     await field.dblclick();
     await field.fill(String(value));
     await field.press('Enter');
+    await page.waitForFunction(({ path, expected }) => {
+      const portal = window.verbRoom.store.state.document.portals[0];
+      return path.reduce((value, key) => value?.[key], portal) === expected;
+    }, { path, expected });
   };
-  await edit('X', 2);
-  await edit('Extra delay', 95);
-  await page.waitForFunction(() => window.verbRoom.store.state.document.portals[0].echo.delayMs === 95);
+  await edit('X', 2, ['positionM', 0]);
+  await edit('Extra delay', 95, ['echo', 'delayMs']);
   await pickOption(page, 'Portal Delay mode', 'Time');
-  await edit('Delay', 120);
-  await edit('Feedback', 54);
-  await page.waitForFunction(() => window.verbRoom.store.state.document.portals[0].echo.feedback === 0.54);
+  await page.waitForFunction(() => window.verbRoom.store.state.document.portals[0].echo.delayMode === 'time');
+  await edit('Delay', 120, ['echo', 'delayMs']);
+  await edit('Feedback', 54, ['echo', 'feedback'], 0.54);
   await panel.getByRole('slider', { name: 'Feedback', exact: true }).press('Shift+ArrowRight');
   await page.waitForFunction(() => {
     const p = window.verbRoom.store.state.document.portals[0];

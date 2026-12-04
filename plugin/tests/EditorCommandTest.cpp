@@ -1611,6 +1611,56 @@ static void testG4ModulationCommands(Rig& r) {
     check(r.send(R"({"op":"modulation.setRoutes","routes":[]})").ok && r.p.getModulationRoutes().empty(),
           "G4 modulation.setRoutes([]) clears routes");
 
+    // R060-A2: reference validation and source removal are part of the scene undo transaction.
+    {
+        const auto originalSources = r.p.getSources();
+        auto threeSources = originalSources;
+        threeSources.push_back(threeSources.back());
+        threeSources.back().name = "Reference";
+        threeSources.back().firstIn = 2;
+        r.p.setSources(threeSources);
+        const auto route = [](int object, const char* driver, const std::string& reference) {
+            return R"({"op":"modulation.addRoute","route":{"object":)" + std::to_string(object) +
+                R"(,"driver":")" + driver + '"' + reference +
+                R"(,"curve":{"inputRange":[0,15],"outputRange":[0,-12],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":"sourceGain"}})";
+        };
+        r.validateCommands = false;
+        check(!r.send(route(0, "sourceToSourceDistance", "")).ok &&
+              !r.send(route(0, "sourceToSourceDistance", R"(,"refObject":0)")).ok &&
+              !r.send(route(0, "sourceToSourceDistance", R"(,"refObject":31)")).ok &&
+              !r.send(route(0, "sourceToSourceDistance", R"(,"refObject":1.5)")).ok &&
+              !r.send(route(32, "angleOffAxis", "")).ok &&
+              !r.send(route(0, "heightAboveFloor", R"(,"refObject":1)")).ok,
+              "A2 rejects invalid reference fields, self references and Listener for off-axis");
+        r.validateCommands = true;
+        check(r.send(route(0, "sourceToSourceDistance", R"(,"refObject":2)")).ok &&
+              r.send(route(1, "angleOffAxis", "")).ok, "A2 accepts spatial route commands");
+        const auto initial = r.p.getModulationRoutes();
+        check(r.send(route(0, "directOcclusion", "")).ok &&
+              r.p.getModulationRoutes().back().driver == verbp::ModDriver::DirectOcclusion,
+              "A3 accepts direct occlusion for a source");
+        check(r.send(R"({"op":"history.undo"})").ok && r.p.getModulationRoutes() == initial,
+              "A3 direct occlusion edit is atomic for Undo");
+        r.validateCommands = false;
+        check(!r.send(route(32, "directOcclusion", "")).ok &&
+              !r.send(route(0, "directOcclusion", R"(,"refObject":1)")).ok,
+              "A3 native validator rejects Listener and a reference source for direct occlusion");
+        r.validateCommands = true;
+        check(r.send(R"({"op":"source.remove","index":1})").ok, "A2 removes source before the reference");
+        const auto shifted = r.p.getModulationRoutes();
+        check(shifted.size() == 1 && shifted[0].refObject == 1 && shifted[0].enabled,
+              "A2 shifts reference and drops routes driven by the deleted source");
+        check(r.send(R"({"op":"source.remove","index":1})").ok, "A2 removes reference source");
+        const auto missing = r.p.getModulationRoutes();
+        check(missing.size() == 1 && missing[0].refObject == -1 && !missing[0].enabled,
+              "A2 reference removal disables the route and clears refObject");
+        check(r.session().undo().ok && r.p.getModulationRoutes() == shifted &&
+              r.session().undo().ok && r.p.getModulationRoutes() == initial,
+              "A2 undo restores both the source list and the reference route");
+        r.send(R"({"op":"modulation.setRoutes","routes":[]})");
+        r.p.setSources(originalSources);
+    }
+
     // G7: backend command clamping to target legal range & atomic 1-step undo on target switch
     {
         const std::string outOfRangeGain = R"({"enabled":true,"object":0,"driver":"distanceToListener","curve":{"inputRange":[1,15],"outputRange":[20,20000],"invert":false,"clamp":true,"nodes":[{"x":0,"y":0,"smooth":false},{"x":1,"y":1,"smooth":false}]},"targetObject":-1,"target":"sourceGain","attackMs":15,"releaseMs":80})";
@@ -2268,6 +2318,31 @@ static void testP2PortalCommands(Rig& r) {
     }
     while (s.canUndo()) s.undo();
     check(r.p.getPortals().empty(), "P2 undoing everything leaves no portals");
+
+    {
+        const auto sendRoute = [&](const char* target, const char* address) {
+            return r.send((std::string(R"({"op":"modulation.setRoutes","routes":[{"object":32,"driver":"y","curve":{"inputRange":[0,6],"outputRange":[-6,-6],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":")")
+                + target + '"' + address + "}]}").c_str());
+        };
+        const auto created = r.send(R"({"op":"portal.create","id":1})");
+        check(created.ok && sendRoute("portalLevel", R"(,"portalId":1)").ok, "A4 portal route accepts a stable positive ID");
+        check(r.send(R"({"op":"portal.delete","id":1})").ok && r.p.getModulationRoutes().size() == 1 && r.p.getModulationRoutes()[0].portalId == 1,
+              "A4 deletion keeps the address to repair or undo");
+        const auto replacement = r.send(R"({"op":"portal.create"})");
+        check(replacement.ok && (int)ackDetails(replacement).getProperty("portalId", {}) == 2,
+              "A4 automatic create skips the highest deleted and reserved portal ID");
+        check(s.undo().ok && s.undo().ok && r.p.getPortals().size() == 1 && r.p.getPortals()[0].id == 1,
+              "A4 Undo restores the original portal address");
+        r.validateCommands = false; // The web schema rejects these before native dispatch.
+        check(!sendRoute("portalLevel", R"(,"outBus":1)").ok &&
+              !sendRoute("outBusLevel", R"(,"portalId":1)").ok &&
+              !sendRoute("outBusLevel", R"(,"outBus":0)").ok &&
+              !sendRoute("outBusLevel", R"(,"outBus":4,"targetObject":0)").ok,
+              "A4 native validation rejects mismatched fields and address bounds");
+        r.validateCommands = true;
+        check(sendRoute("outBusLevel", R"(,"outBus":4)").ok, "A4 Listener can target sparse Out 4");
+        while (s.canUndo()) s.undo();
+    }
 
     // ---- the bridge document: `portals` omitted when empty, otherwise schema-valid Portal objects
     {

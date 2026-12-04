@@ -318,13 +318,67 @@ Each route links a **Source object** (`Source 1..32` or **Listener**) and one of
 
   *Docked **Modulation** tab showing a **Distance to listener → Low-pass** route (`In 1–15 m`, `Out 20000–1400 Hz`), its transfer curve, and live telemetry readout.*
 
-- **14 drivers:** **Distance to listener**, **Distance to point** (with reference **X / Y / Z** fields), **Azimuth to listener** (relative to listener heading, ±180°), **Elevation angle**, world **X**, **Y**, **Z**, smoothed 3D **Speed**, signed **Radial speed** (away positive, toward negative), **Path position** (shown in ranges as **In (path 0–1)** = effective path progress 0..1 including Path LFO), **Distance to nearest wall**, and the zone drivers **In zone**, **Zone index** and **Distance to zone** (see [Trigger zones](#zones)).
-- **8 targets & safe range/curve switching:** Per-source **Source gain Δ** (`-60..+12 dB`), **Source low-pass** (`20..20000 Hz`), **Source high-pass** (`20..20000 Hz`), **Source low shelf** (`-12..+12 dB`), and **Source high shelf** (`-12..+12 dB`), targeting the same or another source via **Apply to**; global **Early level Δ** (`-60..+6 dB`), **Tail level Δ** (`-48..+12 dB`), and **Wet / dry mix Δ** (`-100..+100 %`). Multiple routes on the same target sum in dB / % (or log₂ octaves for LPF/HPF). Output ranges clamp automatically to each target's legal domain; switching **Target** atomically resets output range and resets the curve to linear defaults in one Undo step, while switching **Driver** resets `Input range` to that driver's defaults.
 - **Transfer curve, smoothing, and live readout:** Drag 2–8 nodes on the interactive curve graph (double-click empty plot or press **+ Node** to insert; **Del** or **− Node** removes; one drag gesture records a single undo step). Toggle **Smooth** per segment, edit numeric **Node X / Y**, **In / Out** ranges, **Invert**, **Clamp**, **Atk ms** (0–2000 ms), and **Rel ms** (0–5000 ms). The **Live telemetry** panel and moving crosshair below the curve show the real-time driver and output target values.
 
 ![Detached Modulation floating panel with two routes, 5-node curve, and live telemetry](images/manual/modulation-panel.png)
 
 *Detached floating Modulation panel showing two active routes, a 5-node curve, and live driver/target telemetry.*
+
+#### Drivers and targets
+
+The 18 drivers provide the values below. **In** lists the default mapping range, which you can edit.
+
+| Driver | Default In |
+|---|---|
+| Distance to listener | 1–15 m |
+| Distance to point (reference **X / Y / Z**) | 0–15 m |
+| Distance to nearest wall | 0–5 m |
+| Azimuth to listener (relative to listener heading) | −180…+180° |
+| Elevation angle | −45…+45° |
+| X position, Y position | −10…+10 m |
+| Z height (world Z) | 0–5 m |
+| Speed (smoothed 3D speed) | 0–10 m/s |
+| Radial speed (positive away, negative toward the listener) | −10…+10 m/s |
+| Path position (includes Path LFO) | 0–1 |
+| In zone, Zone index, Distance to zone ([Trigger zones](#zones)) | 0–1, 0–4, −1…+3 m |
+| Height above floor | 0–3 m |
+| Angle off-axis | 0–180° |
+| Source-to-source distance | 0–15 m |
+| Direct occlusion | 0–100% · 1 kHz |
+
+- **Height above floor** measures from the highest floor plate beneath the effective source or listener centre, or from Z = 0 if no plate applies. Raised ceilings are excluded. The distance is in metres before Size scaling.
+- **Angle off-axis** measures the 3D angle from the source's horizontal yaw axis to the listener. It is 0° on-axis and 180° behind the source, independent of the instrument profile's **Aim**. Select a source in **Object**.
+- **Source-to-source distance** measures the 3D distance between the two source centres before Size scaling. Pick another source under **Reference source**. The route needs a valid reference to run.
+- **Direct occlusion** measures energy lost from the direct path at 1 kHz. Select a source in **Object**. The reading typically lags by one or two processing segments and can take longer while the engine updates multiple points. Diffracted sound can remain audible at 100%.
+
+There are 11 audio targets plus **Host output only**. Use **Apply to** for targets that address an individual source.
+
+| Target | Output range | Scope |
+|---|---|---|
+| Source gain Δ | −60…+12 dB | Individual source |
+| Source low-pass, Source high-pass | 20–20,000 Hz | Individual source |
+| Source low shelf, Source high shelf | −12…+12 dB | Individual source |
+| Early level Δ | −60…+6 dB | Global |
+| Tail level Δ | −48…+12 dB | Global |
+| Wet / dry mix Δ | −100…+100% | Global |
+| Portal level Δ | −48…+48 dB | One portal or **All portals** |
+| Out bus level Δ | −60…+12 dB | **Out 1–4** |
+| Directivity amount | −100…0 percentage points | Individual source with an instrument profile |
+| Host output only | 0–1 | External modulation |
+
+- **Portal level Δ** scales the portal return. Routes set to **All portals** and routes addressed to the same portal add together. The resulting level, including the portal's base level, is clamped to −36…+12 dB.
+- **Out bus level Δ** scales the entire selected output, including wet, dry, LFE, portal return, and the held Freeze signal. Duck and Freeze processing stay at their current settings. With different levels per stem, summing the outputs gives a weighted sum. If a bus is disabled and its audio falls back to Out 1, the Out 1 level applies.
+- **Directivity amount** scales the source's original profile Amount. A resulting scale of 0% is omnidirectional, and 100% uses the original Amount. The target affects direct, diffracted and early sound. The tail and portal feed retain the base Amount. The target is available only for instrument profiles. With an unavailable audio target, a valid driver can still feed **Mod Out** and MIDI.
+- **Combining and editing routes.** Multiple routes addressing the same target add in dB, percent or percentage points, with LPF and HPF combined in log₂ octaves. Output ranges are clamped to each target's domain. Changing **Target** resets the output range and restores a linear curve in one Undo step. Changing **Driver** resets the input range to its default.
+
+#### Examples and compatibility
+
+- Map **Direct occlusion → Source low-pass** from 0–100% to 20,000–1,400 Hz to darken a source as its direct path becomes obstructed.
+- Use **Source-to-source distance → Source gain Δ** to fade a source as it moves away from the selected reference source.
+- Use **Height above floor → Tail level Δ** to vary the late field as an object moves above a floor plate.
+- Use **Out bus level Δ** to automate a motion-driven stem fade that includes both wet and dry audio.
+
+The released 0.5.3 plug-in skips a route with an unknown driver or target. Saving again in that version drops the skipped route, including its Mod Out and MIDI assignments. **Doppler amount** modulation is deferred.
 
 #### Path LFO
 

@@ -1,11 +1,11 @@
 import { clone, loadContract } from './contract.js';
 import { canonical } from './parameters.js';
 import { applyMutation, validateModel, updateEffective, updateHost, updateStemWarnings, reject, isDefaultAutomationRange, syncDescriptorsWithRange, expandRangeWithPoint, sanitiseAutomationRange } from './mock-model.js';
-import { computeModulationTelemetry, resolveModulatedPoseState, simulateMidiOut } from '../components/modulation-model.js';
+import { computeModulationTelemetry, resolveModulatedPoseState, simulateMidiOut, driverMeta, isGlobalTarget, hasValidReference } from '../components/modulation-model.js';
 import { computeZoneOccupancy } from '../state/trigger-zones.js';
 import { makeSyntheticEnergy } from '../viewport/energy-layer.js';
 import { mockClutterEvent, mockClutterSignature } from './mock-clutter.js';
-export const FIXTURES = ['default-physical', 'legacy-creative', 'small-room', 'large-hall', 'energy-result', 'error-resync', 'zones-creative', 'zones-midi-creative', 'rig-walk'];
+export const FIXTURES = ['default-physical', 'legacy-creative', 'small-room', 'large-hall', 'energy-result', 'error-resync', 'zones-creative', 'zones-midi-creative', 'spatial-routing', 'direct-occlusion', 'portal-out-targets', 'directivity-amount', 'rig-walk'];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const SOURCES_LAYOUT_KEY = 'verbroom.sourcesLayout';
 export async function createMockBridge(options = {}) {
@@ -195,6 +195,8 @@ export async function createMockBridge(options = {}) {
     state.capabilities.features = state.capabilities.features || {};
     state.capabilities.features['colours.source'] = { available: true, status: 'available' };
     state.capabilities.features['tail.motion'] = { available: true, status: 'available' };
+    state.capabilities.contractMinor = 3;
+    state.capabilities.features['modulation.spatialRouting'] = { available: true, status: 'available' };
     state.capabilities.features['ab.compare'] = { available: true, status: 'available' };
     state.limits = state.limits || {};
     state.limits.maxClutterUi = 100;
@@ -461,13 +463,14 @@ export async function createMockBridge(options = {}) {
           if (old.document.editorFlags.keepRouting) {
             state.document.sources = old.document.sources; state.document.output = old.document.output;
             const localN = old.document.sources.length;
-            const roomGlobalTargets = new Set(['earlyLevel', 'tailLevel', 'mix']);
+            const roomGlobalTargets = new Set(['earlyLevel', 'tailLevel', 'mix', 'portalLevel']);
+            const refOk = r => !driverMeta(r.driver).hasReference || hasValidReference(r, localN);
             const localRoutes = (old.document.modulation?.routes || []).filter(r =>
-              !roomGlobalTargets.has(r.target)
+              refOk(r) && !roomGlobalTargets.has(r.target)
               && (r.object === 32 || (r.object >= 0 && r.object < localN))
-              && (r.target === 'none' || (r.targetObject < 0 && r.object < localN) || (r.targetObject >= 0 && r.targetObject < localN)));
+              && (isGlobalTarget(r.target) || (r.targetObject < 0 && r.object < localN) || (r.targetObject >= 0 && r.targetObject < localN)));
             const presetGlobalRoutes = (state.document.modulation?.routes || []).filter(r =>
-              roomGlobalTargets.has(r.target) && (r.object === 32 || (r.object >= 0 && r.object < localN)));
+              refOk(r) && roomGlobalTargets.has(r.target) && (r.object === 32 || (r.object >= 0 && r.object < localN)));
             const mergedRoutes = [...localRoutes, ...presetGlobalRoutes].slice(0, 64);
             if (mergedRoutes.length) state.document.modulation = { routes: mergedRoutes };
             else delete state.document.modulation;
@@ -623,9 +626,14 @@ export async function createMockBridge(options = {}) {
             next.parameters.values = clone(tx.initial.parameters.values);
             for (const command of commands) applyMutation(next, command, tx.initial, materials);
           } else {
-            const command = op === 'portal.create' && !('id' in p)
-              ? { ...p, id: Math.max(nextPortalId, 1 + Math.max(0, ...(state.document.portals ?? []).map(portal => portal.id))) }
-              : p;
+            let command = p;
+            if (op === 'portal.create' && !('id' in p)) {
+              let id = Math.max(nextPortalId, 1 + Math.max(0, ...(state.document.portals ?? []).map(portal => portal.id)));
+              const reserved = new Set((state.document.modulation?.routes ?? [])
+                .filter(route => route.target === 'portalLevel').map(route => route.portalId));
+              while (reserved.has(id)) ++id;
+              command = { ...p, id };
+            }
             details = applyMutation(next, command, tx?.initial || state, materials);
             commands?.push(command);
           }

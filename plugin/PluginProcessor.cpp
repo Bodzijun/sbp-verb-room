@@ -166,10 +166,14 @@ juce::ValueTree modRoutesToValueTree(const std::vector<verbp::ModulationRoute>& 
         }
         rt.setProperty("targetObject", r.targetObject, nullptr);
         rt.setProperty("target", juce::String(verbp::modTargetName(r.target)), nullptr);
+        if (r.portalId > 0) rt.setProperty("portalId", r.portalId, nullptr);
+        if (r.outBus > 0) rt.setProperty("outBus", r.outBus, nullptr);
         if (r.hostOut > 0)
             rt.setProperty("hostOut", r.hostOut, nullptr);
         if (r.zoneId > 0)
             rt.setProperty("zoneId", r.zoneId, nullptr);
+        if (r.driver == verbp::ModDriver::SourceToSourceDistance && r.refObject >= 0)
+            rt.setProperty("refObject", r.refObject, nullptr);
         rt.setProperty("attackMs", fmtModDouble(r.attackMs), nullptr);
         rt.setProperty("releaseMs", fmtModDouble(r.releaseMs), nullptr);
         juce::ValueTree cv("Curve");
@@ -222,6 +226,12 @@ std::vector<verbp::ModulationRoute> modRoutesFromValueTree(const juce::ValueTree
         verbp::ModDriver drv{};
         if (!verbp::parseModDriver(rt.getProperty("driver", "").toString().toStdString(), drv)) continue;
         r.driver = drv;
+        if (drv == verbp::ModDriver::SourceToSourceDistance && rt.hasProperty("refObject")) {
+            const auto ref = rt.getProperty("refObject").toString();
+            const int index = ref.getIntValue();
+            if (index >= 0 && index < verbp::kModMaxSources && ref == juce::String(index))
+                r.refObject = index;
+        }
         if (rt.hasProperty("pointX")) r.pointX = parseModDouble(rt.getProperty("pointX"));
         if (rt.hasProperty("pointY")) r.pointY = parseModDouble(rt.getProperty("pointY"));
         if (rt.hasProperty("pointZ")) r.pointZ = parseModDouble(rt.getProperty("pointZ"));
@@ -229,6 +239,19 @@ std::vector<verbp::ModulationRoute> modRoutesFromValueTree(const juce::ValueTree
         verbp::ModTarget tgt{};
         if (!verbp::parseModTarget(rt.getProperty("target", "").toString().toStdString(), tgt)) continue;
         r.target = tgt;
+        const auto parseAddress = [&](const char* key, int min, int max, int& address) {
+            if (!rt.hasProperty(key)) return true;
+            const auto text = rt.getProperty(key).toString();
+            address = text.getIntValue();
+            return address >= min && address <= max && text == juce::String(address);
+        };
+        if (tgt == verbp::ModTarget::PortalLevel) {
+            if (!parseAddress("portalId", 0, verb::kMaxPortalId, r.portalId)) continue;
+            r.curve.outputMax = 0.0;
+        } else if (tgt == verbp::ModTarget::OutBusLevel) {
+            if (!parseAddress("outBus", 1, verbp::kModOutBusCount, r.outBus)) continue;
+            r.curve.outputMax = 0.0;
+        }
         if (rt.hasProperty("hostOut")) r.hostOut = (int)rt.getProperty("hostOut", 0);
         if (rt.hasProperty("zoneId")) r.zoneId = (int)rt.getProperty("zoneId", 0);
         if (rt.hasProperty("attackMs")) r.attackMs = parseModDouble(rt.getProperty("attackMs"));
@@ -582,7 +605,7 @@ void VerbProcessor::emitRouteMidi(const verbp::ModRouteSet& set, const float* ra
         x.active = running && r.enabled && modProc->routeWasActive[(size_t)i];
         x.norm = modProc->routeNormState[(size_t)i];
         x.raw = raw ? (double)raw[i] : 0.0;
-        x.identity = (uint32_t)r.object | ((uint32_t)r.driver << 6) | ((uint32_t)r.zoneId << 11) | ((uint32_t)(r.enabled ? 1 : 0) << 20);
+        x.identity = verbp::modRouteMidiIdentity(r);
     }
     midiGen->process(in.data(), count, periodStart, len, sampleRate, [&](const verbp::ModMidiEvent& ev) noexcept { addMidiEvent(midi, ev); });
 }
@@ -932,6 +955,18 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     }
     // V04c: a seek / loop / gap / new engine re-evaluates zone occupancy from the pose (no sweep from a stale position).
     bool zoneReset = newEngine || gapJump || transportJump;
+    b.rtOverlaysNeedReset |= zoneReset;
+    static_assert(kStemBusCount == verbp::kModOutBusCount);
+    if (zoneReset) modProc->resetLevelRoutes();
+    for (int bus = 0; bus < kStemBusCount; ++bus) {
+        auto& ramp = b.outLevelRamp[(size_t)bus];
+        if (zoneReset) {
+            ramp.setCurrentAndTargetValue(1.f);
+            ramp.reset(sampleRate, 0.020);
+        } else if (!(busMask & (1u << bus))) {
+            ramp.setCurrentAndTargetValue(1.f);
+        }
+    }
     const verbp::TriggerZoneTracker* zoneTrk = haveZones ? zoneTracker.get() : nullptr;
     const float makeupGain = juce::Decibels::decibelsToGain(makeupParam->load(std::memory_order_relaxed));
     const float outGain = juce::Decibels::decibelsToGain(gainParam->load(std::memory_order_relaxed));
@@ -940,7 +975,48 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     // stop, seek/loop/gap, new engine, (re)prepare/releaseResources, state load and leaving Creative release every
     // held note at sample 0 of this block; the routes then re-evaluate from the current pose.
     bool anyMidiRoute = false;
-    for (int i = 0; i < modSet.count && i < verbp::kMaxModRoutes; ++i) anyMidiRoute |= modSet.routes[(size_t)i].midi.enabled();
+    uint32_t occlusionSources = 0;
+    for (int i = 0; i < modSet.count && i < verbp::kMaxModRoutes; ++i) {
+        const auto& route = modSet.routes[(size_t)i];
+        anyMidiRoute |= route.midi.enabled();
+        if (creative && route.enabled && route.driver == verbp::ModDriver::DirectOcclusion &&
+            route.object >= 0 && route.object < NS)
+            occlusionSources |= uint32_t{1} << route.object;
+    }
+    static_assert(verbp::kMaxPoints <= verb::Engine::kDirectOcclusionPoints);
+    uint64_t occlusionPoints = 0;
+    if (occlusionSources) {
+        for (int s = 0; s < NS; ++s) {
+            if (!(occlusionSources & (uint32_t{1} << s))) continue;
+            const int start = b.pointStart[(size_t)s], count = b.pointCount[(size_t)s];
+            for (int p = start; p < start + count; ++p) occlusionPoints |= uint64_t{1} << p;
+        }
+    }
+    e.requestDirectOcclusion(occlusionPoints, newEngine || transportJump || gapJump);
+    verbp::DirectOcclusionInputs occlusion;
+    const auto readOcclusion = [&]() -> const verbp::DirectOcclusionInputs* {
+        if (!occlusionPoints) return nullptr;
+        const auto* snapshot = e.directOcclusionSnapshot();
+        if (!snapshot) return nullptr;
+        occlusion.valid = 0;
+        for (int s = 0; s < NS; ++s) {
+            const auto bit = uint32_t{1} << s;
+            if (!(occlusionSources & bit)) continue;
+            const int start = b.pointStart[(size_t)s], count = b.pointCount[(size_t)s];
+            double sumT2 = 0.0;
+            int pairs = 0;
+            for (int p = start; p < start + count; ++p) {
+                const auto& sample = (*snapshot)[(size_t)p];
+                if (!sample.valid) { pairs = 0; break; }
+                sumT2 += sample.sumT2;
+                pairs += sample.receiverCount;
+            }
+            if (pairs == 0) continue;
+            occlusion.percent[(size_t)s] = 100.0 * (1.0 - std::clamp(sumT2 / pairs, 0.0, 1.0));
+            occlusion.valid |= bit;
+        }
+        return &occlusion;
+    };
     const bool midiRunning = creative && (!phPresent || phPlaying);
     {
         const bool releaseReq = midiReleaseRequest.exchange(false, std::memory_order_acq_rel);
@@ -992,7 +1068,9 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     }
     bool hasAudioModRoute = false;
     for (int i = 0; i < modSet.count && i < verbp::kMaxModRoutes; ++i) {
-        if (modSet.routes[(size_t)i].target != verbp::ModTarget::None) {
+        const auto target = modSet.routes[(size_t)i].target;
+        if (target != verbp::ModTarget::None && !verbp::modTargetIsAddressed(target)
+            && target != verbp::ModTarget::DirectivityAmount) {
             hasAudioModRoute = true;
             break;
         }
@@ -1005,7 +1083,10 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     const bool needModEval = useModPath
                           || (hasAnyModFeature && (creative || modProc->currentCreativeBlend() > 1e-6))
                           || modProc->hasPendingHostFade();
+    verbp::GlobalModState globMod{};
+    std::array<verbp::SourceModState, verbp::kModMaxSources> srcMod{};
     if (!needModEval) {
+        modProc->resetLevelRoutes();
         modProc->creativeBlend = creative ? 1.0 : 0.0;
         modProc->snapped = false;
         modProc->prevSegGainValid = false;
@@ -1177,6 +1258,8 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                 }
             }
         // ---- engine, in segments of 128 samples with gliding positions ----
+        std::array<int, kStemBusCount> outLevelStart, outLevelEnd{};
+        outLevelStart.fill(m);
         for (int off = 0; off < m; off += 128) {
             const int len = std::min(128, m - off);
             const double t = (double)(done + off + len) / n;
@@ -1299,9 +1382,7 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                         }
                         lastSegAz[o] = segPoses[o][3];
                     }
-                    std::array<verbp::SourceModState, verbp::kModMaxSources> srcMod{};
-                    verbp::GlobalModState globMod{};
-                    modProc->evaluateSegment(modSet, NS, segPoses, segU, objJumped, wallSnap, creative, blend, len, sampleRate, srcMod, globMod, segModRaw, segModValue, segModActive, segHostOutNorm, zoneTrk);
+                    modProc->evaluateSegment(modSet, NS, segPoses, segU, objJumped, wallSnap, creative, blend, len, sampleRate, srcMod, globMod, segModRaw, segModValue, segModActive, segHostOutNorm, zoneTrk, readOcclusion());
                     if (anyMidiRoute || midiGen->anyHeld()) emitRouteMidi(modSet, segModRaw, midiRunning, done + off, len, sampleRate, midi);
                     modProc->snapped = false;
                 }
@@ -1415,9 +1496,7 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                     zoneReset = false;
                 }
 
-                std::array<verbp::SourceModState, verbp::kModMaxSources> srcMod{};
-                verbp::GlobalModState globMod{};
-                modProc->evaluateSegment(modSet, NS, segPoses, segU, objJumped, wallSnap, creative, blend, len, sampleRate, srcMod, globMod, segModRaw, segModValue, segModActive, segHostOutNorm, zoneTrk);
+                modProc->evaluateSegment(modSet, NS, segPoses, segU, objJumped, wallSnap, creative, blend, len, sampleRate, srcMod, globMod, segModRaw, segModValue, segModActive, segHostOutNorm, zoneTrk, readOcclusion());
                 if (anyMidiRoute || midiGen->anyHeld()) emitRouteMidi(modSet, segModRaw, midiRunning, done + off, len, sampleRate, midi);
 
                 float targetSegGain[verbp::kMaxSources] = {};
@@ -1529,7 +1608,35 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
             for (int r = 0; r < groups * R; ++r) op[r] = b.out[(size_t)r].data() + off;
             e.acknowledgePoseScale(appliedSize/b.constructionSize);
             e.recordPassAudio(passPlaying);
-            e.process(ip, op, len, b.detector.data()+off);
+            verb::DirectivityAmountOverlay directivity;
+            if (globMod.hasDirectivityDelta) {
+                static_assert(verbp::kModMaxPoints <= verb::DirectivityAmountOverlay::maxPoints);
+                for (int s = 0; s < NS; ++s) {
+                    const double delta = srcMod[(size_t)s].directivityDeltaPp;
+                    if (delta == 0.0) continue;
+                    const double q = std::clamp(100.0 + delta, 0.0, 100.0) / 100.0;
+                    for (int point = b.pointStart[s]; point < b.pointStart[s] + b.pointCount[s]; ++point) {
+                        directivity.points |= std::uint64_t{1} << point;
+                        directivity.amount[(size_t)point] = q;
+                    }
+                }
+            }
+            e.process(ip, op, len, b.detector.data()+off, globMod.portalAllDb,
+                      globMod.portalLevels.data(), globMod.portalLevelCount, b.rtOverlaysNeedReset,
+                      directivity.points ? &directivity : nullptr);
+            b.rtOverlaysNeedReset = false;
+            for (int slot = 0; slot < activeCount; ++slot) {
+                const auto bus = (size_t)activeBuses[(size_t)slot];
+                const double db = std::clamp(globMod.outBusDb[bus], -60.0, 12.0);
+                auto& ramp = b.outLevelRamp[bus];
+                ramp.setTargetValue(db == 0.0 ? 1.f : (float)std::pow(10.0, db / 20.0));
+                if (!ramp.isSmoothing() && ramp.getCurrentValue() == 1.f) continue;
+                auto* envelope = b.outLevelEnvelope[bus].data();
+                if (outLevelStart[bus] == m) outLevelStart[bus] = off;
+                else std::fill(envelope + outLevelEnd[bus], envelope + off, 1.f);
+                for (int i = 0; i < len; ++i) envelope[off + i] = ramp.getNextValue();
+                outLevelEnd[bus] = off + len;
+            }
             duckReduction.store(e.duckReductionDb(),std::memory_order_relaxed);
         }
         const auto dryMixAt = [&](int i, float t) {
@@ -1615,6 +1722,11 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                 juce::FloatVectorOperations::multiply(d, makeupGain, m);
                 if (format != 0 && ch < ambisonicChannels)
                     juce::FloatVectorOperations::multiply(d, ambisonics.gain(ch), m);
+                const auto bus = (size_t)activeBuses[(size_t)slot];
+                const int start = outLevelStart[bus];
+                const int count = outLevelEnd[bus] - start;
+                if (count > 0)
+                    juce::FloatVectorOperations::multiply(d + start, b.outLevelEnvelope[bus].data() + start, count);
             }
         }
         auto& transition = stemTransition;
@@ -1665,6 +1777,17 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
             modLiveRaw[(size_t)i].store(segModRaw[(size_t)i], std::memory_order_relaxed);
             modLiveValue[(size_t)i].store(segModValue[(size_t)i], std::memory_order_relaxed);
             modLiveActive[(size_t)i].store(segModActive[(size_t)i], std::memory_order_relaxed);
+            const auto& route = modSet.routes[(size_t)i];
+            bool unavailable = route.target == verbp::ModTarget::PortalLevel
+                ? !e.portalLevelAvailable(route.portalId)
+                : route.target == verbp::ModTarget::OutBusLevel &&
+                    (route.outBus == 0 || !(busMask & (1u << (route.outBus - 1))));
+            if (route.target == verbp::ModTarget::DirectivityAmount) {
+                const int source = route.targetObject >= 0 ? route.targetObject : route.object;
+                unavailable = source < 0 || source >= NS || b.pointCount[source] == 0
+                    || !e.directivityAmountAvailable(b.pointStart[source]);
+            }
+            modLiveTargetUnavailable[(size_t)i].store(unavailable, std::memory_order_relaxed);
         }
         modLiveCount.store(nRoutes, std::memory_order_relaxed);
         modLiveGen.store(modSet.generation, std::memory_order_release);
@@ -3900,6 +4023,7 @@ void VerbProcessor::run() {
             nb->out.assign((size_t)(ec.groups * nb->R), std::vector<float>((size_t)nb->maxBlock, 0.f));
             nb->detector.assign((size_t)nb->maxBlock,0.f);
             nb->dry.resize((size_t)verbp::kMaxInputChannels * nb->maxBlock);
+            for (auto& envelope : nb->outLevelEnvelope) envelope.resize((size_t)nb->maxBlock);
             nb->dryRouteBlend.resize((size_t)nb->maxBlock);
             nb->dryRoutes.reserve(cfg.size());
             for (const auto& source : cfg) {
@@ -4305,13 +4429,13 @@ bool VerbProcessor::loadRoomPresetText(const juce::String& text, juce::String& e
                 const bool tgtOk = verbp::modTargetIsGlobal(r.target)
                                 || (r.targetObject < 0 && r.object < localSourcesCount)
                                 || (r.targetObject >= 0 && r.targetObject < localSourcesCount);
-                if (objOk && tgtOk) merged.push_back(r);
+                if (objOk && tgtOk && verbp::modReferenceValid(r, localSourcesCount)) merged.push_back(r);
             }
             for (const auto& r : presetMod) {
                 if ((int)merged.size() >= verbp::kMaxModRoutes) break;
                 if (!verbp::modTargetIsRoomGlobal(r.target)) continue;
                 const bool objOk = (r.object == verbp::kListener) || (r.object >= 0 && r.object < localSourcesCount);
-                if (objOk) merged.push_back(r);
+                if (objOk && verbp::modReferenceValid(r, localSourcesCount)) merged.push_back(r);
             }
             st.removeChild(st.getChildWithName("Modulation"), nullptr);
             if (!merged.empty()) st.appendChild(modRoutesToValueTree(merged), nullptr);
@@ -4766,6 +4890,7 @@ bool VerbProcessor::webModTelemetry(ModLiveSample* out, int maxCount, int& outCo
             out[i].raw = modLiveRaw[(size_t)i].load(std::memory_order_relaxed);
             out[i].value = modLiveValue[(size_t)i].load(std::memory_order_relaxed);
             out[i].active = modLiveActive[(size_t)i].load(std::memory_order_relaxed) != 0;
+            out[i].audioTargetAvailable = !modLiveTargetUnavailable[(size_t)i].load(std::memory_order_relaxed);
         } else {
             out[i] = ModLiveSample{};
         }

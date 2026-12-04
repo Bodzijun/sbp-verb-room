@@ -257,9 +257,10 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "raw": { "type": "number" },
+                  "raw": { "type": "number", "description": "Driver value before curve mapping. Spatial drivers use scene metres, degrees, or percent of direct energy lost at 1 kHz. An invalid driver reports 0." },
                   "value": { "type": "number" },
-                  "active": { "type": "boolean" },
+                  "audioTargetAvailable": { "type": "boolean", "description": "False when the audio target is unavailable, for example when the source has no instrument profile. Mod Out and MIDI can remain active." },
+                  "active": { "type": "boolean", "description": "Whether this route is active in Creative mode. A spatial route with an invalid driver pose or reference or an unavailable direct occlusion solve is inactive." },
                   "midi": {
                     "type": "object",
                     "description": "V04e: MIDI out indicator of this route, present once it has sent something: send counter + last message [status, data1, data2].",

@@ -364,6 +364,7 @@ public:
         float raw = 0.f;
         float value = 0.f;
         bool active = false;
+        bool audioTargetAvailable = true;
     };
     // V04e: last MIDI message sent by route i (status | d1 << 8 | d2 << 16 | 1 << 24 when valid) and the send counter.
     uint32_t webMidiLastMessage(int route) const noexcept { return route >= 0 && route < verbp::kMaxModRoutes ? midiLiveMsg[(size_t)route].load(std::memory_order_relaxed) : 0u; }
@@ -450,6 +451,9 @@ private:
         std::vector<int> sourceGroup;
         std::vector<float> dry;                   // [active bus][host channel][sample]
         std::vector<std::vector<DryFoldRoute>> dryRoutes;
+        std::array<std::vector<float>, kStemBusCount> outLevelEnvelope;
+        std::array<juce::SmoothedValue<float>, kStemBusCount> outLevelRamp;
+        bool rtOverlaysNeedReset = false;
         std::vector<float> dryRouteBlend;          // sample weights during a routing crossfade
         int dryFoldWidth = 0;
         std::vector<std::vector<float>> lfe;       // summed LFE inputs per engine group
@@ -607,6 +611,7 @@ private:
     std::array<std::atomic<float>, verbp::kMaxModRoutes> modLiveRaw{};
     std::array<std::atomic<float>, verbp::kMaxModRoutes> modLiveValue{};
     std::array<std::atomic<uint8_t>, verbp::kMaxModRoutes> modLiveActive{};
+    std::array<std::atomic<bool>, verbp::kMaxModRoutes> modLiveTargetUnavailable{};
     std::atomic<int> modLiveCount{0};
     std::atomic<uint64_t> modLiveGen{0};
     // V04e: MIDI out generator (audio thread only) + release request from other threads (state load, releaseResources).

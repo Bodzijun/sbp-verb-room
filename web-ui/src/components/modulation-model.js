@@ -1,5 +1,5 @@
-import { evaluatePath, evaluateAzimuthKeys, pathGroupDriver, pathId, pathYaw, remainder360 } from '../viewport/movement-path.js';
-import { zoneDriverRaw } from '../state/trigger-zones.js';
+import { evaluatePath, evaluateAzimuthKeys, pathGroupDriver, pathId, pathYaw, remainder360, followerPose, isFollower } from '../viewport/movement-path.js';
+import { zoneDriverRaw, planSignedDistance } from '../state/trigger-zones.js';
 
 export const MOD_MAX_ROUTES = 64;
 export const MOD_MAX_HOST_OUTS = 16;
@@ -21,7 +21,11 @@ export const MOD_DRIVERS = [
   // V04c trigger-zone drivers (Creative only, like every route). zoneId names the zone; Zone index needs none.
   { id: 'inZone', label: 'In zone', unit: '', inLabel: 'In (0 out – 1 in)', defaultIn: [0, 1], step: 0.01, hasZone: true, desc: '1 inside the zone, 0 outside; a soft edge fades 0→1 over the edge width. Exit uses the zone hysteresis.' },
   { id: 'zoneIndex', label: 'Zone index', unit: '', inLabel: 'In (zone number)', defaultIn: [0, 4], step: 1, desc: '0 outside every zone, otherwise the number (list order) of the first enabled zone containing the object' },
-  { id: 'distanceToZone', label: 'Distance to zone', unit: 'm', defaultIn: [-1, 3], step: 0.1, hasZone: true, desc: 'Signed distance to the zone: negative inside, positive outside (1000 m when the zone is missing or disabled)' }
+  { id: 'distanceToZone', label: 'Distance to zone', unit: 'm', defaultIn: [-1, 3], step: 0.1, hasZone: true, desc: 'Signed distance to the zone: negative inside, positive outside (1000 m when the zone is missing or disabled)' },
+  { id: 'heightAboveFloor', label: 'Height above floor', unit: 'm', defaultIn: [0, 3], step: 0.1, spatial: true, desc: 'Height above the highest floor plate under the object, or above Z = 0. Ceiling plates are excluded. Metres before Size scaling.' },
+  { id: 'directOcclusion', label: 'Direct occlusion', unit: '% · 1 kHz', defaultIn: [0, 100], step: 1, spatial: true, requiresSource: true, requiresEngine: true, desc: 'Energy lost from the direct path at 1 kHz. Updates after the engine solves the geometry, so the reading can lag movement. Diffracted sound around an obstacle can still be audible at 100%.' },
+  { id: 'angleOffAxis', label: 'Angle off-axis', unit: '°', defaultIn: [0, 180], step: 1, spatial: true, requiresSource: true, desc: '3D angle from the source heading to the listener. The axis is horizontal and independent of profile Aim.' },
+  { id: 'sourceToSourceDistance', label: 'Source-to-source distance', unit: 'm', defaultIn: [0, 15], step: 0.1, spatial: true, requiresSource: true, hasReference: true, desc: '3D distance between the two source centres in metres before Size scaling.' }
 ];
 export const zoneDriver = id => !!DRIVER_MAP.get(id)?.hasZone;
 
@@ -34,6 +38,9 @@ export const MOD_TARGETS = [
   { id: 'earlyLevel', label: 'Early level Δ', shortLabel: 'Early level Δ', unit: 'dB', min: -60, max: 6, defaultOut: [0, -6], step: 0.5, global: true },
   { id: 'tailLevel', label: 'Tail level Δ', shortLabel: 'Tail level Δ', unit: 'dB', min: -48, max: 12, defaultOut: [0, -6], step: 0.5, global: true },
   { id: 'mix', label: 'Wet / dry mix Δ', shortLabel: 'Mix Δ', unit: '%', min: -100, max: 100, defaultOut: [0, -25], step: 1, global: true },
+  { id: 'portalLevel', label: 'Portal level Δ', shortLabel: 'Portal level Δ', unit: 'dB', min: -48, max: 48, defaultOut: [0, 0], step: 0.5, global: true, spatial: true },
+  { id: 'directivityAmount', label: 'Directivity amount', shortLabel: 'Directivity amount', unit: 'pp', min: -100, max: 0, defaultOut: [0, 0], step: 1, global: false, spatial: true, desc: '0% omni, 100% original profile Amount. Affects direct, diffracted and early sound. The tail and Portal feed stay at their base settings.' },
+  { id: 'outBusLevel', label: 'Out bus level Δ', shortLabel: 'Out bus level Δ', unit: 'dB', min: -60, max: 12, defaultOut: [0, 0], step: 0.5, global: true, spatial: true, desc: 'Out bus level Δ scales wet, dry, LFE, Portal return and held Freeze audio.' },
   { id: 'none', label: 'Host output only', shortLabel: 'Host out', unit: '', min: 0, max: 1, defaultOut: [0, 1], step: 0.01, global: true, hostOnly: true }
 ];
 
@@ -41,7 +48,48 @@ export const DRIVER_MAP = new Map(MOD_DRIVERS.map(d => [d.id, d]));
 export const TARGET_MAP = new Map(MOD_TARGETS.map(t => [t.id, t]));
 export const driverMeta = id => DRIVER_MAP.get(id) || MOD_DRIVERS[0];
 export const targetMeta = id => TARGET_MAP.get(id) || MOD_TARGETS[0];
+export const hasSpatialRouting = state => state?.capabilities?.features?.['modulation.spatialRouting']?.available === true;
+export const supportsModRoute = (state, route) => hasSpatialRouting(state) || !(driverMeta(route?.driver).spatial || targetMeta(route?.target).spatial);
+export const hasValidReference = (route, numSources) => Number.isInteger(route.refObject) &&
+  route.refObject >= 0 && route.refObject < numSources && route.refObject !== route.object;
 export const isGlobalTarget = id => !!targetMeta(id).global;
+
+const portalTargetLabel = (portal, index) =>
+  `${index + 1}. ${portal.name || 'Echo Portal'}${portal.enabled === false ? ' (Disabled)' : ''}`;
+const stemEnabled = (state, bus) => state?.host?.stemBuses?.[bus - 1] ?? bus === 1;
+
+export function audioTargetOptions(state, route) {
+  if (route.target === 'portalLevel') {
+    const portals = state?.document?.portals ?? [];
+    const options = [[0, 'All portals'], ...portals.map((portal, i) => [portal.id, portalTargetLabel(portal, i)])];
+    if (route.portalId && !portals.some(portal => portal.id === route.portalId))
+      options.push([route.portalId, `Missing portal #${route.portalId}`]);
+    return options;
+  }
+  if (route.target === 'outBusLevel') {
+    return [[0, 'Unassigned'], ...Array.from({ length: 4 }, (_, i) => {
+      const bus = i + 1;
+      return [bus, `Out ${bus}${stemEnabled(state, bus) ? '' : ' (Disabled in host)'}`];
+    })];
+  }
+  return null;
+}
+
+export function audioTargetAvailable(state, route) {
+  if (route?.target === 'directivityAmount') {
+    const source = state?.document?.sources?.[route.targetObject >= 0 ? route.targetObject : route.object];
+    return Boolean(source?.instrument && source.instrument !== 'none' && !source.directivityWarning);
+  }
+  if (route?.target === 'portalLevel') {
+    return (state?.document?.portals ?? []).some(portal =>
+      portal.enabled !== false && (!route.portalId || portal.id === route.portalId));
+  }
+  return route?.target !== 'outBusLevel' || (!!route.outBus && stemEnabled(state, route.outBus));
+}
+
+export function audioTargetLabel(state, route) {
+  return audioTargetOptions(state, route)?.find(([id]) => id === (route.portalId || route.outBus || 0))?.[1];
+}
 
 export const LFO_SHAPES = [
   { id: 'sine', label: 'Sine' },
@@ -289,6 +337,8 @@ export function normalizeRoute(raw, numSources = 32) {
         }
       : {}),
     ...(dm.hasZone ? { zoneId: zoneId || 1 } : {}),
+    ...(dm.hasReference && Number.isInteger(r.refObject) && r.refObject >= 0 && r.refObject < 32
+      ? { refObject: r.refObject } : {}),
     curve: {
       inputRange: [inMin, inMax],
       outputRange: [outMin, outMax],
@@ -298,6 +348,10 @@ export function normalizeRoute(raw, numSources = 32) {
     },
     targetObject,
     target,
+    ...(target === 'portalLevel' && Number.isInteger(r.portalId) && r.portalId >= 1 && r.portalId <= 999999999
+      ? { portalId: r.portalId } : {}),
+    ...(target === 'outBusLevel' && Number.isInteger(r.outBus) && r.outBus >= 1 && r.outBus <= 4
+      ? { outBus: r.outBus } : {}),
     ...(hostOut > 0 ? { hostOut } : {}),
     attackMs: clampFin(Number(r.attackMs), 0, 2000, 15),
     releaseMs: clampFin(Number(r.releaseMs), 0, 5000, 80)
@@ -351,13 +405,20 @@ export function describeMidiMessage(last) {
 export function simulateMidiOut(routes, wire, mem) {
   const out = [];
   for (let i = 0; i < routes.length; i++) {
-    const m = normalizeMidiOut(routes[i]?.midi);
+    const r = routes[i];
+    const m = normalizeMidiOut(r.midi);
     const st = mem[i] || (mem[i] = { key: '', gate: false, primed: false, index: 0, cc: -1, count: 0, last: null });
-    const key = m ? `${m.mode}/${m.channel}/${m.number}` : '';
-    if (key !== st.key) Object.assign(st, { key, gate: false, primed: false, index: 0, cc: -1 });
+    const key = m ? `${m.mode}/${m.channel}/${m.number}/${r.object}/${r.driver}/${r.zoneId ?? 0}/${r.enabled}/${r.refObject ?? -1}` : '';
+    const send = msg => { st.last = msg; st.count++; };
+    if (key !== st.key) {
+      const previous = st.config;
+      if (previous?.mode === 'gate' && st.gate) send([0x80 | (previous.channel - 1), previous.number, 0]);
+      if (previous?.mode === 'index' && st.index > 0 && previous.number + st.index - 1 <= 127)
+        send([0x80 | (previous.channel - 1), previous.number + st.index - 1, 0]);
+      Object.assign(st, { key, config: m, gate: false, primed: false, index: 0, cc: -1 });
+    }
     if (!m) { out.push(null); continue; }
     const w = wire[i] || {}, ch = m.channel - 1;
-    const send = msg => { st.last = msg; st.count++; };
     if (!w.active) { if (st.gate && m.mode === 'gate') send([0x80 | ch, m.number, 0]); if (st.index > 0 && m.mode === 'index') send([0x80 | ch, m.number + st.index - 1, 0]); Object.assign(st, { gate: false, primed: false, index: 0, cc: -1 }); out.push(st.count ? { count: st.count, last: st.last } : null); continue; }
     const v = Math.max(0, Math.min(1, Number(w.norm) || 0)), vel = m.velocityFromValue ? Math.round(1 + v * 126) : m.velocity;
     if (m.mode === 'gate' || m.mode === 'trigger') {
@@ -514,7 +575,7 @@ export function distanceToWallSegments(scene, px, py, pz) {
   return best >= 1e11 ? 0 : best;
 }
 
-export function resolveModulatedPoseState(state, tSec = 0, { includeLfo = true } = {}) {
+export function resolveModulatedPoseState(state, tSec = 0, { includeLfo = true, includeFollowers = false } = {}) {
   const values = { ...(state?.parameters?.values || {}) };
   const paths = state?.document?.paths || [];
   const ns = state?.document?.sources?.length ?? 0;
@@ -526,6 +587,16 @@ export function resolveModulatedPoseState(state, tSec = 0, { includeLfo = true }
 
   const evalObjAt = (o, timeSec) => {
     const p = paths[o];
+    if (includeFollowers && p?.enabled && isFollower(p) && p.follow.target < ns) {
+      const target = paths[p.follow.target];
+      const driver = pathGroupDriver(paths, p.follow.target);
+      const uBase = values[pathId(driver)] ?? 0;
+      const lfo = paths[driver]?.lfo;
+      const u = creative && includeLfo ? applyPathLfo(lfo, uBase, timeSec, !!target?.closed) : uBase;
+      const scene = state.document?.scene;
+      const follower = followerPose(paths, o, u, 0, scene?.heightM ?? 30, scene);
+      if (follower) return { u, pos: follower.pos, followerYaw: follower.yaw };
+    }
     if (!p?.enabled || (p.points?.length ?? 0) < 2) {
       const pre = prefix(o);
       return {
@@ -550,8 +621,8 @@ export function resolveModulatedPoseState(state, tSec = 0, { includeLfo = true }
     values[pre + 'x'] = cur.pos[0];
     values[pre + 'y'] = cur.pos[1];
     values[pre + 'z'] = cur.pos[2];
-    if (p?.enabled && (p.points?.length ?? 0) >= 2) {
-      if (p.orient && !p.lookAt) values[pre + 'az'] = (values[pre + 'az'] ?? 0) + pathYaw(p, cur.u) + (p.orientOffset || 0);
+    if (p?.enabled && ((p.points?.length ?? 0) >= 2 || cur.followerYaw !== undefined)) {
+      if (p.orient && !p.lookAt) values[pre + 'az'] = (values[pre + 'az'] ?? 0) + (cur.followerYaw ?? pathYaw(p, cur.u)) + (p.orientOffset || 0);
       else if (!p.lookAt && Array.isArray(p.azKeys) && p.azKeys.length > 0) {
         const keyAz = evaluateAzimuthKeys(p.azKeys, cur.u);
         if (keyAz !== null) values[pre + 'az'] = keyAz;
@@ -589,14 +660,42 @@ export function previewRouteDriverRaw(state, route, tSec = 0, poseCache = null, 
   if (!state || !route) return 0;
   const ns = state.document?.sources?.length ?? 0;
   const o = route.object;
-  if (o < 0 || (o >= ns && o !== 32)) return 0;
-  const pose = poseCache || resolveModulatedPoseState(state, tSec, { includeLfo: true });
+  const dm = driverMeta(route.driver);
+  if (o < 0 || (o >= ns && o !== 32)) return dm.spatial ? null : 0;
+  if (dm.requiresSource && o === 32) return null;
+  const pose = poseCache || resolveModulatedPoseState(state, tSec, { includeFollowers: dm.spatial });
   const v = pose.values;
   const pre = o === 32 ? 'l' : `s${o + 1}`;
   const ox = v[pre + 'x'] ?? 0, oy = v[pre + 'y'] ?? 0, oz = v[pre + 'z'] ?? 0;
   const lx = v.lx ?? 0, ly = v.ly ?? 0, lz = v.lz ?? 0, lyaw = v.laz ?? 0;
 
+  if (dm.spatial && ![ox, oy, oz].every(Number.isFinite)) return null;
+
   switch (route.driver) {
+  case 'heightAboveFloor': {
+    let floor = 0;
+    for (const { heightM, vertices } of state.document?.scene?.floorZones || []) {
+      if (heightM > floor && heightM <= oz + 1e-7 && vertices?.length >= 3 &&
+          planSignedDistance([ox, oy], vertices) < 1e-7) floor = heightM;
+    }
+    return Math.max(0, oz - floor);
+  }
+  case 'directOcclusion': return null; // Requires a live engine solve.
+  case 'angleOffAxis': {
+    const yaw = (v[pre + 'az'] ?? 0) * Math.PI / 180;
+    if (![lx, ly, lz, yaw].every(Number.isFinite)) return null;
+    const dx = lx - ox, dy = ly - oy;
+    const distance = Math.hypot(dx, dy, lz - oz);
+    if (distance < 1e-6) return 0;
+    const projection = dx * Math.cos(yaw) + dy * Math.sin(yaw);
+    return Math.acos(Math.max(-1, Math.min(1, projection / distance))) * 180 / Math.PI;
+  }
+  case 'sourceToSourceDistance': {
+    if (!hasValidReference(route, ns)) return null;
+    const ref = `s${route.refObject + 1}`;
+    const xyz = ['x', 'y', 'z'].map(axis => v[ref + axis] ?? 0);
+    return xyz.every(Number.isFinite) ? Math.hypot(ox - xyz[0], oy - xyz[1], oz - xyz[2]) : null;
+  }
   case 'distanceToListener':
     return Math.hypot(ox - lx, oy - ly, oz - lz);
   case 'distanceToPoint': {
@@ -645,30 +744,40 @@ export function previewRouteDriverRaw(state, route, tSec = 0, poseCache = null, 
   }
 }
 
+export function evaluateModTargetValue(curve, raw, target) {
+  const value = evaluateModCurve(curve, raw);
+  if (target !== 'portalLevel' && target !== 'directivityAmount') return value;
+  const { min, max } = targetMeta(target);
+  return Math.max(min, Math.min(max, value));
+}
+
 export function computeModulationTelemetry(state, tSec = 0, velocities = null) {
   const routes = state?.document?.modulation?.routes || [];
   if (!routes.length) return { routes: [], previews: [] };
   const ns = state.document?.sources?.length ?? 0;
   const creative = (state.parameters?.values?.mode ?? 0) >= 0.5;
   const poseCache = resolveModulatedPoseState(state, tSec, { includeLfo: true });
+  const spatialPoses = routes.some(r => driverMeta(r.driver).spatial) && state.document?.paths?.some(isFollower)
+    ? resolveModulatedPoseState(state, tSec, { includeFollowers: true }) : poseCache;
   const wireRoutes = [];
   const previews = [];
   for (const r of routes) {
     const srcValid = r.object >= 0 && (r.object < ns || r.object === 32);
     const isGlobal = isGlobalTarget(r.target);
     const tgtSrc = isGlobal ? -1 : (r.targetObject >= 0 ? r.targetObject : (r.object < ns ? r.object : -1));
-    const tgtValid = isGlobal || (tgtSrc >= 0 && tgtSrc < ns);
-    const active = !!r.enabled && srcValid && tgtValid && creative;
-    const raw = previewRouteDriverRaw(state, r, tSec, poseCache, velocities);
+    const tgtValid = isGlobal || (tgtSrc >= 0 && tgtSrc < ns) || r.target === 'directivityAmount';
+    const raw = previewRouteDriverRaw(state, r, tSec, driverMeta(r.driver).spatial ? spatialPoses : poseCache, velocities);
+    const active = !!r.enabled && srcValid && tgtValid && creative && raw !== null;
     const normVal = Math.max(0, Math.min(1, evaluateModCurveNormalized(r.curve, raw)));
-    const value = r.target === 'none' ? normVal : evaluateModCurve(r.curve, raw);
+    const value = r.target === 'none' ? normVal : evaluateModTargetValue(r.curve, raw, r.target);
     const cleanRaw = Number.isFinite(raw) ? raw : 0;
     const cleanVal = Number.isFinite(value) ? value : 0;
-    previews.push({ raw: cleanRaw, value: cleanVal, hostOutValue: active ? normVal : 0.5, active, norm: normVal });
+    previews.push({ raw: raw === null ? null : cleanRaw, value: raw === null ? null : cleanVal, hostOutValue: active ? normVal : 0.5, active, norm: normVal });
     wireRoutes.push({
       raw: active ? cleanRaw : 0,
       value: active ? cleanVal : 0,
-      active
+      active,
+      ...(!audioTargetAvailable(state, r) ? { audioTargetAvailable: false } : {})
     });
   }
   return { routes: wireRoutes, previews };

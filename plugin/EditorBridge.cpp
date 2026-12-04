@@ -137,6 +137,10 @@ juce::var EditorBridge::document() const {
                 rObj.getDynamicObject()->setProperty("point", array({r.pointX, r.pointY, r.pointZ}));
             if (verbp::modDriverUsesZone(r.driver) && r.zoneId > 0)
                 rObj.getDynamicObject()->setProperty("zoneId", r.zoneId);
+            if (r.portalId > 0) rObj.getDynamicObject()->setProperty("portalId", r.portalId);
+            if (r.outBus > 0) rObj.getDynamicObject()->setProperty("outBus", r.outBus);
+            if (r.driver == verbp::ModDriver::SourceToSourceDistance && r.refObject >= 0)
+                rObj.getDynamicObject()->setProperty("refObject", r.refObject);
             if (r.midi.enabled()) {  // V04e: omitted when the route sends no MIDI (old documents unchanged)
                 const auto& mo = r.midi;
                 rObj.getDynamicObject()->setProperty("midi", obj({
@@ -645,6 +649,8 @@ void EditorBridge::tick(bool isVisible, double now) {
                     {"value", act && std::isfinite(s.value) ? (double)s.value : 0.0},
                     {"active", act}
                 });
+                if (fresh && !s.audioTargetAvailable)
+                    ro.getDynamicObject()->setProperty("audioTargetAvailable", false);
                 // V04e: MIDI out indicator: send counter + last message [status, data1, data2] (only once something was sent).
                 const uint32_t sent = proc.webMidiSendCount(i), last = proc.webMidiLastMessage(i);
                 if (sent > 0 && (last >> 24) != 0)

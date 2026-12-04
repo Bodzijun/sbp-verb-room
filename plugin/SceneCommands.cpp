@@ -2175,6 +2175,21 @@ Fail opModulation(const juce::var& p, Model& m, const Ctx&) {
                 fieldOut = "driver"; msgOut = "Invalid modulation driver"; return false;
             }
         }
+        if (modDriverNeedsSource(r.driver) && r.object == kListener) {
+            fieldOut = "object"; msgOut = "This driver requires a source"; return false;
+        }
+        if (item.hasProperty("refObject")) {
+            const auto v = item.getProperty("refObject", {});
+            const double index = (double)v;
+            if (r.driver != ModDriver::SourceToSourceDistance || !Args::isNum(v) ||
+                index < 0.0 || index >= kModMaxSources || std::floor(index) != index) {
+                fieldOut = "refObject"; msgOut = "refObject must be a source index for this driver"; return false;
+            }
+            r.refObject = (int)index;
+        }
+        if (r.enabled && !modReferenceValid(r, (int)m.sources.size())) {
+            fieldOut = "refObject"; msgOut = "This driver requires a different existing source"; return false;
+        }
         if (item.hasProperty("zoneId")) {
             const auto zv = item.getProperty("zoneId", {});
             if (!(zv.isInt() || zv.isInt64() || (zv.isDouble() && std::floor((double)zv) == (double)zv)) || (double)zv < 0 || (double)zv > kMaxTriggerZoneId) {
@@ -2204,6 +2219,18 @@ Fail opModulation(const juce::var& p, Model& m, const Ctx&) {
                 fieldOut = "target"; msgOut = "Invalid modulation target"; return false;
             }
         }
+        const auto readAddress = [&](const char* field, ModTarget target, int min, int max, int& address) {
+            if (!item.hasProperty(field)) return true;
+            const auto v = item.getProperty(field, {});
+            const double x = (double)v;
+            if (r.target != target || !Args::isNum(v) || x < min || x > max || std::floor(x) != x) {
+                fieldOut = field; msgOut = "Invalid address for the modulation target"; return false;
+            }
+            address = (int)x;
+            return true;
+        };
+        if (!readAddress("portalId", ModTarget::PortalLevel, 0, verb::kMaxPortalId, r.portalId) ||
+            !readAddress("outBus", ModTarget::OutBusLevel, 1, kModOutBusCount, r.outBus)) return false;
         if (item.hasProperty("targetObject")) {
             const auto tov = item.getProperty("targetObject", {});
             if (!(tov.isInt() || tov.isInt64() || (tov.isDouble() && std::floor((double)tov) == (double)tov))) {
@@ -2513,7 +2540,7 @@ Fail opZone(const juce::var& p, Model& m, const Ctx& c) {
 // 0.6 echo portals. Ids are stable (max + 1 on create; undo / redo replay a create with its own id). Every range is the
 // contract's, so editScenePortals (which sanitises the list) never changes an accepted edit. A portal is not an acoustic
 // surface: these commands never touch the walls and never re-trace the world.
-constexpr int kMaxPortalId = 999999999;  // verb::sanitizePortals renumbers ids >= 1e9
+using verb::kMaxPortalId;
 // Reads the fields present in `p` onto `pt` (a partial patch). `given` counts the top-level fields that were present.
 Fail readPortalFields(const juce::var& p, verb::Portal& pt, int& given) {
     Args a(p);
@@ -2591,6 +2618,13 @@ Fail opPortal(const juce::var& p, Model& m, const Ctx& c) {
             if (a.bad()) return a.f;
             if (findPortal(id) >= 0) return {"invalid", "A portal with this id exists", "id"};
             next = id;
+        } else {
+            const auto reserved = [&](int id) {
+                return std::any_of(m.modRoutes.begin(), m.modRoutes.end(), [&](const auto& route) {
+                    return route.target == verbp::ModTarget::PortalLevel && route.portalId == id;
+                });
+            };
+            while (next <= kMaxPortalId && reserved(next)) ++next;
         }
         if (next > kMaxPortalId) return {"budgetExceeded", "No free portal id", "id"};
         pt.id = next;

@@ -265,10 +265,6 @@ static int runG8HostTest(juce::AudioPluginInstance& inst, const juce::String& vs
         inst.setStateInformation(nextMb.getData(), (int)nextMb.getSize());
     }
 
-    // Pump message loop briefly so the loaded scene builds asynchronously before audio processing
-    for (int i = 0; i < 40; ++i)
-        juce::MessageManager::getInstance()->runDispatchLoopUntil(25);
-
     struct VstHostListener final : juce::AudioProcessorParameter::Listener {
         std::atomic<int> count{0};
         std::atomic<float> last{-1.f};
@@ -298,7 +294,13 @@ static int runG8HostTest(juce::AudioPluginInstance& inst, const juce::String& vs
         audioThread.join();
     };
 
-    runAudioBlocks(70); // ~373ms at 256@48kHz so creativeBlend settles cleanly to 1.0
+    // The wrapper loads the room asynchronously. Pump audio and messages until it publishes a valid Mod Out.
+    const double readyDeadline = juce::Time::getMillisecondCounterHiRes() + 20000.0;
+    do {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(25);
+        runAudioBlocks(70); // 373 ms of stream time for the Creative blend to settle
+    } while (juce::Time::getMillisecondCounterHiRes() < readyDeadline &&
+             (std::abs(mo1->getValue() - 0.2f) >= 0.02f || hostLst.count.load() == 0));
     const float moAtX2 = mo1->getValue();
     check(std::abs(moAtX2 - 0.2f) < 0.02f && hostLst.count.load() > 0,
           "VST3 outputParameterChanges updates host Mod Out 1 to ~0.2 for s1x=2 on audio thread");

@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include <utility>
 #if VERB_REQUIRE_AVX2
 #include <immintrin.h>
 #endif
@@ -430,11 +431,18 @@ struct Engine::Impl {
         mutable uint64_t workerDirectivitySerial = ~0ull;
         mutable DirectivityState workerDirectivity; // constructor/worker only, never audio
         const DirectivityProfile* solvedDirectivity = nullptr;
+        double lastBaseAmount = -1.0;
         double solvedAmount = -1.0;
+        double directivityMultiplier = 1.0;
+        bool solvedWithDirectivityOverlay = false;
         double solvedAimAz = 0.0, solvedAimEl = 0.0, solvedAimRoll = 0.0;
     };
     std::vector<std::unique_ptr<Src>> srcs;
     std::vector<uint8_t> spNeedSolve, spDoSolve;
+    std::uint64_t occlusionPoints = 0;
+    DirectOcclusionSnapshot occlusion{};
+    std::vector<uint8_t> occlusionIndependent;
+    int occlusionReceiverCount = 0;
     std::vector<double> spPatCache, spAmtCache, spAimAzCache, spAimElCache, spAimRollCache;
     std::vector<const DirectivityProfile*> spDirCache;
     std::vector<Vec3> spPnowCache;
@@ -816,6 +824,7 @@ struct Engine::Impl {
         }
         M = (cfg.spatialTaps == 2 || cfg.spatialTaps == 4) ? cfg.spatialTaps : 1;
         RM = R * M;
+        occlusionIndependent.resize((size_t)RM);
         coincidentOmni = (M == 1 && R > 1 && R <= 16);
         for (int r = 0; coincidentOmni && r < R; ++r) {
             const auto& firstReceiver = rcvLocal.front();
@@ -2336,6 +2345,7 @@ struct Engine::Impl {
         int taps = 1;
         float fb0 = 0.f, fb1 = 0.f, fade0 = 0.f, fade1 = 0.f, mod0 = 0.f, mod1 = 0.f;
         float hpA = 0.f, lpA = 1.f, apG = 0.f;
+        double levelDeltaDb = 0.0;
         bool init = false, active = false;
     };
     struct PortalRun { Portal p; std::shared_ptr<PortalSlot> slot; double modRate = 0.3, modPhase = 0.0; };
@@ -2352,6 +2362,8 @@ struct Engine::Impl {
     std::atomic<uint64_t> portalAck{0};
     std::atomic<double> portalTailSec{0.0};
     const PortalSet* portalCur = nullptr;  // audio thread
+    bool portalLevelResetPending = false;
+    bool directivityResetPending = false;
     bool portalsActive = false;            // audio thread: some portal renders in the current period
 
     static double portalTapOffsetSec(int k, double spread) {
@@ -2445,7 +2457,15 @@ struct Engine::Impl {
     }
     // Start of a control period (audio thread): accept a new set, glide every parameter from the last period's end value
     // to this period's target (delays slew-limited), so the output does not depend on the host block size.
-    void portalPeriod(const double* lst) {
+    bool portalLevelAvailable(int id) const noexcept {
+        if (!portalCur) return false;
+        for (const auto& run : portalCur->runs)
+            if (run.p.enabled && (id == 0 || run.p.id == id)) return true;
+        return false;
+    }
+
+    void portalPeriod(const double* lst, double allDb, const PortalLevelDelta* levels, int levelCount) {
+        const bool resetLevels = std::exchange(portalLevelResetPending, false);
         if (const PortalSet* ps = portalPending.exchange(nullptr, std::memory_order_acq_rel)) {
             portalCur = ps;
             portalAck.store(ps->serial, std::memory_order_release);
@@ -2469,7 +2489,10 @@ struct Engine::Impl {
             sl.fade0 = sl.fade1;
             sl.fade1 = sl.fade1 < fadeT ? std::min(fadeT, sl.fade1 + fadeStep) : std::max(fadeT, sl.fade1 - fadeStep);
             sl.active = sl.fade0 > 0.f || sl.fade1 > 0.f;
-            if (!sl.active) continue;
+            if (!sl.active) {
+                sl.levelDeltaDb = 0.0;
+                continue;
+            }
             portalsActive = true;
             sl.init = true;
             auto glide = [&](double prev, double target) { return first ? target : prev + std::min(slew, std::max(-slew, target - prev)); };
@@ -2515,7 +2538,24 @@ struct Engine::Impl {
             }
             // aperture edges -> receivers. An aperture returns the sum of about widthM / 2 m Fresnel-strip-sized patches
             // (incoherent, so sqrt in amplitude), split over two edges (1/sqrt 2); a long treeline spreads cylindrically.
-            const double level = std::pow(10.0, p.levelDb / 20.0) * 0.7071067811865476 * std::sqrt(p.widthM / 2.0);
+            double deltaGoal = 0.0;
+            if (p.enabled) {
+                deltaGoal = allDb;
+                for (int i = 0; i < levelCount; ++i)
+                    if (levels[i].id == p.id) deltaGoal += levels[i].db;
+                if (deltaGoal != 0.0)
+                    deltaGoal = std::clamp(p.levelDb + deltaGoal, -36.0, 12.0) - p.levelDb;
+            }
+            const bool resetGain = resetLevels && sl.levelDeltaDb != 0.0;
+            if (resetLevels) sl.levelDeltaDb = 0.0;
+            if (deltaGoal != sl.levelDeltaDb) {
+                const double alpha = 1.0 - std::exp(-ctrl / (0.020 * sr));
+                sl.levelDeltaDb += (deltaGoal - sl.levelDeltaDb) * alpha;
+                if (std::abs(deltaGoal - sl.levelDeltaDb) < 1e-6) sl.levelDeltaDb = deltaGoal;
+            }
+            const double levelDb = sl.levelDeltaDb == 0.0 ? p.levelDb
+                : std::clamp(p.levelDb + sl.levelDeltaDb, -36.0, 12.0);
+            const double level = std::pow(10.0, levelDb / 20.0) * 0.7071067811865476 * std::sqrt(p.widthM / 2.0);
             double dlMin = 1e300;
             for (int r = 0; r < R; ++r) {
                 const Transducer& rc = rcvBase[(size_t)r];
@@ -2528,7 +2568,8 @@ struct Engine::Impl {
                     const double emit = std::max(0.15, 0.5 - 0.5 * dot(nrm, dir));
                     const double g = level * (rg[2] + rg[3] + rg[4]) / 3.0 * emit / std::sqrt(std::max(1.0, d / 10.0)) * std::exp(d * logAir[3]);
                     const size_t i = (size_t)(r * 2 + ed);
-                    sl.outG0[i] = first ? (float)g : sl.outG1[i];
+                    sl.outG0[i] = resetGain ? (float)(g * std::pow(10.0, (p.levelDb - levelDb) / 20.0))
+                                            : (first ? (float)g : sl.outG1[i]);
                     sl.outG1[i] = (float)g;
                     sl.outDist[i] = d;
                     dlMin = std::min(dlMin, d);
@@ -2896,14 +2937,58 @@ struct Engine::Impl {
                              : validateProfile<false>(idx,sp,rc,src,f,source,receiver);
     }
 
+    bool solveDirectLeg(Vec3 from, Vec3 to, float* damp, bool& screened) const {
+        for (int b = 0; b < NB; ++b) damp[b] = 1.f;
+        if (!transmitLeg(G(), from, to, -1, -1, damp)) return false;
+        screened = damp[3] < 0.5f;
+        if (wd->sc.diffraction) litEdgeAttenuation(G(), from, to, c, damp);
+        return true;
+    }
+
+    static double directEnergy(float amplitude) noexcept {
+        const double t = std::clamp(amplitude, 0.f, 1.f);
+        return t * t;
+    }
+
+    void findIndependentReceivers(int count) noexcept {
+        bool topologyChanged = false;
+        occlusionReceiverCount = 0;
+        for (int r = 0; r < count; ++r) {
+            const auto p = rcvAbs[(size_t)r].pos;
+            bool independent = true;
+            for (int i = 0; i < r; ++i) {
+                const auto q = rcvAbs[(size_t)i].pos;
+                if (p.x == q.x && p.y == q.y && p.z == q.z) { independent = false; break; }
+            }
+            topologyChanged |= (occlusionIndependent[(size_t)r] != 0) != independent;
+            occlusionIndependent[(size_t)r] = independent;
+            occlusionReceiverCount += independent ? 1 : 0;
+        }
+        if (topologyChanged) occlusion.fill({});
+    }
+
+    // A newly tracked stationary point can be absent from the audio solve schedule.
+    // In that case initialise only its direct legs without perturbing audio taps or round-robin.
+    DirectOcclusionPoint measureDirectOcclusion(Vec3 from, int count) const {
+        double sumT2 = 0.0;
+        for (int r = 0; r < count; ++r) {
+            if (!occlusionIndependent[(size_t)r]) continue;
+            float damp[NB];
+            bool screened = false;
+            if (solveDirectLeg(from, rcvAbs[(size_t)r].pos, damp, screened))
+                sumT2 += directEnergy(damp[3]);
+        }
+        return {sumT2, occlusionReceiverCount, occlusionReceiverCount > 0};
+    }
+
     template<bool Profile>
-    void solveLink(int s, int r, const Transducer& src, bool jumpNow, int fadePeriods, int nextGlideLen = 1) {
+    void solveLink(int s, int r, const Transducer& src, bool jumpNow, int fadePeriods, int nextGlideLen,
+                   double* occlusionSum) {
         const auto td0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         found.clear();
         const Src& sp = *srcs[s];
         const Transducer& rc = rcvAbs[r];
         float damp[NB];
-        for (int b = 0; b < NB; ++b) damp[b] = 1.f;
         const bool diffr = wd->sc.diffraction;
         // The sound that bends round a wall end (one or more): added as its own path whenever the straight one is blocked,
         // or only goes through walls that take a good part of it (doors, glass, body panels).
@@ -2939,9 +3024,9 @@ struct Engine::Impl {
             }
             found.push_back(f);
         };
-        if (transmitLeg(G(), src.pos, rc.pos, -1, -1, damp)) {  // through open/partial walls, attenuated
-            const bool screened = damp[3] < 0.5f;  // the straight path loses 6 dB or more on the way (mid band)
-            if (diffr) litEdgeAttenuation(G(), src.pos, rc.pos, c, damp);  // a wall end right beside the path trims it
+        bool screened = false;
+        if (solveDirectLeg(src.pos, rc.pos, damp, screened)) {
+            if (occlusionSum && occlusionIndependent[(size_t)r]) *occlusionSum += directEnergy(damp[3]);
             Vec3 d = unit(rc.pos - src.pos);
             Found f;
             if (coincidentOmni) {
@@ -3295,7 +3380,10 @@ struct Engine::Impl {
         jobSlot = -1;
     }
 
-    void startPeriod() {
+    void startPeriod(double portalAllDb, const PortalLevelDelta* portalLevels, int portalLevelCount,
+                     const DirectivityAmountOverlay* directivityAmounts) {
+        const bool resetDirectivity = std::exchange(directivityResetPending, false);
+        const auto directivityPoints = directivityAmounts ? directivityAmounts->points : std::uint64_t{0};
         const auto sp0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (p7Enabled) ++p7.startPeriodCalls;
         const auto freezeRevision=freezeRtRevision.load(std::memory_order_acquire);
@@ -3525,6 +3613,7 @@ struct Engine::Impl {
         lmovedNow = lmoved;
         if (!firstSolve) for(int i=0;i<4;++i) if(lst[i]!=lastListener[i]) autoMovingUntil.store(gcount+(uint64_t)(.4*sr),std::memory_order_relaxed);
         for (int i = 0; i < 4; ++i) lastRawListener[i] = rawLst[i];
+        const bool receiverSpreadChanged = M > 1 && spread != lastSpread;
         if (lmoved) {
             placeReceivers(lst, spread);
             for (int i = 0; i < 4; ++i) lastListener[i] = lst[i];
@@ -3535,6 +3624,12 @@ struct Engine::Impl {
         const int baseSettle = (int)(ringMask / cfg.ctrlInterval) + 2;
         const int dopSettle = (int)(50.0 * sr / cfg.ctrlInterval);
         const int effRM = coincidentOmni ? 1 : RM;
+        if (occlusionPoints) {
+            if (worldChanged || audioJumped || receiverSpreadChanged)
+                occlusion.fill({});
+            if (lmoved || occlusionReceiverCount == 0)
+                findIndependentReceivers(effRM);
+        }
         int dirtyCount = 0;
         const auto tpPose0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         for (int s = 0; s < S; ++s) {
@@ -3557,13 +3652,24 @@ struct Engine::Impl {
             const double pat = state.fixedPattern ? state.pattern : std::min(std::max(params[S*4+8+s].load(std::memory_order_relaxed), 0.0), 1.0);
             const auto* curDir = state.profile.get();
             const double curAmt = state.amount;
+            const bool hasDirectivityTarget = curDir && directivityPoints && s < DirectivityAmountOverlay::maxPoints
+                && (directivityPoints & (std::uint64_t{1} << s));
+            auto& q = sp.directivityMultiplier;
+            if (resetDirectivity || !curDir) q = 1.0;
+            if (hasDirectivityTarget || q != 1.0) {
+                const double target = hasDirectivityTarget ? directivityAmounts->amount[(size_t)s] : 1.0;
+                const double step = cfg.ctrlInterval / (0.02 * sr);
+                q = std::abs(target - q) <= step ? target : q + std::copysign(step, target - q);
+            }
+            const bool overlayChanged = curDir && (q != 1.0 || sp.solvedWithDirectivityOverlay)
+                && (q == 1.0 ? curAmt : curAmt * q) != sp.solvedAmount;
             const double curAimAz = state.aimAzDeg, curAimEl = state.aimElDeg, curAimRoll = state.aimRollDeg;
             bool changed = lmoved || firstSolve || worldChanged || audioJumped || (dopK != lastDopK && sp.dopplerSettling) || pat != sp.solvedPattern
                 || curDir != sp.solvedDirectivity
-                || (curDir != nullptr && (curAmt != sp.solvedAmount || curAimAz != sp.solvedAimAz || curAimEl != sp.solvedAimEl || curAimRoll != sp.solvedAimRoll));
+                || (curDir != nullptr && (curAmt != sp.lastBaseAmount || curAimAz != sp.solvedAimAz || curAimEl != sp.solvedAimEl || curAimRoll != sp.solvedAimRoll));
             sp.solvedPattern = pat;
             sp.solvedDirectivity = curDir;
-            sp.solvedAmount = curAmt;
+            sp.lastBaseAmount = curAmt;
             sp.solvedAimAz = curAimAz;
             sp.solvedAimEl = curAimEl;
             sp.solvedAimRoll = curAimRoll;
@@ -3575,8 +3681,9 @@ struct Engine::Impl {
             spDirCache[(size_t)s] = curDir;
             spPnowCache[(size_t)s] = pnow;
             for (int i = 0; i < 4; ++i) if(pose[i]!=sp.solvedPose[i]) {changed=true; if(!firstSolve)autoMovingUntil.store(gcount+(uint64_t)(.4*sr),std::memory_order_relaxed);}
-            if(changed&&!firstSolve)++sp.earlyEpoch;
+            if ((changed || overlayChanged) && !firstSolve) ++sp.earlyEpoch;
             if (changed) { sp.quiet = 0; sp.pendingSolve = true; }
+            else if (overlayChanged) sp.pendingSolve = true;
             else if (!sp.pendingSolve && sp.quiet < (1 << 30)) ++sp.quiet;
             for (int i = 0; i < 4; ++i) { sp.solvedPose[i] = pose[i]; sp.solvedRawPose[i] = rawPose[i]; }
             const int srcSettle = baseSettle + ((dopK != 1.0 && sp.dopplerSettling) ? dopSettle : 0);
@@ -3611,7 +3718,11 @@ struct Engine::Impl {
         if (p7Enabled) p7.spPoseNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tpPose0).count();
         for (int s = 0; s < S; ++s) {
             Src& sp = *srcs[s];
+            auto* tracked = (occlusionPoints && s < kDirectOcclusionPoints &&
+                             (occlusionPoints & (std::uint64_t{1} << s))) ? &occlusion[(size_t)s] : nullptr;
             if (!spDoSolve[(size_t)s]) {
+                if (tracked && !tracked->valid)
+                    *tracked = measureDirectOcclusion(spPnowCache[(size_t)s], effRM);
                 const bool rescaleEarly = (earlyChanged || sp.solvedEarlyG != earlyG) && sp.solvedEarlyG > 0.0;
                 const float earlyRatio = rescaleEarly ? (float)(earlyG / sp.solvedEarlyG) : 1.f;
                 for (int r = 0; r < effRM; ++r)
@@ -3654,6 +3765,8 @@ struct Engine::Impl {
             st.elevationDeg=sp.t.elevationDeg;st.patternHf=sp.t.patternHf;st.gainDb=sp.t.gainDb;
             st.pattern = spPatCache[(size_t)s];
             st.instrumentAmount = spAmtCache[(size_t)s];
+            const double q = sp.directivityMultiplier;
+            if (q != 1.0) st.instrumentAmount *= q;
             st.aimAzDeg = spAimAzCache[(size_t)s];
             st.aimElDeg = spAimElCache[(size_t)s];
             st.aimRollDeg = spAimRollCache[(size_t)s];
@@ -3664,8 +3777,16 @@ struct Engine::Impl {
             if (!buildImages(st.pos)) nodes.resize(1);
             if (p7Enabled) p7.spBuildImagesNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tb0).count();
             diffPendingNow = false;
-            if (st.directivityView) {for (int r=0;r<effRM;++r) solveLink<true>(s,r,st,audioJumped,fadePeriods,srcGlideLen);}
-            else {for (int r=0;r<effRM;++r) solveLink<false>(s,r,st,audioJumped,fadePeriods,srcGlideLen);}
+            double sumT2 = 0.0;
+            auto* occlusionSum = tracked ? &sumT2 : nullptr;
+            if (st.directivityView) {
+                for (int r = 0; r < effRM; ++r) solveLink<true>(s, r, st, audioJumped, fadePeriods, srcGlideLen, occlusionSum);
+            } else {
+                for (int r = 0; r < effRM; ++r) solveLink<false>(s, r, st, audioJumped, fadePeriods, srcGlideLen, occlusionSum);
+            }
+            sp.solvedAmount = st.instrumentAmount;
+            sp.solvedWithDirectivityOverlay = q != 1.0;
+            if (tracked) *tracked = {sumT2, occlusionReceiverCount, occlusionReceiverCount > 0};
             if (diffPendingNow) { sp.quiet = 0; sp.pendingSolve = true; }  // an answer is still being searched for: keep solving this source
         }
         const auto tdj0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -3685,7 +3806,7 @@ struct Engine::Impl {
         dstats.unitsMax = std::max<long long>(dstats.unitsMax, diffUnitsNow);
         dstats.unitsTotal += (unsigned long long)diffUnitsNow;
         diffUnitsNow = 0;
-        portalPeriod(lst);
+        portalPeriod(lst, portalAllDb, portalLevels, portalLevelCount);
         firstSolve = false;
         lastDopK = dopK;
         if (p7Enabled) p7.startPeriodTotalNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sp0).count();
@@ -4855,7 +4976,11 @@ struct Engine::Impl {
     }
     std::vector<float> blkA, blkB;
 
-    void process(const float* const* in, float* const* out, int n, const float* dryDetector) {
+    void process(const float* const* in, float* const* out, int n, const float* dryDetector,
+                 double portalAllDb, const PortalLevelDelta* portalLevels, int portalLevelCount,
+                 bool resetOverlays, const DirectivityAmountOverlay* directivityAmounts) {
+        portalLevelResetPending |= resetOverlays;
+        directivityResetPending |= resetOverlays;
         const auto tp0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (p7Enabled) ++p7.processCalls;
         const int ctrl = cfg.ctrlInterval;
@@ -4863,7 +4988,7 @@ struct Engine::Impl {
         while (done < n) {
             int ph = (int)(gcount % ctrl);
             int m = std::min(n - done, ctrl - ph);
-            if (ph == 0) startPeriod();
+            if (ph == 0) startPeriod(portalAllDb, portalLevels, portalLevelCount, directivityAmounts);
             const auto tbs0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             for (int s = 0; s < S; ++s) {
                 Src& sp = *srcs[s];
@@ -5210,7 +5335,37 @@ void Engine::setListener(double x, double y, double z, double yaw) {
     p_->params[o].store(x); p_->params[o + 1].store(y); p_->params[o + 2].store(z); p_->params[o + 3].store(yaw);
 }
 void Engine::notifyJump() { p_->jumpSerial.fetch_add(1, std::memory_order_acq_rel); }
-void Engine::process(const float* const* in, float* const* out, int n, const float* detector) { p_->process(in, out, n, detector); }
+
+void Engine::requestDirectOcclusion(std::uint64_t points, bool reset) noexcept {
+    if (points == p_->occlusionPoints && (!points || !reset)) return;
+    if (reset) {
+        p_->occlusion.fill({});
+    } else {
+        const auto removed = p_->occlusionPoints & ~points;
+        for (int s = 0; s < kDirectOcclusionPoints; ++s)
+            if (removed & (std::uint64_t{1} << s)) p_->occlusion[(size_t)s].valid = false;
+    }
+    p_->occlusionPoints = points;
+    if (points == 0) p_->occlusionReceiverCount = 0;
+}
+
+const Engine::DirectOcclusionSnapshot* Engine::directOcclusionSnapshot() const noexcept {
+    if (!p_->occlusionPoints || p_->pendingWorld.load(std::memory_order_acquire) ||
+        p_->jumpSerial.load(std::memory_order_acquire) != p_->audioJumpSeen)
+        return nullptr;
+    if (p_->M > 1 && p_->lastSpread != std::clamp(p_->params[p_->S * 4 + 4].load(std::memory_order_relaxed), 0.0, 3.0))
+        return nullptr;
+    return &p_->occlusion;
+}
+void Engine::process(const float* const* in, float* const* out, int n, const float* detector,
+                     double portalAllDb, const PortalLevelDelta* portalLevels, int portalLevelCount,
+                     bool resetOverlays, const DirectivityAmountOverlay* directivityAmounts) {
+    p_->process(in, out, n, detector, portalAllDb, portalLevels, portalLevelCount, resetOverlays, directivityAmounts);
+}
+bool Engine::directivityAmountAvailable(int point) const noexcept {
+    return point >= 0 && point < p_->S && p_->spDirCache[(size_t)point] != nullptr;
+}
+bool Engine::portalLevelAvailable(int id) const noexcept { return p_->portalLevelAvailable(id); }
 int Engine::activeTaps() const { return p_->tapsActive; }
 int Engine::tailRefreshCount() const { return p_->refreshCount.load(); }
 bool Engine::autoLevelMoving() const {return p_->streamPos.load(std::memory_order_relaxed)<p_->autoMovingUntil.load(std::memory_order_relaxed);}

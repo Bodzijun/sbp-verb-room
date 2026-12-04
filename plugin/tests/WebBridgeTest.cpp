@@ -981,6 +981,20 @@ int main() {
         const auto docCleared = prop(prop(bridge.snapshot(), "payload"), "document");
         check(!docCleared.getDynamicObject()->hasProperty("modulation"), "G4 snapshot omits modulation again after clearing routes");
     }
+    {
+        const auto caps = prop(prop(bridge.snapshot(), "payload"), "capabilities");
+        check((int)prop(caps, "contractVersion") == 1 && (int)prop(caps, "contractMinor") == 3 &&
+              (bool)prop(prop(prop(caps, "features"), "modulation.spatialRouting"), "available"),
+              "A2 advertises spatial routing in WebView contract 1.3");
+
+        command(R"({"op":"modulation.setRoutes","routes":[{"object":0,"driver":"heightAboveFloor","curve":{"inputRange":[0,3],"outputRange":[0,1],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":"none"},{"enabled":false,"object":0,"driver":"sourceToSourceDistance","refObject":31,"curve":{"inputRange":[0,15],"outputRange":[0,1],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":"none"}]})");
+        const auto doc = prop(prop(bridge.snapshot(), "payload"), "document");
+        const auto routes = prop(prop(doc, "modulation"), "routes");
+        check(routes.size() == 2 && prop(routes[0], "driver").toString() == "heightAboveFloor" &&
+              !routes[0].hasProperty("refObject") && (int)prop(routes[1], "refObject") == 31,
+              "A2 snapshot serializes refObject only on source-to-source routes");
+        command(R"({"op":"modulation.setRoutes","routes":[]})");
+    }
     {   // G5: status.load.modulation live telemetry (present only when routes configured; active only in Creative with audio)
         captured.clear();
         bridge.tick(true, 100000);
@@ -1026,6 +1040,32 @@ int main() {
         }
         check(sawInactivePhys, "G5 status.load marks modulation telemetry inactive in Physical mode");
         check(std::abs(p.modOutParameter(0)->getValue() - 0.5f) < 1e-6f, "G5/G8 Mod Out stays neutral 0.5 in Physical mode");
+        command(R"({"op":"modulation.setRoutes","routes":[]})");
+    }
+    {
+        command(R"({"op":"modulation.setRoutes","routes":[{"object":32,"driver":"y","curve":{"inputRange":[0,6],"outputRange":[-6,-6],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":"portalLevel","portalId":99,"hostOut":1},{"object":32,"driver":"y","curve":{"inputRange":[0,6],"outputRange":[0,0],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":"outBusLevel","outBus":1}]})");
+        const auto doc = prop(prop(bridge.snapshot(), "payload"), "document");
+        const auto routes = prop(prop(doc, "modulation"), "routes");
+        check(routes.isArray() && routes.size() == 2 && (int)prop(routes[0], "portalId") == 99 &&
+              !routes[0].hasProperty("outBus") && (int)prop(routes[1], "outBus") == 1 &&
+              !routes[1].hasProperty("portalId"), "A4 bridge snapshot carries only the applicable address");
+        if (auto* mode = p.apvts.getParameter("mode")) mode->setValueNotifyingHost(1.0f);
+        juce::AudioBuffer<float> block(std::max(p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()), 193);
+        juce::MidiBuffer midi;
+        for (int i = 0; i < 16; ++i) { block.clear(); stage2Process(p, block, midi); }
+        captured.clear();
+        bridge.tick(true, 100270);
+        bool seen = false;
+        for (const auto& message : captured) {
+            const auto payload = prop(message, "payload");
+            if (prop(payload, "event").toString() != "status.load") continue;
+            const auto wire = prop(prop(payload, "modulation"), "routes");
+            seen |= wire.isArray() && wire.size() == 2 && (bool)prop(wire[0], "active") &&
+                wire[0].hasProperty("audioTargetAvailable") && !(bool)prop(wire[0], "audioTargetAvailable") &&
+                !wire[1].hasProperty("audioTargetAvailable");
+        }
+        check(seen, "A4 status.load reports missing audio with an active driver and omits available flag for Out 1");
+        if (auto* mode = p.apvts.getParameter("mode")) mode->setValueNotifyingHost(0.0f);
         command(R"({"op":"modulation.setRoutes","routes":[]})");
     }
     {   // G8: target=none + hostOut snapshot, live normalized telemetry, host Mod Out update & Physical reset

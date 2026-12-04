@@ -53,9 +53,9 @@ test('P1c inspector columns, microphone adjacency, splitter persistence/clamps/r
  await page.evaluate(projection=>{window.arrowTriangles=[];window.verbRoom.store.setView({projection});},projection);await page.waitForTimeout(180);
  assert.ok(await page.evaluate(()=>window.arrowTriangles.length)>0,projection+' arrow is 18 screen pixels');
  const canvas=page.locator('.viewport canvas');const cb=await canvas.boundingBox();await page.mouse.move(cb.x+cb.width/2,cb.y+cb.height/2);await page.evaluate(()=>window.arrowTriangles=[]);await page.mouse.wheel(0,-180);await page.waitForTimeout(150);assert.ok(await page.evaluate(()=>window.arrowTriangles.length)>0,'zoom retains 18px arrow');
- await canvas.screenshot({path:`shots/P1c/arrow-${projection}.png`});
+ await canvas.screenshot({path:`${shotsDir}/arrow-${projection}.png`});
  const tip=await page.evaluate(()=>window.lastArrow);
- if(projection==='plan'&&tip)await page.screenshot({path:'shots/P1c/arrow-close-up.png',clip:{x:Math.max(cb.x,Math.min(cb.x+cb.width-100,cb.x+tip[0]-50)),y:Math.max(cb.y,Math.min(cb.y+cb.height-100,cb.y+tip[1]-50)),width:100,height:100}});
+ if(projection==='plan'&&tip)await page.screenshot({path:`${shotsDir}/arrow-close-up.png`,clip:{x:Math.max(cb.x,Math.min(cb.x+cb.width-100,cb.x+tip[0]-50)),y:Math.max(cb.y,Math.min(cb.y+cb.height-100,cb.y+tip[1]-50)),width:100,height:100}});
  }
  await page.setViewportSize({width:900,height:600});
  for(const kind of ['source','listener']){

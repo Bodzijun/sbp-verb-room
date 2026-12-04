@@ -1541,7 +1541,11 @@
         "distanceToNearestWall",
         "inZone",
         "zoneIndex",
-        "distanceToZone"
+        "distanceToZone",
+        "heightAboveFloor",
+        "angleOffAxis",
+        "directOcclusion",
+        "sourceToSourceDistance"
       ]
     },
     "ModTarget": {
@@ -1554,7 +1558,10 @@
         "earlyLevel",
         "tailLevel",
         "mix",
-        "none"
+        "none",
+        "portalLevel",
+        "outBusLevel",
+        "directivityAmount"
       ]
     },
     "CurveNode": {
@@ -1629,11 +1636,46 @@
         "targetObject": { "type": "integer", "minimum": -1, "maximum": 31 },
         "target": { "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/ModTarget" },
         "hostOut": { "type": "integer", "minimum": 0, "maximum": 16 },
+        "portalId": { "type": "integer", "minimum": 0, "maximum": 999999999, "description": "Stable portal ID. Omitted or zero addresses all enabled portals." },
+        "outBus": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Physical Out bus. An omitted address is unavailable." },
+        "refObject": { "type": "integer", "minimum": 0, "maximum": 31, "description": "Reference source index for sourceToSourceDistance." },
         "zoneId": { "type": "integer", "minimum": 1, "maximum": 9999 },
         "midi": { "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/ModMidiOut" },
         "attackMs": { "type": "number", "minimum": 0, "maximum": 2000 },
         "releaseMs": { "type": "number", "minimum": 0, "maximum": 5000 }
       },
+      "allOf": [
+        {
+          "if": { "required": ["portalId"] },
+          "then": { "properties": { "target": { "const": "portalLevel" } } }
+        },
+        {
+          "if": { "required": ["outBus"] },
+          "then": { "properties": { "target": { "const": "outBusLevel" } } }
+        },
+        {
+          "if": { "properties": { "target": { "enum": ["portalLevel", "outBusLevel"] } } },
+          "then": { "properties": { "targetObject": { "const": -1 } } }
+        },
+        {
+          "if": { "properties": { "target": { "const": "directivityAmount" } } },
+          "then": {
+            "properties": {
+              "curve": { "properties": { "outputRange": { "items": { "minimum": -100, "maximum": 0 } } } }
+            },
+            "if": { "properties": { "object": { "const": 32 } } },
+            "then": { "required": ["targetObject"], "properties": { "targetObject": { "minimum": 0 } } }
+          }
+        },
+        {
+          "if": { "required": ["refObject"] },
+          "then": { "properties": { "driver": { "const": "sourceToSourceDistance" } } }
+        },
+        {
+          "if": { "properties": { "driver": { "enum": ["angleOffAxis", "sourceToSourceDistance", "directOcclusion"] } } },
+          "then": { "properties": { "object": { "maximum": 31 } } }
+        }
+      ],
       "required": ["enabled", "object", "driver", "curve", "targetObject", "target", "attackMs", "releaseMs"],
       "additionalProperties": false
     },

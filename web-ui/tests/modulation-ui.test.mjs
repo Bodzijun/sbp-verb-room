@@ -42,9 +42,9 @@ async function pickScopedOption(container, name, optionText) {
   await container.page().locator('.dd-popup [role=option]', { hasText: optionText }).first().click();
 }
 
-test('modulation-model exports 14 drivers, 9 targets (incl. none), safe range clamping, Path LFO swing & math parity', () => {
-  assert.equal(MOD_DRIVERS.length, 14);
-  assert.equal(MOD_TARGETS.length, 9);
+test('modulation-model exports 18 drivers, 12 targets (incl. none), safe range clamping, Path LFO swing & math parity', () => {
+  assert.equal(MOD_DRIVERS.length, 18);
+  assert.equal(MOD_TARGETS.length, 12);
   assert.equal(MOD_TARGETS.at(-1)?.id, 'none');
   assert.equal(MOD_PRESETS.length, 5);
   assert.equal(MOD_DRIVERS.find(d => d.id === 'pathPosition')?.inLabel, 'In (path 0–1)');
@@ -666,4 +666,50 @@ test('G7 Small windows 1100x560 and 900x560 docked + detached usability (8x3 rou
     await page.evaluate(() => window.verbRoom.store.setView({ modEditorOpen: true }, false));
     await runAudit(page, true, '07_small_900x560_detached.png');
   }, { width: 900, height: 560 });
+});
+
+test('A4 docked and floating modulation editors keep addresses and reset the range atomically', { timeout: 45000 }, async () => {
+  await withPage(async page => {
+    await page.evaluate(async () => {
+      const { store, bridge } = window.verbRoom;
+      bridge.parameters.begin('mode'); bridge.parameters.change('mode', 1); bridge.parameters.end('mode');
+      await store.command({ op: 'portal.create', id: 3, name: 'Stage echo' });
+      await store.command({ op: 'portal.create', id: 7, name: 'Stage echo', enabled: false });
+      await store.command({ op: 'modulation.setRoutes', routes: [{
+        enabled: true, object: 32, driver: 'y', target: 'portalLevel', portalId: 3, targetObject: -1,
+        attackMs: 0, releaseMs: 0,
+        curve: { inputRange: [0, 6], outputRange: [-6, 12], invert: true, clamp: false,
+          nodes: [{ x: 0, y: 0, smooth: false }, { x: 0.4, y: 0.3, smooth: true }, { x: 1, y: 1, smooth: false }] }
+      }] });
+      await store.setView({ tab: 'modulation', modFilter: 'all', modRoute: 0, modEditorOpen: false }, false);
+    });
+    const dock = page.locator('.bottom-modulation');
+    await dock.getByRole('combobox', { name: 'Target portal', exact: true }).waitFor();
+    await pickScopedOption(dock, 'Target portal', '2. Stage echo (Disabled)');
+    const route = () => page.evaluate(() => window.verbRoom.store.state.document.modulation.routes[0]);
+    await page.waitForFunction(() => window.verbRoom.store.state.document.modulation.routes[0].portalId === 7);
+    await pickScopedOption(dock, 'Modulation target', 'Out bus level Δ');
+    await page.waitForFunction(() => window.verbRoom.store.state.document.modulation.routes[0].target === 'outBusLevel');
+    const changed = await route();
+    assert.equal(changed.target, 'outBusLevel');
+    assert.equal(changed.portalId, undefined);
+    assert.equal(changed.outBus, undefined);
+    assert.deepEqual(changed.curve.outputRange, [0, 0]);
+    assert.equal(changed.curve.nodes.length, 2);
+    assert.equal(changed.curve.invert, false);
+
+    await dock.getByRole('button', { name: 'Detach modulation editor into floating window' }).click();
+    const panel = page.getByRole('region', { name: 'Modulation editor', exact: true });
+    await pickScopedOption(panel, 'Target Out bus', 'Out 4 (Disabled in host)');
+    await page.waitForFunction(() => window.verbRoom.store.state.document.modulation.routes[0].outBus === 4);
+    assert.match(await panel.getByRole('combobox', { name: 'Target Out bus' }).getAttribute('title'), /wet, dry, LFE, Portal return and held Freeze/);
+    await page.evaluate(() => window.verbRoom.store.command({ op: 'history.undo' }));
+    assert.equal((await route()).outBus, undefined);
+    await page.evaluate(() => window.verbRoom.store.command({ op: 'history.undo' }));
+    const restored = await route();
+    assert.equal(restored.portalId, 7);
+    assert.deepEqual(restored.curve.outputRange, [-6, 12]);
+    assert.equal(restored.curve.nodes.length, 3);
+    assert.equal(restored.curve.invert, true);
+  });
 });

@@ -3,9 +3,9 @@ import { createTxGesture, txNumericField, tryCapture } from './tx-gesture.js';
 import {
   MOD_MAX_ROUTES, MOD_MAX_HOST_OUTS, MOD_MIN_NODES, MOD_MAX_NODES,
   MOD_DRIVERS, MOD_TARGETS, MOD_PRESETS,
-  driverMeta, targetMeta, isGlobalTarget,
-  createDefaultRoute, normalizeRoute,
-  evaluateModCurve, evaluateModCurveNormalized, computeModulationTelemetry, formatModValue, routeMatchesObject
+  driverMeta, targetMeta, isGlobalTarget, audioTargetOptions, audioTargetLabel, audioTargetAvailable,
+  createDefaultRoute, normalizeRoute, hasSpatialRouting, supportsModRoute, hasValidReference,
+  evaluateModTargetValue, evaluateModCurveNormalized, computeModulationTelemetry, formatModValue, routeMatchesObject
 } from './modulation-model.js';
 import { zoneList, zoneLabel, zoneColour, liveOccupancy, computeZoneOccupancy } from '../state/trigger-zones.js';
 import { MIDI_MODES, midiNoteName, normalizeMidiOut, describeMidiMessage } from './modulation-model.js';
@@ -137,7 +137,7 @@ function createModActions(store, m) {
   const { ns, creative, routes, selObj, activeIdx, fullBudget } = m;
 
   const addRoute = async (routeObj, { openEditor = false } = {}) => {
-    if (!creative || fullBudget) return;
+    if (!creative || fullBudget || !supportsModRoute(store.state, routeObj)) return;
     const nextIdx = routes.length;
     const clean = normalizeRoute(routeObj, ns);
     const reply = await store.command({ op: 'modulation.addRoute', route: clean });
@@ -155,6 +155,7 @@ function createModActions(store, m) {
   };
 
   const applyRoutePatch = (idx, nextRoute, txId) => {
+    if (!supportsModRoute(store.state, routes[idx]) || !supportsModRoute(store.state, nextRoute)) return;
     const clean = normalizeRoute(nextRoute, ns);
     return txId
       ? store.command({ op: 'modulation.setRoute', index: idx, route: clean }, txId)
@@ -162,7 +163,7 @@ function createModActions(store, m) {
   };
 
   const removeRoute = async index => {
-    if (!creative) return;
+    if (!creative || !supportsModRoute(store.state, routes[index])) return;
     const reply = await store.command({ op: 'modulation.removeRoute', index });
     if (reply?.kind === 'ack') {
       const nextIdx = index === activeIdx
@@ -175,9 +176,12 @@ function createModActions(store, m) {
   const resolveTelemetryFor = rIdx => {
     const wire = store.telemetry['status.load']?.modulation?.routes?.[rIdx];
     const sim = computeModulationTelemetry(store.state, 0);
+    const available = wire?.audioTargetAvailable !== false && audioTargetAvailable(store.state, routes[rIdx]);
     const preview = sim.previews[rIdx] || { raw: 0, value: 0, active: false };
-    if (wire && wire.active) return { raw: wire.raw, value: wire.value, active: true, preview: false };
-    return { raw: preview.raw, value: preview.value, active: false, preview: creative };
+    if (driverMeta(routes[rIdx]?.driver).spatial && wire && !wire.active && routes[rIdx]?.enabled && creative)
+      return { raw: null, value: null, active: false, preview: false, available };
+    if (wire && wire.active) return { raw: wire.raw, value: wire.value, active: true, preview: false, available };
+    return { raw: preview.raw, value: preview.value, active: false, preview: creative, available };
   };
 
   return { addRoute, applyRoutePatch, removeRoute, resolveTelemetryFor };
@@ -288,17 +292,19 @@ function buildRouteList({ store, m, actions, scope, register, viewClass = 'mod-l
     });
     visibleEntries.forEach(({ route, index }) => {
       const dm = driverMeta(route.driver), tm = targetMeta(route.target);
+      const readOnly = !supportsModRoute(store.state, route);
+      const missingRef = dm.hasReference && !hasValidReference(route, sources.length);
       const hostSlot = route.hostOut || 0;
       const srcName = shortObjectLabel(sources, route.object);
       const tgtPrefix = isGlobalTarget(route.target)
-        ? (tm.hostOnly ? srcName : 'Global')
+        ? (tm.hostOnly ? srcName : audioTargetLabel(store.state, route) ?? 'Global')
         : route.targetObject >= 0 && route.targetObject !== route.object
           ? `${shortObjectLabel(sources, route.targetObject)}`
           : srcName;
       const targetTitleLabel = tm.hostOnly && hostSlot > 0 ? `Mod Out ${hostSlot}` : (tm.shortLabel || tm.label);
       const driverTargetTitle = `${dm.label} → ${targetTitleLabel}`;
       const scopeLabel = tgtPrefix === srcName ? srcName : `${srcName} → ${tgtPrefix}`;
-      const stateLabel = !route.enabled ? 'Off' : creative ? 'Active' : 'Bypassed';
+      const stateLabel = readOnly ? 'Read-only' : missingRef ? 'Missing reference' : !route.enabled ? 'Off' : creative ? 'Active' : 'Bypassed';
       const isSelected = index === activeIdx;
       const isHostOverridden = hostSlot > 0 && route.enabled && lastHostOwner.has(hostSlot) && lastHostOwner.get(hostSlot) !== index;
       const hostTagEl = (!tm.hostOnly && hostSlot > 0)
@@ -315,7 +321,7 @@ function buildRouteList({ store, m, actions, scope, register, viewClass = 'mod-l
         applyRoutePatch(index, { ...route, enabled });
       }, {
         className: 'check mod-row-enable',
-        disabled: disabledEdit,
+        disabled: disabledEdit || readOnly || (missingRef && !route.enabled),
         'aria-label': `Enable route ${index + 1}: ${driverTargetTitle} (${scopeLabel})`,
         'data-focus-key': `${scope}-mod-en-${index}`,
         title: disabledEdit ? 'Creative mode only' : `Toggle route ${index + 1}`
@@ -328,7 +334,7 @@ function buildRouteList({ store, m, actions, scope, register, viewClass = 'mod-l
         className: `mod-row-state ${route.enabled && creative ? 'on' : 'off'}`,
         text: stateLabel,
         'data-route-state': stateLabel.toLowerCase(),
-        title: !route.enabled ? 'Route disabled' : creative ? 'Route active in Creative mode' : 'Bypassed in Physical mode'
+        title: readOnly || missingRef ? stateLabel : !route.enabled ? 'Route disabled' : creative ? 'Route active in Creative mode' : 'Bypassed in Physical mode'
       });
       const initT = resolveTelemetryFor(index);
       const formatRowTooltip = t => `${dm.label} → ${tm.label} (${scopeLabel}) · ${stateLabel} · ${formatModValue(t.raw, dm.unit)} → ${formatModValue(t.value, tm.unit, tm.isFreq)}`;
@@ -341,7 +347,7 @@ function buildRouteList({ store, m, actions, scope, register, viewClass = 'mod-l
         await addRoute({ ...route });
       }, {
         className: 'mod-row-icon',
-        disabled: disabledEdit || fullBudget,
+        disabled: disabledEdit || readOnly || (missingRef && route.enabled) || fullBudget,
         'aria-label': `Duplicate route ${index + 1}`,
         'data-focus-key': `${scope}-mod-dup-${index}`,
         title: fullBudget ? 'Route limit reached' : `Duplicate route ${index + 1}`
@@ -353,7 +359,7 @@ function buildRouteList({ store, m, actions, scope, register, viewClass = 'mod-l
         await removeRoute(index);
       }, {
         className: 'mod-row-icon mod-row-del',
-        disabled: disabledEdit,
+        disabled: disabledEdit || readOnly,
         'aria-label': `Delete route ${index + 1}`,
         'data-focus-key': `${scope}-mod-del-${index}`,
         title: `Delete route ${index + 1}`
@@ -422,6 +428,12 @@ function buildRouteList({ store, m, actions, scope, register, viewClass = 'mod-l
     for (const [idx, ref] of listRowRefs) {
       const t = resolveTelemetryFor(idx);
       const valText = formatModValue(t.value, ref.tm.unit, ref.tm.isFreq);
+      if (ref.tm.spatial && ref.route.enabled && creative && supportsModRoute(store.state, ref.route)) {
+        const label = !t.available ? 'Audio target unavailable' : 'Active';
+        ref.stateEl.textContent = label;
+        ref.stateEl.setAttribute('data-route-state', label.toLowerCase());
+        ref.stateEl.title = !t.available ? 'Mod Out and MIDI can still use this route' : 'Route active in Creative mode';
+      }
       ref.readoutEl.textContent = valText;
       ref.readoutEl.title = `${ref.tm.label}: ${valText} (driver ${formatModValue(t.raw, ref.dm.unit)})`;
     }
@@ -448,24 +460,39 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
     return { editorWrap, liveUpdater, dispose: () => {} };
   }
 
+  if (!supportsModRoute(store.state, activeRoute)) {
+    editorWrap.append(element('div', { className: 'mod-editor-empty note',
+      text: 'Read-only. This route requires spatial routing support from the plug-in.' }));
+    return { editorWrap, liveUpdater, dispose: () => {} };
+  }
+
   let activeNodeIdx = initNodeIdx;
   const r = activeRoute;
   const dm = driverMeta(r.driver);
   const tm = targetMeta(r.target);
   let draftCurve = structuredClone(r.curve);
 
-  const objSelect = register(select('Driver object', sourceObjectOptions(sources), r.object, val => {
+  const driverObjects = sourceObjectOptions(sources).filter(([id]) => !dm.requiresSource || id !== 32);
+  const missingRef = dm.hasReference && !hasValidReference(r, ns);
+  const objSelect = register(select('Driver object', driverObjects, r.object, val => {
     const nextObj = Number(val);
     const next = { ...r, object: nextObj };
+    if (dm.hasReference && !hasValidReference(next, ns)) {
+      delete next.refObject;
+      next.enabled = false;
+    }
     if (!isGlobalTarget(next.target) && nextObj === 32 && next.targetObject < 0) next.targetObject = 0;
     applyRoutePatch(activeIdx, next);
   }, { disabled: disabledEdit, 'data-focus-key': `${scope}-mod-src` }));
 
-  const drvSelect = register(select('Modulation driver', MOD_DRIVERS.map(d => [d.id, d.label]), r.driver, val => {
+  const driverOptions = MOD_DRIVERS.filter(d => !d.spatial || hasSpatialRouting(store.state))
+    .filter(d => !d.requiresSource || r.object !== 32);
+  const drvSelect = register(select('Modulation driver', driverOptions.map(d => [d.id, d.label]), r.driver, val => {
     const nextDm = driverMeta(val);
     const nextRoute = {
       ...r,
       driver: val,
+      ...(nextDm.hasReference && !hasValidReference(r, ns) ? { enabled: false } : {}),
       ...(val === 'distanceToPoint' ? { point: r.point || [0, 0, 0] } : {}),
       ...(nextDm.hasZone ? { zoneId: r.zoneId || zoneList(store.state)[0]?.id || 1 } : {}),
       curve: {
@@ -474,9 +501,11 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
       }
     };
     applyRoutePatch(activeIdx, nextRoute);
-  }, { disabled: disabledEdit, title: dm.desc, 'data-focus-key': `${scope}-mod-drv` }));
+  }, { disabled: disabledEdit, title: r.object === 32 && hasSpatialRouting(store.state)
+    ? `${dm.desc}. Choose a source to use source-only drivers.` : dm.desc, 'data-focus-key': `${scope}-mod-drv` }));
 
-  const tgtSelect = register(select('Modulation target', MOD_TARGETS.map(t => [t.id, t.label]), r.target, val => {
+  const targetOptions = MOD_TARGETS.filter(t => !t.spatial || hasSpatialRouting(store.state) || t.id === r.target);
+  const tgtSelect = register(select('Modulation target', targetOptions.map(t => [t.id, t.label]), r.target, val => {
     const nextTm = targetMeta(val);
     let tgtObj = r.targetObject;
     if (nextTm.global) tgtObj = -1;
@@ -494,15 +523,22 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
         nodes: [{ x: 0, y: 0, smooth: false }, { x: 1, y: 1, smooth: false }]
       }
     });
-  }, { disabled: disabledEdit, 'data-focus-key': `${scope}-mod-tgt` }));
+  }, { disabled: disabledEdit, title: tm.desc, 'data-focus-key': `${scope}-mod-tgt` }));
 
   const tgtObjOpts = objectOptions(sources, r.object);
   const tgtObjSelect = !tm.global ? register(select('Target object', tgtObjOpts, r.targetObject, val => {
     applyRoutePatch(activeIdx, { ...r, targetObject: Number(val) });
   }, { disabled: disabledEdit, 'data-focus-key': `${scope}-mod-tgtobj` })) : null;
 
+  const addressOptions = audioTargetOptions(store.state, r);
+  const addressKey = r.target === 'portalLevel' ? 'portalId' : 'outBus';
+  const addressLabel = addressKey === 'portalId' ? 'Target portal' : 'Target Out bus';
+  const addressSelect = addressOptions ? register(select(addressLabel, addressOptions, r[addressKey] || 0, val => {
+    applyRoutePatch(activeIdx, { ...r, [addressKey]: Number(val) });
+  }, { disabled: disabledEdit, title: tm.desc, 'data-focus-key': `${scope}-mod-${addressKey}` })) : null;
+
   const enableToggle = check('Active', !!r.enabled, enabled => applyRoutePatch(activeIdx, { ...r, enabled }), {
-    disabled: disabledEdit,
+    disabled: disabledEdit || (missingRef && !r.enabled),
     'aria-label': 'Route enabled',
     'data-focus-key': `${scope}-mod-active`,
     title: 'Enable or bypass this modulation route'
@@ -559,6 +595,7 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
     element('div', { className: 'mod-field' }, [element('span', { className: 'mod-lbl', text: 'Source' }), objSelect]),
     element('div', { className: 'mod-field mod-field-grow' }, [element('span', { className: 'mod-lbl', text: 'Driver' }), drvSelect]),
     element('div', { className: 'mod-field mod-field-grow' }, [element('span', { className: 'mod-lbl', text: 'Target' }), tgtSelect]),
+    ...(addressSelect ? [element('div', { className: 'mod-field' }, [element('span', { className: 'mod-lbl', text: addressLabel }), addressSelect])] : []),
     ...(tgtObjSelect ? [element('div', { className: 'mod-field' }, [element('span', { className: 'mod-lbl', text: 'Apply to' }), tgtObjSelect])] : []),
     element('div', { className: 'mod-meta-tail' }, [
       element('div', { className: 'mod-field mod-field-hostout', title: hostOutTitle }, [element('span', { className: 'mod-lbl', text: 'Host out' }), hostOutSelect, hostOutLiveEl]),
@@ -592,6 +629,19 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
       element('label', { className: 'mod-xyz-item' }, [element('span', { text: 'X' }), ptField('X', 0, -200, 200)]),
       element('label', { className: 'mod-xyz-item' }, [element('span', { text: 'Y' }), ptField('Y', 1, -200, 200)]),
       element('label', { className: 'mod-xyz-item' }, [element('span', { text: 'Z' }), ptField('Z', 2, 0, 30)])
+    ]);
+  }
+
+  let referenceRow = null;
+  if (dm.hasReference) {
+    const options = sourceObjectOptions(sources).filter(([id]) => id !== 32 && id !== r.object);
+    if (missingRef) options.unshift(['', 'Missing reference']);
+    referenceRow = element('div', { className: 'mod-zone-row' }, [
+      element('span', { className: 'mod-lbl', text: 'Reference source' }),
+      register(select('Reference source', options, missingRef ? '' : r.refObject, val => {
+        if (val !== '') applyRoutePatch(activeIdx, { ...r, refObject: Number(val) });
+      }, { disabled: disabledEdit || !options.some(([id]) => id !== ''), title: dm.desc,
+        'data-focus-key': `${scope}-mod-reference` }))
     ]);
   }
 
@@ -975,11 +1025,13 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
     }, 0);
     const simPrev = sim.previews[activeIdx] || { raw: 0, value: 0 };
     const isWireLive = curMode && !!r.enabled && !!(wire && wire.active);
-    const raw = isWireLive ? wire.raw : simPrev.raw;
+    const invalidDriver = dm.requiresEngine ? !isWireLive
+      : dm.spatial && (simPrev.raw === null || (curMode && r.enabled && wire && !wire.active));
+    const raw = invalidDriver ? null : isWireLive ? wire.raw : simPrev.raw;
     const simVal = tm.hostOnly
       ? Math.max(0, Math.min(1, evaluateModCurveNormalized(draftCurve, raw)))
-      : evaluateModCurve(draftCurve, raw);
-    const val = isWireLive ? wire.value : simVal;
+      : evaluateModTargetValue(draftCurve, raw, r.target);
+    const val = invalidDriver ? null : isWireLive ? wire.value : simVal;
 
     if (zoneLiveEl) {
       const zl = zoneList(store.state);
@@ -992,15 +1044,16 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
       zoneLiveEl.style.setProperty('--zone-colour', zr ? zoneColour(zr, zl.indexOf(zr)) : 'var(--accent, #22c55e)');
     }
     liveStatusBadge.className = `mod-live-badge ${!curMode ? 'phys' : !r.enabled ? 'off' : isWireLive ? 'live' : 'idle'}`;
-    liveStatusBadge.textContent = !curMode ? 'Bypassed (Physical)' : !r.enabled ? 'Disabled' : isWireLive ? 'Live' : 'Idle preview';
+    liveStatusBadge.textContent = missingRef ? 'Missing reference' : !curMode ? 'Bypassed (Physical)' : !r.enabled ? 'Disabled' : invalidDriver ? 'Driver unavailable' : wire?.audioTargetAvailable === false || !audioTargetAvailable(store.state, r)
+      ? 'Audio target unavailable' : isWireLive ? 'Live' : 'Idle preview';
     liveRawText.textContent = formatModValue(raw, dm.unit);
     liveTgtText.textContent = formatModValue(val, tm.unit, tm.isFreq);
 
     const in0 = draftCurve.inputRange[0], in1 = draftCurve.inputRange[1];
-    const inFrac = Math.abs(in1 - in0) > 1e-12 ? Math.max(0, Math.min(1, (raw - in0) / (in1 - in0))) : 0;
+    const inFrac = invalidDriver ? 0 : Math.abs(in1 - in0) > 1e-12 ? Math.max(0, Math.min(1, (raw - in0) / (in1 - in0))) : 0;
     const out0 = draftCurve.outputRange[0], out1 = draftCurve.outputRange[1];
     const outMin = Math.min(out0, out1), outMax = Math.max(out0, out1);
-    const outFrac = tm.hostOnly
+    const outFrac = invalidDriver ? 0 : tm.hostOnly
       ? Math.max(0, Math.min(1, val))
       : (Math.abs(outMax - outMin) > 1e-12 ? Math.max(0, Math.min(1, (val - outMin) / (outMax - outMin))) : 0);
     liveRawFill.style.width = `${(inFrac * 100).toFixed(1)}%`;
@@ -1208,7 +1261,7 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
     ...(tm.hostOnly
       ? []
       : [element('div', { className: 'mod-range-row' }, [
-          element('span', { className: 'mod-lbl', text: `Out (${tm.unit})`, title: `Output range (${tm.unit})` }),
+          element('span', { className: 'mod-lbl', text: `Out (${tm.unit})`, title: tm.desc || `Output range (${tm.unit})` }),
           outMinF,
           element('span', { className: 'mod-sep', text: '…' }),
           outMaxF
@@ -1217,7 +1270,7 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
   ]);
 
   const bottomGrid = element('div', { className: 'mod-win-bottom-grid' }, [rangesCard, liveCard]);
-  editorWrap.append(metaGrid, ...(pointRow ? [pointRow] : []), ...(zonePickRow ? [zonePickRow] : []), ...(midiRow ? [midiRow] : []), curveBox, nodeBar, bottomGrid);
+  editorWrap.append(metaGrid, ...(referenceRow ? [referenceRow] : []), ...(pointRow ? [pointRow] : []), ...(zonePickRow ? [zonePickRow] : []), ...(midiRow ? [midiRow] : []), curveBox, nodeBar, bottomGrid);
 
   return {
     editorWrap,
@@ -1313,7 +1366,7 @@ export function modulationEditorPanel(ctx) {
         const tm = targetMeta(m.activeRoute.target);
         const srcName = shortObjectLabel(m.sources, m.activeRoute.object);
         const tgtPrefix = isGlobalTarget(m.activeRoute.target)
-          ? 'Global'
+          ? audioTargetLabel(store.state, m.activeRoute) ?? 'Global'
           : m.activeRoute.targetObject >= 0 && m.activeRoute.targetObject !== m.activeRoute.object
             ? shortObjectLabel(m.sources, m.activeRoute.targetObject)
             : srcName;

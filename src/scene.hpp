@@ -212,6 +212,7 @@ struct ClutterCfg {
 // multi-tap echo of the sources to the listener. They are not acoustic surfaces: they never touch the traced world, so
 // editing them never re-traces the tail. Written as `#@verbroom-editor-v2 portal ...` lines (only when there are any).
 constexpr int kMaxPortals = 8;
+constexpr int kMaxPortalId = 999999999;
 enum class PortalType : int { Echo = 0 };
 enum class EchoDelayMode : int { Distance = 0, Time = 1 };
 struct EchoPortalParams {

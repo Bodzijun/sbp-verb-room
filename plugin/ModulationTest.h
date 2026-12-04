@@ -7,7 +7,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <sstream>
+#include <tuple>
 #include <vector>
 #include "Modulation.h"
 #include "MovementPath.h"
@@ -157,6 +160,1379 @@ static double rmsEnergy(const std::vector<float>& v, size_t start = 0, size_t en
 }
 
 }  // namespace g4test
+
+static int testR060SpatialDrivers() {
+    using namespace verbp;
+    using g4test::makeRoute;
+
+    {
+        ModulationProcessor mod;
+        mod.reset();
+        ModRouteSet set{};
+        set.count = 2;
+        set.routes[0] = makeRoute(0, ModDriver::HeightAboveFloor, 0, 3, ModTarget::None, 0, 1);
+        set.routes[1] = set.routes[0];
+        set.routes[1].object = kModListenerObject;
+        WallSnapshot walls{};
+        ZoneSnapshotPoly plate{};
+        plate.vertCount = 4;
+        plate.vx = {0, 2, 2, 0};
+        plate.vy = {0, 0, 2, 2};
+        walls.floorZoneCount = 3;
+        const double floorHeights[] = {-1.0, 1.0, 2.0};
+        for (int i = 0; i < 3; ++i) {
+            plate.z = floorHeights[i];
+            walls.floorZones[(size_t)i] = plate;
+        }
+        walls.ceilZoneCount = 1;
+        plate.z = 2.5;
+        walls.ceilZones[0] = plate;
+
+        double poses[kModMaxSources + 1][4]{};
+        std::array<SourceModState, kModMaxSources> sources{};
+        GlobalModState global{};
+        float raw[kMaxModRoutes]{};
+        uint8_t active[kMaxModRoutes]{};
+        double host[kMaxModHostOuts]{};
+        auto eval = [&](int count = 3) {
+            mod.evaluateSegment(set, count, poses, nullptr, nullptr, walls, true, 1, 128, 48000,
+                                sources, global, raw, nullptr, active, host);
+            return active[0] != 0;
+        };
+        poses[0][0] = poses[0][1] = 1;
+        poses[kModListenerObject][2] = 3;
+        check(eval() && raw[0] == 0 && raw[1] == 1, "A2 Height at Z=0 and listener over the highest floor");
+        poses[0][2] = 0.5;
+        check(eval() && raw[0] == 0.5f, "A2 Height below plates uses Z=0 (including material zones)");
+        poses[0][2] = 1.25;
+        check(eval() && raw[0] == 0.25f, "A2 Height between overlapping plates");
+        poses[0][0] = 2; poses[0][2] = 3;
+        check(eval() && raw[0] == 1.0f, "A2 Height includes the edge and ignores a raised ceiling");
+        poses[0][0] = 2.01;
+        check(eval() && raw[0] == 3.0f, "A2 Height outside plates uses the ground");
+
+        set.count = 1;
+        auto& route = set.routes[0];
+        route.driver = ModDriver::AngleOffAxis;
+        std::fill_n(poses[0], 4, 0.0);
+        auto* listener = poses[kModListenerObject];
+        listener[0] = 3; listener[2] = 0; listener[3] = 78;
+        check(eval() && raw[0] == 0, "A2 Angle ahead is 0 degrees regardless of listener yaw");
+        poses[0][3] = 90;
+        check(eval() && raw[0] == 90, "A2 Angle to the side is 90 degrees");
+        poses[0][3] = 180;
+        check(eval() && raw[0] == 180, "A2 Angle behind is 180 degrees");
+        listener[0] = 0; listener[2] = 3;
+        check(eval() && raw[0] == 90, "A2 Angle directly above the source is 90 degrees");
+        listener[2] = 0;
+        check(eval() && raw[0] == 0, "A2 Angle at coincident centres is 0 degrees");
+        route.object = kModListenerObject;
+        check(!validModRoute(route) && !eval(), "A2 Angle cannot use Listener as driver object");
+
+        route.object = 0;
+        route.driver = ModDriver::SourceToSourceDistance;
+        poses[1][0] = 3; poses[1][1] = 4; poses[1][2] = 12;
+        check(!eval() && raw[0] == 0, "A2 missing reference is inactive");
+        route.refObject = 1;
+        route.curve.inputMax = 13;
+        route.hostOut = 1;
+        check(eval() && raw[0] == 13 && host[0] == 1, "A2 distance 3-4-12 = 13 m and drives Mod Out");
+        check(!eval(1) && raw[0] == 0, "A2 reference outside the live source list is inactive");
+        route.refObject = 0;
+        check(!eval(), "A2 self reference is inactive");
+        route.refObject = 2;
+        check(eval() && raw[0] == 0, "A2 different sources at coincident centres are valid");
+
+        route.refObject = 1;
+        eval();
+        mod.snapped = false;
+        route.refObject = 2;
+        route.releaseMs = 1000;
+        const double expected = 0.5 * std::exp(-128.0 / 48000.0);
+        check(eval() && std::abs(host[0] - expected) < 1e-12, "A2 replacing reference resets normalized smoothing to neutral");
+        poses[2][0] = std::numeric_limits<double>::quiet_NaN();
+        check(!eval() && raw[0] == 0, "A2 nonfinite reference pose is inactive");
+
+        ModMidiGenerator<kMaxModRoutes> generator;
+        route.midi.mode = ModMidiMode::Gate;
+        ModMidiRouteInput in{&route.midi, true, 1.0, 13.0, modRouteMidiIdentity(route)};
+        std::vector<int> events;
+        const auto record = [&](const ModMidiEvent& event) { events.push_back(event.status); };
+        generator.process(&in, 1, 0, 128, 48000, record);
+        route.refObject = 1;
+        in.norm = 0;
+        in.identity = modRouteMidiIdentity(route);
+        generator.process(&in, 1, 128, 128, 48000, record);
+        check(events == std::vector<int>{0x90, 0x80}, "A2 changing reference releases a held MIDI Gate note");
+    }
+
+    // The driven source and listener are stationary. Only the silent driver/reference moves.
+    auto processor = std::make_unique<VerbProcessor>();
+    auto& p = *processor;
+    p.setTailSettings({4000, false});
+    p.setPlayConfigDetails(2, 2, 48000, 128);
+    p.prepareToPlay(48000, 128);
+    check(waitReady(p, 90), "A2 processor ready");
+    const auto room = juce::String(g4test::kBoxScene) +
+        "source S2 6 5 1.5 0 0 0 0\n"
+        "zone floor plaster 5 4 9 4 9 6 5 6\n"
+        "zone floor plaster at 1 5 4 9 4 9 6 5 6\n"
+        "zone floor plaster at 2 5 4 9 4 9 6 5 6\n"
+        "zone ceiling plaster at 3 5 4 9 4 9 6 5 6\n";
+    p.loadSceneText(room, "R060 spatial drivers", true);
+    if (!waitReady(p, 90)) { check(false, "A2 test room loads"); return 1; }
+    auto configs = p.getSources();
+    configs.resize(2);
+    configs[0].format = configs[1].format = 0;
+    configs[0].firstIn = 0; configs[1].firstIn = 1;
+    p.setSources(configs);
+    check(waitReady(p, 90), "A2 test room has two mono source inputs and stereo output");
+    setP(p, "mode", 1);
+    setP(p, "soloDirect", 1);
+    setP(p, "spatialDry", 1);
+    setP(p, "s2x", 6); setP(p, "s2y", 5); setP(p, "s2z", 1.5);
+    setP(p, "s1x", 3.5); setP(p, "s1y", 5); setP(p, "s1z", 1.5);
+    setP(p, "lx", 2); setP(p, "ly", 5); setP(p, "lz", 1.5);
+
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    midi.ensureSize(4096);
+    auto telemetry = [&] {
+        for (int i = 0; i < 48; ++i) {
+            audio.clear();
+            stage2Process(p, audio, midi);
+        }
+        VerbProcessor::ModLiveSample sample{};
+        int count = 0;
+        p.webModTelemetry(&sample, 1, count);
+        return sample;
+    };
+    auto impulse = [&] {
+        g4test::drainTail(p, 128);
+        double peak = 0;
+        for (int b = 0; b < 16; ++b) {
+            audio.clear();
+            if (b == 0) audio.setSample(0, 0, 1.0f);
+            stage2Process(p, audio, midi);
+            peak = std::max(peak, (double)audio.getMagnitude(0, 0, audio.getNumSamples()));
+        }
+        return peak;
+    };
+
+    auto height = makeRoute(1, ModDriver::HeightAboveFloor, 0, 1, ModTarget::SourceGain, 0, -12, 0, 0, 0);
+    auto angle = makeRoute(1, ModDriver::AngleOffAxis, 0, 180, ModTarget::SourceGain, 0, -12, 0, 0, 0);
+    auto distance = makeRoute(0, ModDriver::SourceToSourceDistance, 2.5, 6.5, ModTarget::SourceGain, 0, -12);
+    distance.refObject = 1;
+    struct PoseCase {
+        const char* name;
+        ModulationRoute route;
+        const char* param;
+        double lo, hi, rawLo, rawHi;
+    };
+    const std::array<PoseCase, 3> cases{{
+        {"Height", height, "s2z", 1, 1.9, 0, 0.9},
+        {"Angle", angle, "s2az", 180, 0, 0, 180},
+        {"S2S", distance, "s2x", 6, 10, 2.5, 6.5}
+    }};
+    for (auto c : cases) {
+        c.route.hostOut = 1;
+        c.route.midi.mode = ModMidiMode::CC;
+        // Reset the other source coordinates before measuring this case.
+        setP(p, "s2x", 6); setP(p, "s2z", 1.5); setP(p, "s2az", 180);
+        check(p.setModulationRoutes({c.route}), "A2 accepts gain + host + MIDI route");
+        setP(p, c.param, c.lo);
+        const auto xml = p4test::stateXml(p);
+        const auto preset = p.getRoomPresetText();
+        auto render = [&] {
+            setP(p, c.param, c.lo);
+            const auto lo = impulse();
+            setP(p, c.param, c.hi);
+            const auto hi = impulse();
+            return std::array<double, 2>{lo, hi};
+        };
+        const auto baseline = render();
+        const double ratio = baseline[1] / baseline[0];
+        const double expected = std::pow(10.0, c.route.curve.evaluate(c.rawHi) / 20.0);
+        std::printf("A2 %s impulse low %.8f high %.8f ratio %.6f expected %.6f\n",
+                    c.name, baseline[0], baseline[1], ratio, expected);
+        check(baseline[0] > 1e-5 && std::abs(ratio - expected) < 0.01, "A2 measured gain change matches the route curve");
+        auto sameRender = [&] {
+            if (!waitReady(p, 90) || p.getModulationRoutes() != std::vector<ModulationRoute>{c.route}) return false;
+            const auto reloaded = render();
+            const double errorDb = std::max(std::abs(20 * std::log10(reloaded[0] / baseline[0])),
+                                            std::abs(20 * std::log10(reloaded[1] / baseline[1])));
+            std::printf("A2 %s impulse reload maximum error %.6g dB\n", c.name, errorDb);
+            return std::isfinite(errorDb) && errorDb < 0.01;
+        };
+        check(p4test::loadStateXml(p, xml) && sameRender(), "A2 XML state reload preserves route and both impulses");
+        juce::String error;
+        p.setKeepRoutingEnabled(false);
+        check(p.loadRoomPresetText(preset, error) && sameRender(), "A2 format-2 preset reload preserves route and both impulses");
+        p.setKeepRoutingEnabled(true);
+        check(p.loadRoomPresetText(preset, error) && sameRender(), "A2 Keep I/O reload preserves local route and both impulses");
+        p.setKeepRoutingEnabled(false);
+
+        setP(p, c.param, c.lo);
+        const auto audible = telemetry();
+        const auto host = p.modOutParameter(0)->getValue();
+        const auto midiValue = p.webMidiLastMessage(0);
+        auto external = c.route;
+        external.target = ModTarget::None;
+        external.targetObject = -1;
+        external.curve.outputMin = 0;
+        external.curve.outputMax = 1;
+        p.setModulationRoutes({external});
+        const auto externalOnly = telemetry();
+        check(audible.active && externalOnly.active && std::abs(audible.raw - c.rawLo) < 2e-5 &&
+              audible.raw == externalOnly.raw && host == p.modOutParameter(0)->getValue() &&
+              midiValue != 0 && midiValue == p.webMidiLastMessage(0),
+              "A2 DSP and external-only branches agree on raw driver, Mod Out and MIDI CC");
+    }
+
+    // Height reads unscaled poses and unscaled floor plates.
+    setP(p, "s2x", 6); setP(p, "s2z", 1.5);
+    height.target = ModTarget::None;
+    height.targetObject = -1;
+    height.curve.outputMin = 0; height.curve.outputMax = 1;
+    p.setModulationRoutes({height});
+    const auto at100 = telemetry();
+    setP(p, "size", 150);
+    const auto sizeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!p.isWebSceneCurrent() && std::chrono::steady_clock::now() < sizeDeadline) {
+        audio.clear();
+        stage2Process(p, audio, midi);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+    }
+    check(p.isWebSceneCurrent(), "A2 Size rebuild completes");
+    const auto at150 = telemetry();
+    check(at100.active && at150.active && std::abs(at100.raw - 0.5f) < 2e-5f && at150.raw == at100.raw,
+          "A2 Height remains 0.5 m with Size at 150 percent");
+
+    std::printf("A2 Height raw with Size 100/150: %.7f / %.7f m\n", at100.raw, at150.raw);
+
+    setP(p, "size", 100);
+    MovementPath path;
+    path.points = {{3.5, 5, 1.25}, {4.5, 5, 1.25}};
+    path.enabled = true;
+    path.wander.enabled = true;
+    path.wander.ampVertM = 0.12;
+    path.wander.rateHz = 0.9;
+    path.wander.pinEnds = false;
+    setP(p, "s1path", 0.5);
+    MovementPath follower;
+    follower.enabled = true;
+    follower.follow.target = 0;
+    follower.follow.offset[2] = 0.25;
+    check(p.setMovementPath(0, path) && p.setMovementPath(1, follower) && waitReady(p, 90),
+          "A2 follower path with vertical Wander configured");
+    const auto followerHeight = telemetry();
+    const auto live = p.livePosition(1);
+    std::printf("A2 follower Height %.7f at live Z %.7f\n", followerHeight.raw, live[2]);
+    check(followerHeight.active && std::abs(followerHeight.raw - live[2]) < 2e-5 &&
+          std::abs(followerHeight.raw - 1.5) > 1e-4, "A2 Height uses the follower's Wander-displaced centre");
+
+    check(p.setMovementPath(0, {}) && p.setMovementPath(1, {}), "A2 clears follower and driver paths");
+    setP(p, "s2x", 6); setP(p, "s2z", 1.5); setP(p, "s2az", 0); setP(p, "s2path", 0);
+    angle.target = ModTarget::None; angle.targetObject = -1;
+    angle.curve.outputMin = 0; angle.curve.outputMax = 1;
+    p.setModulationRoutes({angle});
+    path = MovementPath{};
+    path.enabled = true;
+    path.points = {{6, 5, 1.5}, {5, 5, 1.5}};
+    path.orient = true;
+    path.orientOffset = 90;
+    p.setMovementPath(1, path);
+    const auto tangent = telemetry();
+    path.orient = false;
+    path.lookAt = true;
+    path.lookTarget = kModListenerObject;
+    path.orientOffset = 0;
+    p.setMovementPath(1, path);
+    const auto looking = telemetry();
+    path.lookTarget = 31;
+    p.setMovementPath(1, path);
+    const auto fallback = telemetry();
+    std::printf("A2 Angle tangent/look-at/fallback %.6f / %.6f / %.6f\n", tangent.raw, looking.raw, fallback.raw);
+    // The pose is read after APVTS quantization and segment interpolation.
+    check(tangent.active && std::abs(tangent.raw - 90) < 1e-3 && looking.active && looking.raw < 1e-3 &&
+          fallback.active && std::abs(fallback.raw - 180) < 1e-3, "A2 Angle tracks Along path with offset, Look at and manual fallback");
+    p.setSourceDirectivity(1, "th_koeln_voice_sentence", 0.8, {}, {}, {}, 90.0, 35.0, 20.0);
+    const auto aimed = telemetry();
+    check(aimed.active && std::abs(aimed.raw - fallback.raw) < 1e-3, "A2 Angle ignores instrument profile Aim");
+    p.setSourceDirectivity(1, "none", 1.0);
+
+    p.setMovementPath(1, {});
+    p.setModulationRoutes({distance});
+    auto saved = juce::parseXML(p4test::stateXml(p));
+    if (saved) {
+        if (auto* mod = saved->getChildByName("Modulation"))
+            if (auto* route = mod->getChildByName("Route")) route->removeAttribute("refObject");
+    }
+    check(saved && p4test::loadStateXml(p, saved->toString()) && waitReady(p, 90) &&
+          p.getModulationRoutes().size() == 1 && p.getModulationRoutes()[0].refObject == -1 &&
+          !telemetry().active, "A2 state with missing reference retains the inactive route for repair");
+
+    auto globalDistance = distance;
+    globalDistance.target = ModTarget::Mix;
+    globalDistance.curve.outputMin = 0; globalDistance.curve.outputMax = -25;
+    p.setModulationRoutes({distance, globalDistance});
+    const auto pairedPreset = p.getRoomPresetText();
+    configs.resize(1);
+    p.setSources(configs);
+    p.setKeepRoutingEnabled(true);
+    juce::String error;
+    check(p.loadRoomPresetText(pairedPreset, error) && waitReady(p, 90) &&
+          p.getSources().size() == 1 && p.getModulationRoutes().empty(),
+          "A2 Keep I/O checks local indices for both local and imported routes");
+    std::printf("A2 spatial drivers: %d failures\n", fails);
+    return fails ? 1 : 0;
+}
+
+static int testR060DirectOcclusion() {
+    using namespace verbp;
+    const std::string base = std::string(g4test::kBoxScene) +
+        "material screen 0.1 0.1 0.1 0.1 0.1 0.1 0.1 0 0\n"
+        "transmit screen 6.020599913 6.020599913 6.020599913 6.020599913 6.020599913 6.020599913 6.020599913\n";
+    const std::string partial = "wall 2.75 2 2.75 8 screen 0.5 2.5\n";
+    const std::string opaque = "wall 2.75 4 2.75 6 plaster 0 4\n";
+    auto parse = [&](const std::string& suffix) {
+        std::istringstream stream(base + suffix);
+        return verb::parseScene(stream, "A3 occlusion");
+    };
+    verb::EngineConfig cfg;
+    cfg.tailThread = false;
+    cfg.manualWorker = true;
+    cfg.sharedTail = true;
+    cfg.tailRays = 1000;
+    cfg.erOrder = 1;
+    auto run = [&](const std::string& suffix, double z = 1.5, bool ambix = false, bool splitReceivers = false) {
+        auto scene = parse(suffix);
+        if (ambix)
+            scene.receivers = verb::makeReceiverArray(verb::Layout::AmbiX3, scene.listenerPos, 0.1, 16);
+        else
+            scene.receivers.resize(splitReceivers ? 2 : 1);
+        if (splitReceivers) scene.receivers[1].pos.y = 8;
+        if (z > 0) {
+            scene.listenerPos.z = z;
+            for (auto& receiver : scene.receivers) receiver.pos.z = z;
+            scene.sources[0].pos.z = z;
+        } else {
+            scene.listenerPos.z = scene.receivers[0].pos.z = 1.1;
+            scene.sources[0].pos.z = 1.9;
+        }
+        auto engine = std::make_unique<verb::Engine>(scene, cfg);
+        engine->setSoloMask(1);
+        float in[128]{}, out[16][128]{};
+        const float* ip[] = {in};
+        float* op[16]{};
+        for (int i = 0; i < engine->numReceivers(); ++i) op[i] = out[i];
+        // Activate after the regular source solve has settled and gone idle.
+        for (int i = 0; i < 420; ++i) engine->process(ip, op, 128);
+        check(!engine->directOcclusionSnapshot(), "A3 no snapshot without a request");
+        engine->requestDirectOcclusion(1);
+        const auto* snap = engine->directOcclusionSnapshot();
+        check(snap && !(*snap)[0].valid, "A3 first request waits for a control solve");
+        engine->process(ip, op, 128);
+        const auto initial = (*engine->directOcclusionSnapshot())[0];
+        const double percent = initial.valid ? 100 * (1 - initial.sumT2 / initial.receiverCount) : -1;
+        std::vector<float> response;
+        for (int i = 0; i < 12; ++i) {
+            in[0] = i == 0 ? 1.f : 0.f;
+            engine->process(ip, op, 128);
+            response.insert(response.end(), out[0], out[0] + 128);
+        }
+        const auto held = (*engine->directOcclusionSnapshot())[0];
+        check(held.valid && held.sumT2 == initial.sumT2, "A3 stationary point keeps its last measurement");
+        engine->notifyJump();
+        check(!engine->directOcclusionSnapshot(), "A3 jump immediately masks the previous measurement");
+        engine->process(ip, op, 128);
+        check(engine->directOcclusionSnapshot() && (*engine->directOcclusionSnapshot())[0].valid,
+              "A3 jump is followed by a fresh solve");
+        engine->requestDirectOcclusion(0);
+        engine->requestDirectOcclusion(1);
+        check(!(*engine->directOcclusionSnapshot())[0].valid, "A3 re-enabled point cannot reuse a stale measurement");
+        if (suffix.empty() && !ambix) {
+            engine->process(ip, op, 128);
+            check(engine->setScene(parse(opaque)) && !engine->directOcclusionSnapshot(),
+                  "A3 pending world invalidates the previous snapshot");
+            engine->process(ip, op, 128);
+            const auto* fresh = engine->directOcclusionSnapshot();
+            check(fresh && (*fresh)[0].valid && (*fresh)[0].sumT2 == 0, "A3 new world publishes its own geometry");
+        }
+        std::printf("A3 direct %.6f %% (%d independent receivers)\n", percent, initial.receiverCount);
+        return std::make_tuple(percent, initial.receiverCount, std::move(response));
+    };
+    const auto [clear, monoCount, openIr] = run("");
+    const auto [wall, wallCount, blockedIr] = run(opaque + "diffraction 0\n");
+    const auto [through, throughCount, screenIr] = run(partial + "diffraction 0\n");
+    check(clear == 0 && monoCount == 1 && wall == 100 && wallCount == 1 &&
+          std::abs(through - 75) < 1e-4 && throughCount == 1, "A3 open, opaque and 0.25 energy transmission");
+    check(std::abs(std::get<0>(run(partial + "wall 3 2 3 8 screen 0.5 2.5\ndiffraction 0\n")) - 93.75) < 1e-4,
+          "A3 successive 0.25 energy transmissions give 93.75 percent loss");
+    check(std::get<0>(run(partial, 3)) == 0 && std::get<0>(run(partial, 0.25)) == 0, "A3 legs over and under the wall are clear");
+    check(std::get<0>(run("zone floor plaster at 1.5 2.4 4 3.1 4 3.1 6 2.4 6\n", -1)) == 100,
+          "A3 a direct leg crossing a raised floor plate is blocked");
+    const auto [wide, independent, wideIr] = run(partial + "diffraction 0\n", 1.5, true);
+    check(std::abs(wide - 75) < 1e-4 && independent == 1 && !wideIr.empty(), "A3 coincident AmbiX3 channels count once");
+    const auto [split, splitCount, splitIr] = run(opaque + "diffraction 0\n", 1.5, false, true);
+    check(split == 50 && splitCount == 2 && !splitIr.empty(), "A3 independent receivers contribute equal weight");
+    const auto [diffracted, diffCount, diffIr] = run(opaque + "diffraction 1\n");
+    const auto peak = [](const std::vector<float>& ir) {
+        float p = 0;
+        for (float x : ir) p = std::max(p, std::abs(x));
+        return p;
+    };
+    check(diffracted == 100 && diffCount == 1 && peak(diffIr) > 1e-5f && peak(blockedIr) < 1e-6f,
+          "A3 diffraction is audible at 100 percent direct loss");
+    const std::string edge = "wall 2.75 5.08 2.75 7 plaster 0 4\n";
+    const double edgeOff = std::get<0>(run(edge + "diffraction 0\n"));
+    const double edgeOn = std::get<0>(run(edge + "diffraction 1\n"));
+    check(edgeOff == 0 && edgeOn > 1 && edgeOn < 100, "A3 clear near-edge leg is trimmed only with diffraction on");
+    const double measured = g4test::goertzelMag(screenIr, 48000, 1000) / g4test::goertzelMag(openIr, 48000, 1000);
+    std::printf("A3 direct 1 kHz amplitude ratio %.8f, expected %.8f\n", measured, std::sqrt(1 - through / 100));
+    check(std::abs(measured - std::sqrt(1 - through / 100)) < 1e-4,
+          "A3 measured direct impulse at 1 kHz agrees with the geometry");
+
+    // The driver is silent. A separate, unobstructed input makes its modulation gain measurable.
+    auto processor = std::make_unique<VerbProcessor>();
+    auto& p = *processor;
+    E9bAccess::useManualTailWorker(p);
+    p.setTailSettings({4000, false});
+    p.setPlayConfigDetails(2, 2, 48000, 128);
+    p.prepareToPlay(48000, 128);
+    const auto load = [&](const std::string& wallText) {
+        p.loadSceneText(juce::String(base + wallText + "source S2 2 3 1.5 0 0 0 0\ndiffraction 0\n"),
+                        "A3 modulation", true);
+        return waitReady(p, 90);
+    };
+    if (!load(partial)) { check(false, "A3 modulation room ready"); return 1; }
+    auto sources = p.getSources();
+    sources.resize(2);
+    sources[0].format = sources[1].format = 0;
+    sources[0].firstIn = 0;
+    sources[1].firstIn = 1;
+    p.setSources(sources);
+    if (!waitReady(p, 90)) { check(false, "A3 mono sources ready"); return 1; }
+    setP(p, "mode", 1);
+    setP(p, "soloDirect", 1);
+    setP(p, "spatialDry", 1);
+    setP(p, "lx", 2); setP(p, "ly", 5); setP(p, "lz", 1.5);
+    setP(p, "s1x", 3.5); setP(p, "s1y", 5); setP(p, "s1z", 1.5);
+    setP(p, "s2x", 2); setP(p, "s2y", 3); setP(p, "s2z", 1.5);
+
+    auto route = g4test::makeRoute(0, ModDriver::DirectOcclusion, 0, 100, ModTarget::SourceGain, 0, -12, 0, 0, 1);
+    route.hostOut = 1;
+    route.midi.mode = ModMidiMode::Gate;
+    auto listenerRoute = route;
+    listenerRoute.object = kModListenerObject;
+    check(!validModRoute(listenerRoute) && p.setModulationRoutes({route}), "A3 accepts source routes and rejects Listener");
+
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    midi.ensureSize(8192);
+    g4test::PlayHeadMock head;
+    head.playing = true;
+    p.setPlayHead(&head);
+    auto process = [&](float sample = 0.f) {
+        audio.clear();
+        midi.clear();
+        audio.setSample(1, 0, sample);
+        stage2Process(p, audio, midi);
+        head.samples += 128;
+    };
+    auto telemetry = [&] {
+        VerbProcessor::ModLiveSample sample{};
+        int count = 0;
+        p.webModTelemetry(&sample, 1, count);
+        return sample;
+    };
+    auto warm = [&] { for (int i = 0; i < 64; ++i) process(); };
+    auto impulse = [&] {
+        warm();
+        float peakValue = 0.f;
+        for (int i = 0; i < 16; ++i) {
+            process(i == 0 ? 1.f : 0.f);
+            peakValue = std::max(peakValue, audio.getMagnitude(0, 0, 128));
+        }
+        return peakValue;
+    };
+    process();
+    check(!telemetry().active, "A3 route is inactive before a new Bundle publishes its first solve");
+    warm();
+    check(telemetry().active && std::abs(telemetry().raw - 75) < 1e-4 &&
+          std::abs(p.modOutParameter(0)->getValue() - 0.75f) < 1e-5f &&
+          (p.webMidiLastMessage(0) & 0xf0) == 0x90, "A3 source drives raw telemetry, Mod Out and MIDI Gate");
+    head.samples += 96000;
+    process();
+    bool releasedOnSeek = false, retriggeredOnSeek = false;
+    for (const auto event : midi) {
+        const auto message = event.getMessage();
+        releasedOnSeek |= message.isNoteOff() && message.getNoteNumber() == route.midi.number;
+        retriggeredOnSeek |= message.isNoteOn();
+    }
+    check(!telemetry().active && releasedOnSeek && !retriggeredOnSeek,
+          "A3 stationary seek invalidates driver and releases MIDI Gate");
+    warm();
+    check(telemetry().active && std::abs(telemetry().raw - 75) < 1e-4, "A3 new control solve reactivates driver after seek");
+    auto external = route;
+    external.target = ModTarget::None;
+    external.targetObject = -1;
+    external.curve.outputMax = 1;
+    check(p.setModulationRoutes({external}), "A3 route supports the external-only branch");
+    const float basePeak = impulse();
+    check(telemetry().active && std::abs(telemetry().raw - 75) < 1e-4, "A3 external-only branch reads the same snapshot");
+    p.setModulationRoutes({route});
+    const float modPeak = impulse();
+    const double expected = std::pow(10., route.curve.evaluate(75) / 20.);
+    std::printf("A3 modulation impulse ratio %.8f expected %.8f\n", modPeak / basePeak, expected);
+    check(basePeak > 1e-5 && std::abs(modPeak / basePeak - expected) < 1e-4, "A3 route gain matches the measured impulse");
+
+    const auto xml = p4test::stateXml(p);
+    const auto preset = p.getRoomPresetText();
+    const auto sameRender = [&] {
+        return waitReady(p, 90) && p.getModulationRoutes() == std::vector<ModulationRoute>{route} &&
+               std::abs(impulse() - modPeak) < 1e-5 && telemetry().active && std::abs(telemetry().raw - 75) < 1e-4 &&
+               (p.webMidiLastMessage(0) & 0xf0) == 0x90;
+    };
+    check(p4test::loadStateXml(p, xml) && sameRender(), "A3 XML reload preserves route, impulse and Gate");
+    for (bool keep : {false, true}) {
+        juce::String error;
+        p.setKeepRoutingEnabled(keep);
+        check(p.loadRoomPresetText(preset, error) && sameRender(),
+              keep ? "A3 Keep I/O reload preserves local route, impulse and Gate" : "A3 .verbroom reload preserves route, impulse and Gate");
+    }
+    p.setKeepRoutingEnabled(false);
+
+    // One stereo source with independent points on either side of the wall's projection.
+    auto pair = sources[0];
+    pair.format = 1;
+    pair.channels = 2;
+    pair.sum = false;
+    pair.freePoints = true;
+    pair.ox = {0, 0}; pair.oy = {0, 3}; pair.oz = {0, 0};
+    if (load(opaque)) {
+        p.setSources({pair});
+        if (waitReady(p, 90)) {
+            setP(p, "s1x", 3.5); setP(p, "s1y", 5); setP(p, "s1z", 1.5); setP(p, "s1az", 0);
+            setP(p, "lx", 2); setP(p, "ly", 5); setP(p, "lz", 1.5);
+            p.setModulationRoutes({external});
+            warm();
+            check(telemetry().active && std::abs(telemetry().raw - 50) < 1e-4,
+                  "A3 two points with one blocked leg average to 50 percent");
+        } else check(false, "A3 two-point source ready");
+    } else check(false, "A3 replacement scene ready");
+    p.setPlayHead(nullptr);
+    return fails ? 1 : 0;
+}
+
+namespace a4test {
+using namespace verbp;
+using stembustest::Signal;
+using stembustest::Layout;
+
+static ModulationRoute level(ModTarget target, double db, int address) {
+    auto route = g4test::makeRoute(kModListenerObject, ModDriver::Y, 0, 6, target, db, db);
+    if (target == ModTarget::PortalLevel) route.portalId = address;
+    else route.outBus = address;
+    return route;
+}
+
+static verb::Portal echo(int id, double delay) {
+    verb::Portal portal;
+    portal.id = id;
+    portal.name = "Stage echo";
+    portal.pos = {4.0, 7.0, 1.8};
+    portal.azimuthDeg = -90;
+    portal.widthM = 8;
+    portal.levelDb = 0;
+    portal.echo.delayMode = verb::EchoDelayMode::Time;
+    portal.echo.delayMs = delay;
+    portal.echo.taps = 1;
+    portal.echo.feedback = 0.16;
+    portal.echo.spread = portal.echo.modDepth = 0;
+    return portal;
+}
+
+static bool weighted(const Signal& base, const Signal& actual, float gainRoom, float gainAux) {
+    if (actual.empty() || actual.size() != base.size()) return false;
+    const size_t width = actual.size() / 2;
+    double peak = 0, error = 0, sumError = 0, auxPeak = 0;
+    for (size_t ch = 0; ch < actual.size(); ++ch) {
+        if (actual[ch].size() != base[ch].size()) return false;
+        const float scale = ch < width ? gainRoom : gainAux;
+        for (size_t i = 0; i < base[ch].size(); ++i) {
+            const double ref = base[ch][i];
+            peak = std::max(peak, std::abs(ref));
+            if (ch >= width) auxPeak = std::max(auxPeak, std::abs(ref));
+            error = std::max(error, std::abs(actual[ch][i] - ref * scale));
+            if (ch < width) {
+                const double refSum = ref * scale + base[ch + width][i] * gainAux;
+                sumError = std::max(sumError, std::abs(actual[ch][i] + actual[ch + width][i] - refSum));
+            }
+        }
+    }
+    std::printf("A4 weighted peak %.8g aux %.8g error %.8g sum error %.8g\n", peak, auxPeak, error, sumError);
+    return peak > 1e-7 && auxPeak > 1e-7 && error <= peak * 2e-5 && sumError <= peak * 3e-5;
+}
+
+static void outWetPaths() {
+    using Mode = stembustest::Mode;
+    const auto cut = level(ModTarget::OutBusLevel, -6, 4);
+    const float gain = (float)std::pow(10., -6. / 20.);
+    constexpr int freezeStepBlock = 320;
+    const auto captureWet = [&](Mode mode, bool modulated, float& duckDb) {
+        auto p = stembustest::processor(Layout::stereo(), 9, 4);
+        if (!p || !stembustest::setup(*p, verb::Layout::StereoORTF, 4, mode, true)) return Signal{};
+        if (modulated && mode != Mode::Freeze) p->setModulationRoutes({cut});
+        auto engine = E9bAccess::engine(*p);
+        if (!engine) return Signal{};
+        int blocks = 0;
+        const auto process = [&](VerbProcessor& proc, juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) {
+            if (modulated && mode == Mode::Freeze && blocks == 512 + freezeStepBlock)
+                proc.setModulationRoutes({cut});
+            ++blocks;
+            stage2Process(proc, audio, midi);
+            duckDb = std::max(duckDb, std::abs(proc.webDuckReductionDb()));
+        };
+        return stemimpulse::capture(*p, *engine, mode, 4, -1, process);
+    };
+    for (const auto mode : {Mode::Duck, Mode::Freeze}) {
+        float baseDuck = 0.f, modDuck = 0.f;
+        const auto base = captureWet(mode, false, baseDuck);
+        const auto mod = captureWet(mode, true, modDuck);
+        if (mode == Mode::Freeze) {
+            double frozenEnergy = 0;
+            if (base.size() == 4)
+                for (int i = 350 * 128; i < 420 * 128; ++i) frozenEnergy += (double)base[2][(size_t)i] * base[2][(size_t)i];
+            auto expected = base;
+            if (expected.size() == 4) {
+                juce::SmoothedValue<float> envelope(1.f);
+                envelope.reset(48000.0, 0.020);
+                envelope.setTargetValue(gain);
+                for (size_t i = freezeStepBlock * 128; i < expected[2].size(); ++i) {
+                    const float g = envelope.getNextValue();
+                    expected[2][i] *= g;
+                    expected[3][i] *= g;
+                }
+            }
+            check(frozenEnergy > 1e-8 && weighted(expected, mod, 1, 1),
+                  "A4 an Out level change during held Freeze preserves the internal waveform");
+        } else {
+            check(baseDuck > 0.f && baseDuck == modDuck && weighted(base, mod, 1, gain),
+                  "A4 Out scales wet audio with the same internal Duck reduction");
+        }
+    }
+
+    auto lfe = stembustest::processor(Layout::create5point1(), 9, 12);
+    if (!lfe) { check(false, "A4 5.1 processor ready"); return; }
+    auto output = lfe->getOutputCfg();
+    output.layout = (int)verb::Layout::Surround51;
+    lfe->setOutputCfg(output);
+    std::vector<SourceCfg> sources(2);
+    sources[0].format = sources[1].format = 5;
+    sources[1].firstIn = 6;
+    sources[1].stem = 3;
+    lfe->setSources(sources);
+    setP(*lfe, "mix", 100);
+    setP(*lfe, "spatialDry", 1);
+    setP(*lfe, "mode", 1);
+    if (!waitReady(*lfe, 90)) { check(false, "A4 5.1 LFE layout ready"); return; }
+    juce::AudioBuffer<float> audio(12, 193);
+    juce::MidiBuffer midi;
+    const auto impulse = [&](bool modulated) {
+        lfe->setModulationRoutes(modulated ? std::vector<ModulationRoute>{cut} : std::vector<ModulationRoute>{});
+        for (int i = 0; i < 40; ++i) { audio.clear(); stage2Process(*lfe, audio, midi); }
+        audio.clear();
+        audio.setSample(3, 0, 0.25f);
+        audio.setSample(9, 0, 0.125f);
+        stage2Process(*lfe, audio, midi);
+        std::array<float, 12> outputSamples{};
+        for (int ch = 0; ch < 12; ++ch) outputSamples[(size_t)ch] = audio.getSample(ch, 0);
+        return outputSamples;
+    };
+    const auto base = impulse(false);
+    const auto mod = impulse(true);
+    const auto lfeIndex = (size_t)Layout::create5point1().getChannelIndexForType(Layout::LFE);
+    check(base[lfeIndex] != 0.f && base[6 + lfeIndex] != 0.f &&
+          base[lfeIndex] == mod[lfeIndex] && std::abs(base[6 + lfeIndex] * gain - mod[6 + lfeIndex]) < 1e-7f,
+          "A4 Out scales the packed auxiliary LFE after the LFE mix");
+}
+
+static void outTransitions() {
+    auto p = stembustest::processor(Layout::stereo(), 9, 2);
+    if (!p || !stembustest::setup(*p, verb::Layout::StereoORTF, 2, stembustest::Mode::PassThrough, true)) {
+        check(false, "A4 Out transition processor ready");
+        return;
+    }
+    auto sources = p->getSources();
+    sources[1].stem = 3;
+    p->setSources(sources);
+    dryfoldtest::mode(*p, false);
+    setP(*p, "mix", 0); setP(*p, "spatialDry", 0); setP(*p, "mode", 1);
+    if (!waitReady(*p, 90)) { check(false, "A4 transition fixture ready"); return; }
+    auto out = level(ModTarget::OutBusLevel, -6, 4);
+    const float cut = (float)std::pow(10., -6. / 20.);
+    g4test::PlayHeadMock head;
+    head.playing = true;
+    p->setPlayHead(&head);
+    const auto tone = [](int64_t sample) { return 0.13f + 0.05f * std::sin((float)(sample % 48000) * 0.03f); };
+    juce::AudioBuffer<float> audio(4, 193);
+    juce::MidiBuffer midi;
+    auto pump = [&] {
+        audio.clear();
+        for (int i = 0; i < audio.getNumSamples(); ++i) {
+            audio.setSample(0, i, 0.15f);
+            audio.setSample(1, i, tone(head.samples + i));
+        }
+        stage2Process(*p, audio, midi);
+        head.samples += audio.getNumSamples();
+    };
+    for (int i = 0; i < 10; ++i) pump();
+    p->setModulationRoutes({out});
+    pump();
+    const float first = audio.getSample(3, 0) / tone(head.samples - audio.getNumSamples());
+    const float expected = 1.f + (cut - 1.f) / 960.f;
+    check(std::abs(first - expected) < 2e-6, "A4 Out step starts with a sample gain ramp on a continuous tone");
+    for (int i = 0; i < 10; ++i) pump();
+    auto room = out;
+    room.outBus = 1;
+    p->setModulationRoutes({room});
+    pump();
+    const float returning = audio.getSample(3, 0) / tone(head.samples - audio.getNumSamples());
+    check(std::abs(returning - (cut + (1.f - cut) / 960.f)) < 2e-6 &&
+          std::abs(audio.getSample(0, 0) / 0.15f - expected) < 2e-6,
+          "A4 changing the address returns the previous Out to unity and ramps the new one");
+    p->setModulationRoutes({out});
+    for (int i = 0; i < 10; ++i) pump();
+    head.samples += 48000;
+    pump();
+    check(std::abs(audio.getSample(3, 0) / tone(head.samples - audio.getNumSamples()) - expected) < 2e-6,
+          "A4 Out seek restarts the ramp from unity");
+    for (int i = 0; i < 10; ++i) pump();
+    const float previous = audio.getSample(3, audio.getNumSamples() - 1);
+    sources[1].stem = 0;
+    p->setSources(sources);
+    if (waitReady(*p, 90)) {
+        pump();
+        check(std::abs(audio.getSample(3, 0) - previous) < 2e-6,
+              "A4 same-mask source reassignment starts from the last scaled sample");
+    } else check(false, "A4 same-mask reassignment ready");
+    p->setPlayHead(nullptr);
+}
+
+static int outLevel() {
+    auto ptr = stembustest::processor(Layout::stereo(), 9, 4);
+    if (!ptr || !stembustest::setup(*ptr, verb::Layout::StereoORTF, 4, stembustest::Mode::PassThrough, true)) {
+        check(false, "A4 sparse Out 1 and Out 4 ready");
+        return 1;
+    }
+    auto& p = *ptr;
+    auto sources = p.getSources();
+    sources[1].firstIn = 0;
+    sources[3].firstIn = 1; // Pass-through only sees the two main output positions.
+    p.setSources(sources);
+    if (!waitReady(p, 90)) { check(false, "A4 dry fixtures ready"); return 1; }
+    setP(p, "mode", 1);
+    setP(p, "mix", 0);
+    juce::AudioBuffer<float> block(4, 512);
+    juce::MidiBuffer midi;
+    midi.ensureSize(16384);
+    auto tick = [&](int size, bool impulse = false, bool bypass = false) {
+        block.setSize(4, size, false, false, true);
+        block.clear();
+        midi.clear();
+        if (impulse) for (int i = 0; i < 4; ++i) block.setSample(i, 0, 0.125f);
+        if (bypass) p.processBlockBypassed(block, midi);
+        else stage2Process(p, block, midi);
+    };
+    const int sizes[] = {128, 193, 447, 512};
+    const auto render = [&] {
+        auto engine = E9bAccess::engine(p);
+        for (int i = 0; i < 300; ++i) {
+            tick(sizes[i % 4]);
+            if (i % 4 == 0 && engine && !engine->tailIsCurrent()) engine->runWorkerStep();
+        }
+        Signal result((size_t)p.getTotalNumOutputChannels());
+        for (int i = 0; i < 96; ++i) {
+            tick(sizes[i % 4], i == 0);
+            for (int ch = 0; ch < p.getTotalNumOutputChannels(); ++ch)
+                result[(size_t)ch].insert(result[(size_t)ch].end(), block.getReadPointer(ch), block.getReadPointer(ch) + block.getNumSamples());
+        }
+        return result;
+    };
+    auto out = level(ModTarget::OutBusLevel, -6, 4);
+    auto zero = level(ModTarget::OutBusLevel, 0, 4);
+    auto missing = level(ModTarget::OutBusLevel, -30, 0);
+    auto disabled = level(ModTarget::OutBusLevel, -30, 3);
+    disabled.hostOut = 1;
+    disabled.midi.mode = ModMidiMode::CC;
+    const float cut = (float)std::pow(10., -6. / 20.);
+    const float boost = (float)std::pow(10., 6. / 20.);
+    for (int dry = 0; dry <= 2; ++dry) {
+        dryfoldtest::mode(p, dry != 0);
+        setP(p, "spatialDry", dry == 2 ? 1 : 0);
+        p.setModulationRoutes({});
+        const auto base = render();
+        p.setModulationRoutes({zero, missing});
+        const auto neutral = render();
+        check(dry == 2 ? weighted(base, neutral, 1, 1) : base == neutral,
+              "A4 zero and unassigned Out targets preserve the dry impulse");
+        p.setModulationRoutes({out, disabled});
+        check(weighted(base, render(), 1, cut),
+              dry == 0 ? "A4 Pass-through dry and sparse Out 4" : dry == 1 ? "A4 Fold-down dry and sparse Out 4" : "A4 Positioned dry and sparse Out 4");
+        VerbProcessor::ModLiveSample samples[2]{};
+        int count = 0;
+        check(p.webModTelemetry(samples, 2, count) && samples[0].audioTargetAvailable &&
+              !samples[1].audioTargetAvailable && samples[1].active && p.webMidiSendCount(1) > 0,
+              "A4 disabled physical address remains an active external route");
+        auto plus = level(ModTarget::OutBusLevel, 12, 4);
+        p.setModulationRoutes({out, plus});
+        check(weighted(base, render(), 1, boost), "A4 sums two route deltas before multiplying Out 4");
+        if (dry == 0) {
+            auto extrapolated = out;
+            extrapolated.curve.inputMax = 1;
+            extrapolated.curve.outputMin = 0;
+            extrapolated.curve.outputMax = 12;
+            extrapolated.curve.clamp = false;
+            p.setModulationRoutes({extrapolated, level(ModTarget::OutBusLevel, -18, 4)});
+            const auto extrapolatedAudio = render();
+            const bool hasTelemetry = p.webModTelemetry(samples, 2, count);
+            const double sumDb = extrapolated.curve.evaluate(samples[0].raw) - 18;
+            check(hasTelemetry && samples[0].value > 12 && weighted(base, extrapolatedAudio, 1, (float)std::pow(10., sumDb / 20.)),
+                  "A4 clamps the Out sum after including an unclamped curve contribution");
+            p.setModulationRoutes({plus, plus});
+            check(weighted(base, render(), 1, (float)std::pow(10., 12. / 20.)), "A4 clamps the sum at +12 dB");
+            auto minus = level(ModTarget::OutBusLevel, -48, 4);
+            p.setModulationRoutes({minus, minus});
+            check(weighted(base, render(), 1, 0.001f), "A4 clamps the sum at -60 dB");
+            p.setModulationRoutes({out});
+            render();
+            tick(128, true, true);
+            check(block.getSample(0, 0) == 0.125f && block.getSample(3, 0) == 0.f, "A4 host Bypass keeps the direct main path");
+            auto off = out;
+            off.enabled = false;
+            p.setModulationRoutes({off});
+            check(base == render(), "A4 disabling an Out route settles at exact unity");
+            p.setModulationRoutes({out});
+            render();
+            setP(p, "mode", 0);
+            check(base == render(), "A4 Physical returns Out to exact unity");
+            setP(p, "mode", 1);
+        }
+    }
+    dryfoldtest::mode(p, true);
+    setP(p, "spatialDry", 0);
+    check(p.setBusesLayout(stembustest::layout(4, Layout::stereo(), 1)) && waitReady(p, 90), "A4 disables Out 4 in host");
+    p.setModulationRoutes({});
+    const auto folded = render();
+    p.setModulationRoutes({out});
+    check(folded == render(), "A4 disabled Out's sources fold to Room without being scaled by the disabled address");
+    check(p.setBusesLayout(stembustest::layout(4, Layout::stereo(), 9)) && waitReady(p, 90), "A4 sparse Out 4 re-enabled");
+    const auto actual = render();
+    const auto xml = p4test::stateXml(p);
+    const auto preset = p.getRoomPresetText();
+    const auto same = [&] { return waitReady(p, 90) && p.getModulationRoutes() == std::vector<ModulationRoute>{out} && render() == actual; };
+    check(p4test::loadStateXml(p, xml) && same(), "A4 Out XML impulse round trip");
+    juce::String error;
+    check(p.loadRoomPresetText(preset, error) && same(), "A4 Out .verbroom impulse round trip");
+    outWetPaths();
+    outTransitions();
+    return fails ? 1 : 0;
+}
+
+static void portalStep() {
+    std::istringstream text(g4test::kBoxScene);
+    auto scene = verb::parseScene(text, "A4 Portal step");
+    verb::EngineConfig cfg;
+    cfg.erOrder = 1;
+    cfg.tailThread = false;
+    cfg.tailRays = 2000;
+    verb::Engine noEcho(scene, cfg);
+    scene.portals = {echo(3, 80)};
+    verb::Engine reference(scene, cfg), modulated(scene, cfg);
+    for (auto* engine : {&noEcho, &reference, &modulated}) engine->setSoloMask(2);
+    struct Window {
+        double cross = 0.0, power = 0.0;
+        double gain() const { return power > 0.0 ? cross / power : 0.0; }
+    } initial, first, cut, release, restored;
+    const int blockLengths[] = {128, 193, 447, 512};
+    const verb::PortalLevelDelta delta{3, -6};
+    int stamp = 0;
+    for (int i = 0; i < 210; ++i) {
+        const int n = blockLengths[i % 4];
+        float input[512], dry[2][512], plain[2][512], effected[2][512];
+        for (int j = 0; j < n; ++j) input[j] = (float)(0.125 * std::sin(2.0 * verb::kPi * 733 * (stamp + j) / 48000.0));
+        const float* in[] = {input};
+        float* dryOut[] = {dry[0], dry[1]};
+        float* plainOut[] = {plain[0], plain[1]};
+        float* effectOut[] = {effected[0], effected[1]};
+        noEcho.process(in, dryOut, n);
+        reference.process(in, plainOut, n);
+        const bool down = i >= 80 && i < 140;
+        modulated.process(in, effectOut, n, nullptr, 0.0, &delta, down ? 1 : 0);
+        Window* window = i == 80 ? &first : i == 140 ? &release
+            : i >= 65 && i < 80 ? &initial : i >= 132 && i < 140 ? &cut : i >= 195 ? &restored : nullptr;
+        if (window) for (int j = 0; j < n; ++j) {
+            const double r = plain[0][j] - dry[0][j], m = effected[0][j] - dry[0][j];
+            window->cross += r * m;
+            window->power += r * r;
+        }
+        stamp += n;
+    }
+    const double gain = std::pow(10., -6. / 20.);
+    std::printf("A4 Portal sine gains %.7f %.7f %.7f %.7f %.7f\n",
+                initial.gain(), first.gain(), cut.gain(), release.gain(), restored.gain());
+    check(std::abs(initial.gain() - 1.0) < 1e-7 && first.gain() > .90 && first.gain() < 1.0 &&
+          std::abs(cut.gain() - gain) < 1e-4 && release.gain() > gain && release.gain() < gain + .07 &&
+          std::abs(restored.gain() - 1.0) < 1e-4, "A4 Portal step and removal glide on a continuous sine");
+}
+
+static int portalLevel() {
+    portalStep();
+    auto ptr = stembustest::processor(Layout::stereo(), 9, 4);
+    if (!ptr || !stembustest::setup(*ptr, verb::Layout::StereoORTF, 4, stembustest::Mode::PassThrough, true)) {
+        check(false, "A4 portal test processor ready");
+        return 1;
+    }
+    auto& p = *ptr;
+    setP(p, "mode", 1);
+    setP(p, "mix", 100);
+    auto first = echo(3, 80), second = echo(7, 130);
+    first.pos = {4.0, 4.65, 1.8};
+    second.pos = {2.0, 4.65, 1.8};
+    first.widthM = second.widthM = 2.0;
+    auto off = first; off.enabled = false;
+    const auto capture = [&] { return stembustest::capture(p, stembustest::Mode::PassThrough, 4); };
+    const auto diff = [](Signal a, const Signal& b) {
+        if (a.empty() || a.size() != b.size()) return Signal{};
+        for (size_t ch = 0; ch < a.size(); ++ch)
+            for (size_t i = 0; i < a[ch].size(); ++i) a[ch][i] -= b[ch][i];
+        return a;
+    };
+    p.editScenePortals({off});
+    const auto dry = capture();
+    p.editScenePortals({first});
+    const auto base = capture();
+    const auto wet = diff(base, dry);
+    const auto engine = E9bAccess::engine(p);
+    const auto cut = level(ModTarget::PortalLevel, -6, 3);
+    const float gain = (float)std::pow(10., -6. / 20.);
+    p.setModulationRoutes({cut});
+    const auto cutSignal = capture();
+    const auto cutWet = diff(cutSignal, dry);
+    check(weighted(wet, cutWet, gain, gain), "A4 Portal -6 dB scales isolated return in both stem groups");
+    if (!wet.empty() && !cutWet.empty()) {
+        const auto onset = [](const auto& v) {
+            double peak = 0;
+            for (float x : v) peak = std::max(peak, std::abs((double)x));
+            return std::find_if(v.begin(), v.end(), [&](float x) { return std::abs(x) > peak * 0.01; }) - v.begin();
+        };
+        std::printf("A4 first portal onset %td / %td samples\n", onset(wet[0]), onset(cutWet[0]));
+        check(onset(wet[0]) == onset(cutWet[0]), "A4 portal gain preserves the start of the first tap");
+    }
+    check(engine == E9bAccess::engine(p) && p.getPortals() == std::vector<verb::Portal>{first},
+          "A4 portal modulation keeps the running engine and base portal");
+    p.setModulationRoutes({level(ModTarget::PortalLevel, 0, 0)});
+    check(weighted(base, capture(), 1, 1), "A4 zero portal delta restores the baseline impulse");
+    p.editScenePortals({second});
+    p.setModulationRoutes({});
+    const auto secondWet = diff(capture(), dry);
+    p.editScenePortals({first, second});
+    p.setModulationRoutes({cut, level(ModTarget::PortalLevel, -6, 0)});
+    const auto combined = diff(capture(), dry);
+    if (!wet.empty() && !secondWet.empty()) {
+        auto expected = wet;
+        for (size_t ch = 0; ch < expected.size(); ++ch)
+            for (size_t i = 0; i < expected[ch].size(); ++i)
+                expected[ch][i] = expected[ch][i] * gain * gain + secondWet[ch][i] * gain;
+        check(weighted(expected, combined, 1, 1), "A4 All plus stable ID sums independently for two equally named portals");
+    }
+    p.editScenePortals({first});
+    for (const double limit : {-36., 12.}) {
+        const auto extreme = level(ModTarget::PortalLevel, limit < 0 ? -48 : 48, 3);
+        p.setModulationRoutes({extreme, extreme});
+        const auto actual = diff(capture(), dry);
+        const auto amplitude = (float)std::pow(10., limit / 20.);
+        check(weighted(wet, actual, amplitude, amplitude), "A4 clamps the effective Portal level after adding deltas");
+    }
+    auto external = cut;
+    external.midi.mode = ModMidiMode::CC;
+    external.hostOut = 1;
+    p.setModulationRoutes({external});
+    for (const auto& list : {std::vector<verb::Portal>{off, second}, std::vector<verb::Portal>{second}, std::vector<verb::Portal>{}}) {
+        p.editScenePortals(list);
+        const auto actual = diff(capture(), dry);
+        if (list.empty()) {
+            float peak = 0;
+            for (const auto& channel : actual)
+                for (const float sample : channel) peak = std::max(peak, std::abs(sample));
+            check(!actual.empty() && peak < 1e-7f, "A4 empty portal set produces no contribution");
+        }
+        else check(weighted(secondWet, actual, 1, 1), "A4 disabled or missing Portal ID does not retarget an enabled portal");
+        VerbProcessor::ModLiveSample sample{};
+        int count = 0;
+        const bool fresh = p.webModTelemetry(&sample, 1, count);
+        const double hostValue = p.modOutParameter(0)->getValue();
+        const double expected = external.curve.evaluateNormalized(sample.raw);
+        std::printf("A4 missing portal raw %.5f host %.5f expected %.5f MIDI messages %u\n",
+                    sample.raw, hostValue, expected, p.webMidiSendCount(0));
+        check(fresh && count == 1 && !sample.audioTargetAvailable && sample.active &&
+              p.webMidiSendCount(0) > 0 && std::abs(hostValue - expected) < 1e-4,
+              "A4 missing portal reports unavailable while Host and MIDI remain active");
+    }
+    p.editScenePortals({first});
+    const auto out = level(ModTarget::OutBusLevel, -6, 4);
+    p.setModulationRoutes({cut, out});
+    const auto both = capture();
+    check(weighted(cutSignal, both, 1, gain), "A4 Out scales the combined wet and Portal return");
+    const auto xml = p4test::stateXml(p), preset = p.getRoomPresetText();
+    const auto same = [&] {
+        return waitReady(p, 90) && p.getModulationRoutes() == std::vector<ModulationRoute>{cut, out} &&
+               p.getPortals() == std::vector<verb::Portal>{first} && weighted(both, capture(), 1, 1);
+    };
+    check(p4test::loadStateXml(p, xml) && same(), "A4 XML reload restores Portal/Out addresses and impulse");
+    juce::String error;
+    check(p.loadRoomPresetText(preset, error) && same(), "A4 .verbroom reload restores both audio targets");
+    p.setKeepRoutingEnabled(true);
+    const auto localOut = level(ModTarget::OutBusLevel, 6, 4);
+    p.setModulationRoutes({localOut, level(ModTarget::PortalLevel, -30, 7)});
+    p.editScenePortals({second});
+    check(p.loadRoomPresetText(preset, error) && waitReady(p, 90) &&
+          p.getPortals() == std::vector<verb::Portal>{first} &&
+          p.getModulationRoutes() == std::vector<ModulationRoute>{localOut, cut} &&
+          weighted(cutSignal, capture(), 1, 1.f / gain), "A4 Keep I/O imports Portal and keeps local Out with matching audio");
+    return fails ? 1 : 0;
+}
+} // namespace a4test
+
+static int testR060DirectivityAmount() {
+    using namespace verbp;
+    const auto instrument = verb::findBuiltinDirectivity("brass_trumpet_bell_model");
+    if (!instrument) return 1;
+    auto ptr = stembustest::processor(stembustest::Layout::stereo(), 3, 4);
+    if (!ptr) return 1;
+    auto& p = *ptr;
+    p.setKeepRoutingEnabled(false);
+    p.setMotionTailEnabled(false);
+    p.setTailSettings({8000, false});
+    auto output = p.getOutputCfg();
+    output.layout = (int)verb::Layout::StereoORTF;
+    p.setOutputCfg(output);
+    p.loadSceneText(juce::String(g4test::kBoxScene) +
+        "wall 3.5 3.35 3.5 4.1 plaster 0 4\ndiffraction 1\n",
+        "A6 screened room", true);
+    if (!waitReady(p, 90)) return 1;
+    auto pair = p.getSources().front();
+    pair.name = "Profile stereo";
+    pair.format = 1;
+    pair.channels = 2;
+    pair.sum = false;
+    pair.freePoints = true;
+    pair.ox = {0, 0};
+    pair.oy = {0, 2};
+    pair.oz = {0, 0};
+    pair.instrument = instrument->id;
+    pair.instrumentAmount = .35;
+    pair.directivity = instrument;
+    auto aux = p.getSources().front();
+    aux.name = "Analytic mono";
+    aux.firstIn = 2;
+    aux.stem = 1;
+    aux.pattern = .8;
+    setP(p, "s1x", 2); setP(p, "s1y", 3.2); setP(p, "s1z", 1.5); setP(p, "s1az", 10);
+    setP(p, "s2x", 2); setP(p, "s2y", 6); setP(p, "s2z", 1.5);
+    setP(p, "lx", 6); setP(p, "ly", 4); setP(p, "lz", 1.5);
+    p.setSources({pair, aux});
+    if (!waitReady(p, 90)) return 1;
+    std::printf("A6 fixture channels %d in %d out, %d points\n",
+                p.getTotalNumInputChannels(), p.getTotalNumOutputChannels(), p.numPoints());
+    check(p.getTotalNumOutputChannels() == 4 && p.numPoints() == 3, "A6 three spatial points in Room and Out 2");
+    setP(p, "mode", 1);
+    setP(p, "mix", 100);
+    setP(p, "predelay", 0);
+    auto half = g4test::makeRoute(kModListenerObject, ModDriver::Z, 0, 6, ModTarget::DirectivityAmount, -25, -25);
+    half.targetObject = 0;
+    half.hostOut = 1;
+    half.midi.mode = ModMidiMode::CC;
+    half.midi.number = 27;
+    auto otherHalf = half;
+    otherHalf.hostOut = 0;
+    otherHalf.midi = {};
+    auto unavailable = half;
+    unavailable.targetObject = 1;
+    unavailable.hostOut = 2;
+    unavailable.midi.number = 28;
+    auto unity = half;
+    unity.curve.outputMin = unity.curve.outputMax = 0;
+    const std::vector<ModulationRoute> active{half, otherHalf, unavailable};
+    auto render = [&](int solo, int input = -1) {
+        setP(p, "soloDirect", solo == 1);
+        setP(p, "soloEarly", solo == 2);
+        setP(p, "soloTail", solo == 4);
+        const auto captured = stembustest::capture(p, stembustest::Mode::PassThrough, 3, input);
+        if (captured.empty()) std::printf("A6 capture empty, tail current=%d\n", p.isTailCurrent());
+        return captured;
+    };
+    auto diff = [](const auto& a, const auto& b, int first, int end) {
+        if (a.size() != 4 || b.size() != 4) return 1.;
+        double result = 0;
+        for (int ch = first; ch < end; ++ch)
+            for (size_t i = 0; i < a[(size_t)ch].size(); ++i)
+                result = std::max(result, std::abs((double)a[(size_t)ch][i] - b[(size_t)ch][i]));
+        return result;
+    };
+    auto telemetry = [&](int index) {
+        VerbProcessor::ModLiveSample samples[kMaxModRoutes]{};
+        int count = 0;
+        p.webModTelemetry(samples, kMaxModRoutes, count);
+        return samples[index];
+    };
+    setP(p, "soloDirect", 1);
+    const auto initialState = p4test::stateXml(p);
+    const auto freshRender = [&](const std::vector<ModulationRoute>& routes) {
+        auto fresh = stembustest::processor(stembustest::Layout::stereo(), 3, 4);
+        if (!fresh || !p4test::loadStateXml(*fresh, initialState) || !waitReady(*fresh, 90))
+            return stembustest::Signal{};
+        fresh->setModulationRoutes(routes);
+        return stembustest::capture(*fresh, stembustest::Mode::PassThrough, 3);
+    };
+    const auto direct = freshRender({});
+    const auto neutral = freshRender({unity});
+    const auto builtin = freshRender(active);
+    std::printf("A6 builtin fresh unity difference %.8g, active difference Room %.8g Aux %.8g\n",
+                diff(direct, neutral, 0, 4), diff(direct, builtin, 0, 2), diff(direct, builtin, 2, 4));
+    check(!direct.empty() && direct == neutral && stemimpulse::hash(direct) == stemimpulse::hash(neutral),
+          "A6 fresh processor keeps exact bytes with a unity route from the first block");
+    check(!builtin.empty() && !direct.empty() && diff(direct, builtin, 0, 2) > 1e-6 &&
+          diff(direct, builtin, 2, 4) < 2e-7,
+          "A6 builtin route changes the selected stem only");
+    p.setModulationRoutes(active);
+    render(1);
+    check(telemetry(0).active && telemetry(0).audioTargetAvailable && telemetry(0).value == -25 &&
+          telemetry(2).active && !telemetry(2).audioTargetAvailable &&
+          p.webMidiLastMessage(2) != 0 &&
+          std::abs(p.modOutParameter(1)->getValue() - .25f) < .01f,
+          "A6 Listener drives a profile and unavailable analytic target keeps its external outputs");
+
+    auto custom = *instrument;
+    custom.id = "a6_custom_trumpet";
+    pair.instrument = "custom";
+    pair.customDirectivityData = verb::writeVerbdir(custom);
+    pair.customDirectivityName = "A6 Trumpet";
+    verbp::resolveSourceDirectivity(pair);
+    p.setSources({pair, aux});
+    if (!waitReady(p, 90)) return 1;
+    check(p.getSources()[0].directivity != nullptr && p.getSources()[0].instrument == "custom",
+          "A6 custom profile loads");
+    p.setModulationRoutes({});
+    const std::array<std::pair<int, int>, 4> splits{{{1,0}, {1,1}, {2,-1}, {4,-1}}};
+    std::array<stembustest::Signal, 4> original, amount;
+    for (size_t i = 0; i < splits.size(); ++i) original[i] = render(splits[i].first, splits[i].second);
+    const auto bundle = p.getLoadSerial();
+    p.setModulationRoutes(active);
+    for (size_t i = 0; i < splits.size(); ++i) {
+        amount[i] = render(splits[i].first, splits[i].second);
+        const double error = diff(original[i], amount[i], 0, 2);
+        std::printf("A6 .verbroom component %zu impulse max difference %.8g\n", i, error);
+        check(!original[i].empty() && !amount[i].empty() && (i == 3 ? error < 2e-7 : error > 1e-6),
+              "A6 direct, diffracted and early change, late remains constant");
+    }
+    check(bundle == p.getLoadSerial(), "A6 route publication does not replace the Bundle");
+    setP(p, "soloTail", 0);
+    const auto xml = p4test::stateXml(p);
+    const auto preset = p.getRoomPresetText();
+    const auto sameRender = [&](const std::vector<ModulationRoute>& routes) {
+        if (!waitReady(p, 90) || p.getModulationRoutes() != routes || p.getSources()[0].instrumentAmount != .35)
+            return false;
+        bool same = true;
+        for (size_t i = 0; i < splits.size(); ++i)
+            same &= diff(amount[i], render(splits[i].first, splits[i].second), 0, 4) < 2e-6;
+        return same;
+    };
+    check(p4test::loadStateXml(p, xml) && sameRender(active), "A6 XML reload preserves the four impulse components");
+    juce::String error;
+    p.setModulationRoutes({});
+    check(p.loadRoomPresetText(preset, error) && sameRender(active), "A6 format 2 reload restores the custom profile, route and split impulses");
+    p.setKeepRoutingEnabled(true);
+    auto local = active;
+    local[0].curve.outputMin = local[0].curve.outputMax = -50;
+    local.erase(local.begin() + 1);
+    p.setModulationRoutes(local);
+    check(p.loadRoomPresetText(preset, error) && sameRender(local), "A6 Keep I/O uses a different local route with the same summed impulse response");
+
+    // Returning to the base must finish on a stationary source even after the last route has gone.
+    p.setModulationRoutes({});
+    check(diff(original[0], render(1, 0), 0, 4) < 2e-7, "A6 removing routes restores stationary direct audio");
+    p.setModulationRoutes(active);
+    render(1, 0);
+    setP(p, "mode", 0);
+    check(diff(original[0], render(1, 0), 0, 4) < 2e-7, "A6 Physical returns to base Amount");
+    return fails ? 1 : 0;
+}
+
+
+static int testR060SpatialDriverRt(bool directOcclusion = false, bool addressed = false, bool profileAmounts = false, bool wide = true) {
+    using namespace verbp;
+    const auto width = wide ? juce::AudioChannelSet::ambisonic(3) : juce::AudioChannelSet::stereo();
+    const auto layout = [&](unsigned mask) { return stembustest::layout(64, width, mask); };
+    auto processor = std::make_unique<VerbProcessor>();
+    auto& p = *processor;
+    E9bAccess::useManualTailWorker(p);
+    if (!p.setBusesLayout(layout(15))) {
+        check(false, "A2 RT four 16-channel stems and 64 input channels");
+        return 1;
+    }
+    p.setTailSettings({4000, false});
+    auto output = p.getOutputCfg();
+    output.layout = (int)(wide ? verb::Layout::AmbiX3 : verb::Layout::StereoORTF);
+    p.setOutputCfg(output);
+    std::string scene = g4test::kBoxScene;
+    for (int plate = 0; plate < 8; ++plate) {
+        scene += "zone floor plaster at " + std::to_string(0.2 + 0.12 * plate);
+        for (int vertex = 0; vertex < 64; ++vertex) {
+            const double theta = 2 * kModPi * vertex / 64;
+            scene += " " + std::to_string(6 + 4 * std::cos(theta)) +
+                     " " + std::to_string(5 + 4 * std::sin(theta));
+        }
+        scene += '\n';
+    }
+    p.prepareToPlay(48000, 512);
+    p.loadSceneText(juce::String(scene), "A2 RT geometry", true);
+    if (!waitReady(p, 90)) { check(false, "A2 RT scene loads"); return 1; }
+    std::vector<SourceCfg> configs(kModMaxSources);
+    std::vector<ModulationRoute> routes;
+    const auto instrument = profileAmounts ? verb::findBuiltinDirectivity("brass_trumpet_bell_model") : nullptr;
+    if (profileAmounts && !instrument) return 1;
+    for (int i = 0; i < kModMaxSources; ++i) {
+        configs[(size_t)i].name = "S" + std::to_string(i + 1);
+        configs[(size_t)i].format = 1;
+        configs[(size_t)i].firstIn = 2 * i;
+        configs[(size_t)i].stem = i % 4;
+        auto height = g4test::makeRoute(i, ModDriver::HeightAboveFloor, 0, 3, ModTarget::None, 0, 1);
+        height.hostOut = i % kMaxModHostOuts + 1;
+        auto spatial = g4test::makeRoute(i, i % 2 ? ModDriver::AngleOffAxis : ModDriver::SourceToSourceDistance,
+                                        0, i % 2 ? 180 : 15, ModTarget::SourceGain, 0, -3);
+        if (i % 2 == 0) spatial.refObject = i + 1;
+        spatial.midi.mode = ModMidiMode::CC;
+        spatial.midi.number = i;
+        if (directOcclusion) {
+            for (auto* route : {&height, &spatial}) {
+                route->driver = ModDriver::DirectOcclusion;
+                route->refObject = -1;
+                route->curve.inputMax = 100;
+            }
+        }
+        if (profileAmounts) {
+            auto& source = configs[(size_t)i];
+            source.instrument = instrument->id;
+            source.directivity = instrument;
+            source.instrumentAmount = .35;
+            height = g4test::makeRoute(0, ModDriver::X, 5.8, 6.2, ModTarget::DirectivityAmount, 0, -50);
+            height.targetObject = i;
+            height.hostOut = i % kMaxModHostOuts + 1;
+            spatial = height;
+            spatial.hostOut = 0;
+            spatial.midi.mode = ModMidiMode::CC;
+            spatial.midi.number = i;
+        }
+        routes.push_back(height);
+        routes.push_back(spatial);
+    }
+    p.setSources(configs);
+    if (!waitReady(p, 90)) { check(false, "A2 RT 32 stereo logical sources load"); return 1; }
+    if (addressed || profileAmounts) {
+        std::vector<verb::Portal> portals;
+        for (int i = 1; i <= verb::kMaxPortals; ++i) {
+            auto portal = a4test::echo(i, 65 + 7 * i);
+            portal.pos.x = 1 + i;
+            portals.push_back(portal);
+        }
+        check(p.editScenePortals(portals), "A4 RT publishes eight portals");
+        for (int i = 0; addressed && i < kModMaxSources; ++i) {
+            auto portal = a4test::level(ModTarget::PortalLevel, -1, i % 9);
+            auto out = a4test::level(ModTarget::OutBusLevel, -1, i % 4 + 1);
+            portal.object = out.object = i;
+            portal.driver = out.driver = ModDriver::Z;
+            portal.hostOut = i % kMaxModHostOuts + 1;
+            out.midi.mode = ModMidiMode::CC;
+            out.midi.number = i;
+            routes[(size_t)i * 2] = portal;
+            routes[(size_t)i * 2 + 1] = out;
+        }
+    }
+    setP(p, "mode", 1);
+    for (int i = 1; i <= kModMaxSources; ++i) {
+        const auto pre = "s" + juce::String(i);
+        setP(p, pre + "x", 6);
+        setP(p, pre + "y", 5);
+        setP(p, pre + "z", 1.5);
+    }
+
+    juce::AudioBuffer<float> audio(64, 512);
+    juce::MidiBuffer midi;
+    midi.ensureSize(16384);
+    const auto allocations = stage2AudioAllocations;
+    auto block = [&](int n) {
+        audio.setSize(64, n, false, false, true);
+        audio.clear();
+        for (int ch = 0; ch < 64; ++ch) audio.setSample(ch, 0, 0.001f);
+        midi.clear();
+        stage2Process(p, audio, midi);
+    };
+    auto measure = [&](double rate, const char* stage) {
+        constexpr int lengths[] = {128, 512, 193, 377};
+        std::array<double, 100> times{};
+        double total = 0;
+        for (size_t i = 0; i < times.size(); ++i) {
+            if (profileAmounts) setP(p, "s1x", 6 + 0.18 * std::sin(i * .17));
+            const auto from = std::chrono::steady_clock::now();
+            block(lengths[i % 4]);
+            times[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+            total += times[i];
+        }
+        std::sort(times.begin(), times.end());
+        std::printf("%s RT %s %.0f Hz %s mean %.4f ms p99 %.4f ms max %.4f ms\n",
+                    profileAmounts ? "A6" : addressed ? "A4" : "A2", wide ? "wide" : "narrow",
+                    rate, stage, total / times.size(), times[98], times.back());
+    };
+
+    for (double rate : {48000.0, 96000.0}) {
+        check(p.setBusesLayout(layout(15)), "A2 RT enables all four stems");
+        p.prepareToPlay(rate, 512);
+        check(waitReady(p, 90), "A2 RT prepared at the test sample rate");
+        p.setModulationRoutes({});
+        measure(rate, "empty");
+        const auto loadBefore = p.getLoadSerial();
+        check(p.setModulationRoutes(routes), "RT publishes 64 routes");
+        measure(rate, "active");
+        if (addressed || profileAmounts) {
+            VerbProcessor::ModLiveSample samples[kMaxModRoutes]{};
+            int count = 0;
+            check(p.webModTelemetry(samples, kMaxModRoutes, count) && count == kMaxModRoutes &&
+                  std::all_of(std::begin(samples), std::end(samples), [](auto s) { return s.active && s.audioTargetAvailable; }),
+                  "RT all 64 routes have available audio targets");
+            check(loadBefore == p.getLoadSerial(), "RT applying overlays does not rebuild the Bundle");
+        }
+        if (directOcclusion) {
+            VerbProcessor::ModLiveSample samples[kMaxModRoutes]{};
+            int count = 0;
+            check(p.webModTelemetry(samples, kMaxModRoutes, count) && count == kMaxModRoutes &&
+                  std::all_of(std::begin(samples), std::end(samples), [](auto s) { return s.active && s.raw >= 0 && s.raw <= 100; }),
+                  "A3 RT all 64 routes have valid snapshots");
+        }
+        check(p.setBusesLayout(layout(9)), "A2 RT changes to sparse live stem layout");
+        for (int i = 0; i < 24; ++i) block(i % 2 ? 128 : 193);
+        if (profileAmounts) measure(rate, "active after layout switch");
+        auto disabled = routes;
+        for (auto& route : disabled) route.enabled = false;
+        p.setModulationRoutes(disabled);
+        measure(rate, "disabled");
+    }
+    const auto allocated = stage2AudioAllocations - allocations;
+    std::printf("A2 RT allocations: %lld\n", (long long)allocated);
+    check(allocated == 0, "A2 processBlock has zero C++ allocations with MIDI, Mod Out and live layout changes");
+    return fails ? 1 : 0;
+}
 
 static int testG4ModulationFast() {
     const int before = fails;

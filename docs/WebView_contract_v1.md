@@ -651,3 +651,25 @@ Project state and .verbroom format 2 store the optional record as a `Follow` chi
 - `path.setPointTiming` приймає опційний масив `times` разом із `time`. Він містить по одному значенню або `null` для кожної точки шляху.
 - `azKeys[].az` приймає кути до ±23 040°. У форматі v2 ключі поза ±180° зберігають заданий кут в опційному `AzKey@azUnwrapped`, а `AzKey@az` містить еквівалент для старого читача.
 - Follow DAW і режим Linked / Independent зберігаються в уподобаннях WebView. Жести вздовж траєкторії використовують наявний параметр Path position.
+
+
+## Verb Room 0.6 у розробці · Просторові маршрути (WebView 1.3)
+
+`schemaVersion: 1` і `capabilities.contractVersion: 1` збережено. Поточний `capabilities.contractMinor: 3`, а `capabilities.features["modulation.spatialRouting"].available: true` дозволяє редагувати просторові маршрути. Значення `pluginVersion` відповідає версії збірки.
+
+| Поле | Нові значення або поведінка |
+|---|---|
+| `driver` | `heightAboveFloor`, `angleOffAxis`, `sourceToSourceDistance`, `directOcclusion` |
+| `target` | `portalLevel`, `outBusLevel`, `directivityAmount` |
+| `refObject` | Індекс опорного джерела 0…31, лише для `sourceToSourceDistance`. Для ввімкненого маршруту команда потребує опори. У документі поле опційне. Відсутня, власна або позаспискова опора робить маршрут неактивним. |
+| `portalId` | Стабільний ID 1…999999999, лише для `portalLevel`. Пропущене поле або 0 означає всі ввімкнені портали. |
+| `outBus` | Фізична шина 1…4, лише для `outBusLevel`. Пропущене поле означає непризначену шину. |
+| `targetObject` | Чинний індекс джерела для `directivityAmount`. Для `portalLevel` і `outBusLevel` діє глобальна адресація (`-1`). |
+
+`angleOffAxis`, `sourceToSourceDistance` і `directOcclusion` приймають джерело як `object`. `heightAboveFloor` приймає також Listener. Сирі значення телеметрії подано в метрах, градусах, метрах і відсотках на 1 кГц відповідно. Поки вимір Direct occlusion недійсний, маршрут повідомляє `active: false, raw: 0, value: 0`.
+
+`status.load.modulation.routes[i].audioTargetAvailable` — опційний прапорець. Значення `false` означає недоступність звукового адресата, наприклад коли портал відсутній або вимкнений, шина непризначена або вимкнена в хості, чи джерело не має чинного профілю інструмента. Для дійсного драйвера Mod Out і MIDI можуть продовжувати роботу. Mock зберігає ту саму форму телеметрії й позначає замір Direct occlusion недоступним.
+
+Без увімкненої capability редактор приховує нові варіанти, показує наявні просторові маршрути лише для читання й використовує попередні форми команд для звичайних маршрутів. Додавання, зміна або скидання діапазону та умовної адреси з capability використовують чинні команди `modulation.*` і один крок Undo. XML і формат 2 `.verbroom` зберігають рядкові ID та лише значущі умовні поля.
+
+[Схема capability](../web-ui/schema/capabilities.schema.json) · [Схема стану](../web-ui/schema/state.schema.json) · [Схема команд](../web-ui/schema/command.schema.json) · [Схема подій](../web-ui/schema/event.schema.json) · [Нативний контракт](../plugin/WebContractDefaults.h)
