@@ -745,6 +745,23 @@ struct Engine::Impl {
     // the new bank only after the old convolver history drains.
     MotionPhoto motionPhotos[2];
     MotionGains motionGains[2];
+    struct MotionFieldCache {
+        using Bands = std::array<std::array<float, NB>, kMaxMotionChannels>;
+        struct Source {
+            std::array<double, 5> pose{};
+            bool valid = false;
+            MotionEnvelope now{};
+            std::array<MotionEnvelope, kMaxMotionChannels> nowWindow{}, photoWindow{};
+            Bands nowBand{}, photoBand{};
+        };
+        std::array<double, 3> listener{};
+        bool listenerValid = false, photoValid = false;
+        double listenerDisp = 0.;
+        MotionEnvelope listenerRatio{}, photoPower{};
+        std::array<MotionEnvelope, kMaxMotionChannels> listenerChRatio{};
+        std::vector<Source> source;
+    };
+    MotionFieldCache motionFields[2];
     std::vector<float> motionDrive, motionDriveSum, motionFeedScratch;
     std::shared_ptr<const MotionGrid> workerGrid;
     uint64_t workerGridScene = 0, workerGridQuality = 0;
@@ -1005,6 +1022,7 @@ struct Engine::Impl {
                 gains.feedStep.resize((size_t)R * (size_t)S);
             }
         }
+        for (auto& fields : motionFields) fields.source.resize((size_t)S);
         if (shared) {
             motionDrive.resize((size_t)S);
             motionDriveSum.resize((size_t)S);
@@ -2794,22 +2812,20 @@ struct Engine::Impl {
         return a + (b - a) * fr;
     }
 
-    // Image (through the reflection chain of node idx) of an arbitrary source position.
-    Vec3 imageOf(int idx, Vec3 p) const {
-        int surfs[8], k = 0;
-        for (int n = idx; nodes[n].order >= 1; n = nodes[n].parent) surfs[k++] = nodes[n].surf;
-        for (int j = k - 1; j >= 0; --j) p = mirror(G(), p, surfs[j]);
-        return p;
-    }
-
     // Vector from the image source to the receiver, with the image taken where the source *was* when the
     // sound that arrives now was emitted (retarded time, solved from the position history; no velocity needed).
     Vec3 retardedD(const Src& sp, int idx, Vec3 R) const {
         if (sp.stillPeriods >= (int)kHist - 2) return R - nodes[idx].pos;
+        // The image chain depends on the link, not on the retarded-time iteration.
+        int surfaces[8], count = 0;
+        for (int node = idx; nodes[node].order >= 1; node = nodes[node].parent)
+            surfaces[count++] = nodes[node].surf;
         Vec3 D = R - nodes[idx].pos;
         for (int it = 0; it < 3; ++it) {
-            double u = norm(D) / c * sr / cfg.ctrlInterval;
-            D = R - imageOf(idx, histPos(sp, u));
+            const double u = norm(D) / c * sr / cfg.ctrlInterval;
+            Vec3 pos = histPos(sp, u);
+            for (int j = count - 1; j >= 0; --j) pos = mirror(G(), pos, surfaces[j]);
+            D = R - pos;
         }
         return D;
     }
@@ -2895,10 +2911,10 @@ struct Engine::Impl {
             double sg[NB];
             dirGainBands(src, unit(last - src.pos), sg);
             for (int b = 0; b < NB; ++b) amp[b] *= (float)sg[b];
-            finish(f, nodes[idx].key, D, 1.0, amp);
+            finish(f, nodes[idx].key, length, 1.0, amp);
         } else {
             double gain = dirGain(src, unit(last - src.pos));
-            finish(f, nodes[idx].key, D, gain, amp);
+            finish(f, nodes[idx].key, length, gain, amp);
         }
         if(memo)memo->value=f;
         return true;
@@ -2924,8 +2940,7 @@ struct Engine::Impl {
             outRg[r] = (float)analyticDirGainScalar(rcvAbs[(size_t)r], inDir);
     }
 
-    void finish(Found& f, uint32_t key, Vec3 D, double gain, const float* amp) const {
-        double len = norm(D);
+    void finish(Found& f, uint32_t key, double len, double gain, const float* amp) const {
         f.key = key;
         f.delay = std::max(2.0, len / c * sr);
         double spread = (key == 0 || key == kDiffKey ? gain : gain * earlyG) / std::max(len, 0.05);
@@ -3017,10 +3032,10 @@ struct Engine::Impl {
                 double sg[NB];
                 dirGainBands(src, unit(dp.first - src.pos), sg);
                 for (int b = 0; b < NB; ++b) dp.amp[b] *= (float)sg[b];
-                finish(f, kDiffKey, Vec3{L, 0, 0}, 1.0, dp.amp);
+                finish(f, kDiffKey, norm(Vec3{L, 0, 0}), 1.0, dp.amp);
             } else {
                 const double gain = dirGain(src, unit(dp.first - src.pos));
-                finish(f, kDiffKey, Vec3{L, 0, 0}, gain, dp.amp);
+                finish(f, kDiffKey, norm(Vec3{L, 0, 0}), gain, dp.amp);
             }
             found.push_back(f);
         };
@@ -3040,10 +3055,10 @@ struct Engine::Impl {
                 double sg[NB];
                 dirGainBands(src, d, sg);
                 for (int b = 0; b < NB; ++b) damp[b] *= (float)sg[b];
-                finish(f, 0, retardedD(sp, 0, rc.pos), 1.0, damp);
+                finish(f, 0, norm(retardedD(sp, 0, rc.pos)), 1.0, damp);
             } else {
                 const float* amp = damp;
-                finish(f, 0, retardedD(sp, 0, rc.pos), dirGain(src, d), amp);
+                finish(f, 0, norm(retardedD(sp, 0, rc.pos)), dirGain(src, d), amp);
             }
             found.push_back(f);
             if (diffr && screened) addDiffracted(true);
@@ -3152,7 +3167,8 @@ struct Engine::Impl {
                 t.seen = false;
             }
         }
-        const double effDopA = [&]() {
+        const bool followsTrueDelay = firstSolve || dopK == 1.0 || lastDopK == 1.0;
+        const double effDopA = followsTrueDelay ? 0.0 : [&]() {
             const bool objStill = (!lmovedNow && srcs[s]->stillPeriods >= 8);
             const double baseA = objStill ? (1.0 - std::exp(-(double)cfg.ctrlInterval / (0.05 * sr))) : dopA;
             return (glideN <= 1) ? baseA : (1.0 - std::pow(1.0 - baseA, glideN));
@@ -3167,7 +3183,7 @@ struct Engine::Impl {
             const double tru = f.delay;
             if (tp) {
                 // Doppler strength: blend the true delay with its slow average (k=1: physical, 0: pitch-free)
-                if (firstSolve || dopK == 1.0 || lastDopK == 1.0) tp->ref = tru;
+                if (followsTrueDelay) tp->ref = tru;
                 else {
                     tp->ref += effDopA * (tru - tp->ref);
                     if (std::fabs(tru - tp->ref) <= 1e-4) tp->ref = tru;
@@ -3188,8 +3204,7 @@ struct Engine::Impl {
                     tp->d0 = f.delay;
                     tp->jumpFadeIn = false; tp->fadeTotal = 0; tp->fadeLeft = 0;
                     taps.push_back(dying);
-                    tp = &taps[0];  // pointer invalid after push_back; re-find below
-                    for (auto& t : taps) if (!t.jumpFadeOut && t.key == f.key && !t.seen) { tp = &t; break; }
+                    // The capacity check above guarantees push_back preserves tp.
                     tp->ref = tru;
                 }
                 tp->seen = true;
@@ -3692,7 +3707,12 @@ struct Engine::Impl {
             spDoSolve[(size_t)s] = 0;
             if (want) ++dirtyCount;
         }
-        if (motionAudio) motionPeriod({lst[0], lst[1], lst[2]});
+        if (motionAudio) {
+            if (audioJumped || worldChanged || resetDirectivity) {
+                for (auto& fields : motionFields) fields.listenerValid = false;
+            }
+            motionPeriod({lst[0], lst[1], lst[2]});
+        }
         const int rrStride = (S <= 4) ? 1 : (S <= 20 ? 4 : 6);
         rrStrideLast = rrStride;
         const bool forceAll = firstSolve || worldChanged || audioJumped || (rrStride == 1);

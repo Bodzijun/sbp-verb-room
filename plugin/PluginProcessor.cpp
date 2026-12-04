@@ -1157,13 +1157,45 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     int done = 0;
     while (done < n) {
         const int m = std::min(n - done, b.maxBlock);
-        // Detector: power sum of every host dry input, before routes, gains or reverb.
-        std::fill_n(b.detector.data(),m,0.f);
-        for (int ch = 0; ch < getTotalNumInputChannels(); ++ch) {
+        const auto gatherPoint = [&](float* dest, const float* src, int source, float* detector) {
+            const auto stage = [&](auto applyGain) {
+                for (int i = 0; i < m; ++i) {
+                    const float x = src[i];
+                    const bool valid = std::fabs(x) < 1e6f;
+                    if (detector && valid) detector[i] += x * x;
+                    dest[i] = applyGain(valid ? x : 0.f, i);
+                }
+            };
+            if (useModPath) {
+                stage([](float x, int) { return x; });
+            } else {
+                const float g0 = prevGain[source], g1 = curGain[source];
+                stage([&](float x, int i) {
+                    return x * (g0 + (g1 - g0) * (float)(done + i + 1) / (float)n);
+                });
+            }
+        };
+        // A one-to-one map permits the detector and point gather to share the host read.
+        // Keep detector summation in physical input order, including for remapped buses.
+        const int totalInputs = getTotalNumInputChannels();
+        bool gatherWithDetector = P == totalInputs;
+        for (int point = 0; gatherWithDetector && point < P; ++point) {
+            const auto& pm = b.points[(size_t)point];
+            const int ch = b.cfg[(size_t)pm.source].firstIn + pm.channel;
+            gatherWithDetector = pm.channel >= 0 && readInput(ch) != nullptr &&
+                inMap[(size_t)ch] == detectorMap[(size_t)point];
+        }
+        std::fill_n(b.detector.data(), m, 0.f);
+        for (int ch = 0; ch < totalInputs; ++ch) {
             const int physical = detectorMap[(size_t)ch];
             if (physical >= buf.getNumChannels()) continue;
             const float* dry = buf.getReadPointer(physical) + done;
-            for(int i=0;i<m;++i)if(std::abs(dry[i])<1e6f)b.detector[i]+=dry[i]*dry[i];
+            if (gatherWithDetector) {
+                gatherPoint(b.in[(size_t)ch].data(), dry, b.points[(size_t)ch].source, b.detector.data());
+            } else {
+                for (int i = 0; i < m; ++i)
+                    if (std::fabs(dry[i]) < 1e6f) b.detector[i] += dry[i] * dry[i];
+            }
         }
         for(int i=0;i<m;++i)b.detector[i]=std::sqrt(b.detector[i]);
         // Stage dry before any host output write: the input and output channels can alias.
@@ -1210,37 +1242,33 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
             if (b.lfeOut < nOut)
                 for (int i = 0; i < m; ++i) b.lfeGain[(size_t)i] = lfeSoloGain.getNextValue();
         }
-        for (int p = 0; p < P; ++p) {
-            const verbp::PointMap& pm = b.points[(size_t)p];
-            const verbp::SourceCfg& c = b.cfg[(size_t)pm.source];
-            float* d = b.in[(size_t)p].data();
-            std::fill(d, d + m, 0.f);
-            int cnt = 0;
-            if (pm.channel >= 0) {
-                const int ch = c.firstIn + pm.channel;
-                if (const auto* src = readInput(ch)) {
-                    std::memcpy(d, src + done, sizeof(float) * (size_t)m);
-                    cnt = 1;
+        if (!gatherWithDetector) {
+            for (int p = 0; p < P; ++p) {
+                const verbp::PointMap& pm = b.points[(size_t)p];
+                const verbp::SourceCfg& c = b.cfg[(size_t)pm.source];
+                float* d = b.in[(size_t)p].data();
+                if (pm.channel >= 0) {
+                    const auto* src = readInput(c.firstIn + pm.channel);
+                    if (src) gatherPoint(d, src + done, pm.source, nullptr);
+                    else std::fill_n(d, m, 0.f);
+                    continue;
                 }
-            } else {  // sum of all non-LFE channels
+
+                // Sum all non-LFE channels before sanitizing and applying the source gain.
+                std::fill_n(d, m, 0.f);
+                int cnt = 0;
                 const int nc = c.effectiveChannels();
                 const int divisor = nc - (c.lfeChannel() >= 0 ? 1 : 0);
                 for (int q = 0; q < nc; ++q) {
                     if (q == c.lfeChannel()) continue;
-                    const int ch = c.firstIn + q;
-                    const auto* src = readInput(ch);
+                    const auto* src = readInput(c.firstIn + q);
                     if (!src) continue;
                     for (int i = 0; i < m; ++i) d[i] += src[done + i];
                     ++cnt;
                 }
                 const float inv = 1.f / (float)std::max(1, divisor);
                 for (int i = 0; i < m; ++i) d[i] *= inv;
-            }
-            // never let a NaN/Inf/absurd sample from upstream into the filters and delay lines (it would stay there)
-            for (int i = 0; i < m; ++i) if (!(std::fabs(d[i]) < 1e6f)) d[i] = 0.f;
-            if (!useModPath && cnt > 0) {  // source gain, ramped over the host block (bit-exact fast path)
-                const float g0 = prevGain[pm.source], g1 = curGain[pm.source];
-                for (int i = 0; i < m; ++i) d[i] *= g0 + (g1 - g0) * (float)(done + i + 1) / (float)n;
+                if (cnt > 0) gatherPoint(d, d, pm.source, nullptr);
             }
         }
         if (!useModPath && b.lfeOut >= 0)

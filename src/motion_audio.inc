@@ -4,7 +4,10 @@
 
     void motionBeginPeriod(uint64_t request) noexcept {
         const bool enabled = (request & 1) || motionIncoming >= 0;
-        if (motionAudio != enabled) motionNeutralUntil = gcount + B;
+        if (motionAudio != enabled) {
+            motionNeutralUntil = gcount + B;
+            for (auto& fields : motionFields) fields.listenerValid = false;
+        }
         motionAudio = enabled;
         if (!motionAudio && shared && motionActive >= 0) motionStoreSharedFeed(motionActive);
         if (!motionAudio) motionActive = -1;
@@ -19,6 +22,7 @@
         }
         if (photo.scene != wd->serial) return;
         motionIncoming = bank;
+        motionFields[bank].listenerValid = motionFields[bank].photoValid = false;
         auto& gains = motionGains[bank];
         for (auto& envelope : gains.windows)
             for (auto& window : envelope) window.fill(1.f);
@@ -164,66 +168,80 @@
         const bool hasChGrid = (photo.channelEnvelopes.size() >= (size_t)S * (size_t)R) &&
                                (photo.listenerChannelEnvelopes.size() >= (size_t)R);
 
-        std::array<MotionEnvelope, kMaxMotionChannels> listenerNowCh{};
-        const auto listenerField = photo.grid->listenerFieldAndChannels(listener, listenerNowCh.data(), nCh);
-        MotionEnvelope listenerRatio{}, pPhoto{};
-        std::array<MotionEnvelope, kMaxMotionChannels> listenerChRatio{};
+        auto& fields = motionFields[bank];
+        auto& listenerRatio = fields.listenerRatio;
+        auto& listenerChRatio = fields.listenerChRatio;
+        auto& listenerDisp = fields.listenerDisp;
+        const std::array<double, 3> listenerKey{listener.x, listener.y, listener.z};
+        if (!fields.listenerValid ||
+            std::memcmp(fields.listener.data(), listenerKey.data(), listenerKey.size() * sizeof(double)) != 0) {
+            fields.listener = listenerKey;
+            fields.listenerValid = true;
+            for (auto& source : fields.source) source.valid = false;
+            std::array<MotionEnvelope, kMaxMotionChannels> listenerNowCh{};
+            const auto listenerField = photo.grid->listenerFieldAndChannels(listener, listenerNowCh.data(), nCh);
+            for (int b = 0; b < NB; ++b) {
+                const float floor = motionBandFloor(photo.listenerEnvelope, b);
+                for (int w = 0; w < kBakeWinCount; ++w)
+                    listenerRatio[w][b] = motionRatio(listenerField[w][b], photo.listenerEnvelope[w][b], floor);
+            }
+            listenerDisp = norm(listener - photo.listener);
+            if (hasChGrid) {
+                for (int r = 0; r < nCh; ++r) {
+                    const auto& lRef = photo.listenerChannelEnvelopes[(size_t)r];
+                    for (int b = 0; b < NB; ++b) {
+                        const float floor = std::max(motionBandFloor(lRef, b), 0.1f * motionBandFloor(photo.listenerEnvelope, b));
+                        for (int w = 0; w < kBakeWinCount; ++w) {
+                            listenerChRatio[(size_t)r][w][b] = listenerDisp > 1e-4
+                                ? motionRatio(listenerNowCh[(size_t)r][w][b], lRef[w][b], floor)
+                                : 1.f;
+                        }
+                    }
+                }
+            }
+
+        }
+        auto& pPhoto = fields.photoPower;
         struct WindowPower {
             MotionEnvelope desiredScalar, fedScalar;
             std::array<MotionEnvelope, kMaxMotionChannels> desiredCh, fedCh;
             float totalDrive;
         };
         WindowPower sharedPower{};
-        for (int b = 0; b < NB; ++b) {
-            const float floor = motionBandFloor(photo.listenerEnvelope, b);
-            for (int w = 0; w < kBakeWinCount; ++w)
-                listenerRatio[w][b] = motionRatio(listenerField[w][b], photo.listenerEnvelope[w][b], floor);
-        }
-        const double listenerDisp = norm(listener - photo.listener);
-        if (hasChGrid) {
-            for (int r = 0; r < nCh; ++r) {
-                const auto& lRef = photo.listenerChannelEnvelopes[(size_t)r];
-                for (int b = 0; b < NB; ++b) {
-                    const float floor = std::max(motionBandFloor(lRef, b), 0.1f * motionBandFloor(photo.listenerEnvelope, b));
-                    for (int w = 0; w < kBakeWinCount; ++w) {
-                        listenerChRatio[(size_t)r][w][b] = listenerDisp > 1e-4
-                            ? motionRatio(listenerNowCh[(size_t)r][w][b], lRef[w][b], floor)
-                            : 1.f;
-                    }
-                }
-            }
-        }
-
         if (shared) {
             // Use the same source-order power sum for every group's FDL.
             for (int s = 0; s < S; ++s)
                 sharedPower.totalDrive += motionDrive[(size_t)s];
-            // Compute the shared IR's 4-window energy fraction pPhoto[w][b]
-            // weighted by each source's traced photo anchor power G^2.
-            for (int b = 0; b < NB; ++b) {
-                float totalPhotoBand = 0.f;
-                for (int s = 0; s < S; ++s) {
-                    float g2 = 0.f;
-                    for (int r = 0; r < R; ++r) {
-                        const float g = photo.feed[((size_t)r * S + s) * 8 + b];
-                        g2 += g * g;
+            if (!fields.photoValid) {
+                pPhoto = {};
+                // Compute the shared IR's 4-window energy fraction pPhoto[w][b]
+                // weighted by each source's traced photo anchor power G^2.
+                for (int b = 0; b < NB; ++b) {
+                    float totalPhotoBand = 0.f;
+                    for (int s = 0; s < S; ++s) {
+                        float g2 = 0.f;
+                        for (int r = 0; r < R; ++r) {
+                            const float g = photo.feed[((size_t)r * S + s) * 8 + b];
+                            g2 += g * g;
+                        }
+                        g2 /= static_cast<float>(std::max(1, R));
+                        const auto& refEnv = photo.envelopes[(size_t)s];
+                        float gridSum = 0.f;
+                        for (int w = 0; w < kBakeWinCount; ++w) gridSum += refEnv[w][b] * refEnv[w][b];
+                        const float scale = gridSum > 1e-20f ? (g2 / gridSum) : 0.f;
+                        for (int w = 0; w < kBakeWinCount; ++w) {
+                            const float eWin = scale * refEnv[w][b] * refEnv[w][b];
+                            pPhoto[w][b] += eWin;
+                            totalPhotoBand += eWin;
+                        }
                     }
-                    g2 /= static_cast<float>(std::max(1, R));
-                    const auto& refEnv = photo.envelopes[(size_t)s];
-                    float gridSum = 0.f;
-                    for (int w = 0; w < kBakeWinCount; ++w) gridSum += refEnv[w][b] * refEnv[w][b];
-                    const float scale = gridSum > 1e-20f ? (g2 / gridSum) : 0.f;
-                    for (int w = 0; w < kBakeWinCount; ++w) {
-                        const float eWin = scale * refEnv[w][b] * refEnv[w][b];
-                        pPhoto[w][b] += eWin;
-                        totalPhotoBand += eWin;
+                    if (totalPhotoBand > 1e-20f) {
+                        for (int w = 0; w < kBakeWinCount; ++w) pPhoto[w][b] /= totalPhotoBand;
+                    } else {
+                        for (int w = 0; w < kBakeWinCount; ++w) pPhoto[w][b] = 1.f / static_cast<float>(kBakeWinCount);
                     }
                 }
-                if (totalPhotoBand > 1e-20f) {
-                    for (int w = 0; w < kBakeWinCount; ++w) pPhoto[w][b] /= totalPhotoBand;
-                } else {
-                    for (int w = 0; w < kBakeWinCount; ++w) pPhoto[w][b] = 1.f / static_cast<float>(kBakeWinCount);
-                }
+                fields.photoValid = true;
             }
         }
 
@@ -242,16 +260,44 @@
             source.aimElDeg = spAimElCache[index];
             source.aimRollDeg = spAimRollCache[index];
 
-            std::array<MotionEnvelope, kMaxMotionChannels> nowCh{};
-            auto now = photo.grid->sourceFieldAndChannels(source.pos, nowCh.data(), nCh);
-            photo.grid->applyCloseness(now, source, listener, nowCh.data(), nCh);
-            if (hasChGrid && listenerDisp > 1e-4) {
-                for (int r = 0; r < nCh; ++r)
-                    for (int w = 0; w < kBakeWinCount; ++w)
-                        for (int b = 0; b < NB; ++b)
-                            nowCh[(size_t)r][w][b] *= listenerChRatio[(size_t)r][w][b];
-            }
+            auto& cached = fields.source[index];
+            auto& now = cached.now;
+            auto& pNowWin = cached.nowWindow;
+            auto& pPhotoWin = cached.photoWindow;
+            auto& pNowBand = cached.nowBand;
+            auto& pPhotoBand = cached.photoBand;
+            const std::array<double, 5> sourceKey{source.pos.x, source.pos.y, source.pos.z,
+                                                  source.azimuthDeg, source.pattern};
+            // Profile edits can replace the pointed-to payload. Evaluate profiled sources each period.
+            if (source.profile() || !cached.valid ||
+                std::memcmp(cached.pose.data(), sourceKey.data(), sourceKey.size() * sizeof(double)) != 0) {
+                cached.pose = sourceKey;
+                cached.valid = !source.profile();
+                std::array<MotionEnvelope, kMaxMotionChannels> nowCh{};
+                now = photo.grid->sourceFieldAndChannels(source.pos, nowCh.data(), nCh);
+                photo.grid->applyCloseness(now, source, listener, nowCh.data(), nCh);
+                if (hasChGrid && listenerDisp > 1e-4) {
+                    for (int r = 0; r < nCh; ++r)
+                        for (int w = 0; w < kBakeWinCount; ++w)
+                            for (int b = 0; b < NB; ++b)
+                                nowCh[(size_t)r][w][b] *= listenerChRatio[(size_t)r][w][b];
+                }
 
+                std::array<float, kMaxMotionChannels> pNowBroad{}, pPhotoBroad{};
+                const bool hasPhotoWin = photo.photoWinEnergy.size() >= (size_t)(s + 1) * (size_t)R;
+
+                if (hasChGrid) {
+                    motionComputeShares(nowCh.data(), nCh, true, pNowWin.data(), pNowBand, pNowBroad);
+                    if (hasPhotoWin) {
+                        motionComputeShares(&photo.photoWinEnergy[index * (size_t)R], nCh, false,
+                                            pPhotoWin.data(), pPhotoBand, pPhotoBroad);
+                    } else {
+                        motionComputeShares(&photo.channelEnvelopes[index * (size_t)R], nCh, true,
+                                            pPhotoWin.data(), pPhotoBand, pPhotoBroad);
+                    }
+                }
+
+            }
             const auto& reference = photo.envelopes[index];
             const auto power = [](const Transducer& t, int band) {
                 if (t.profile()) return 1.;
@@ -259,23 +305,6 @@
                     : t.pattern + (t.patternHf - t.pattern) * (double(band) / (NB - 1));
                 return (1. - p) * (1. - p) + p * p / 3.;
             };
-
-            // Compute regularized channel shares for current pose and photo anchor
-            std::array<MotionEnvelope, kMaxMotionChannels> pNowWin{}, pPhotoWin{};
-            std::array<std::array<float, NB>, kMaxMotionChannels> pNowBand{}, pPhotoBand{};
-            std::array<float, kMaxMotionChannels> pNowBroad{}, pPhotoBroad{};
-            const bool hasPhotoWin = photo.photoWinEnergy.size() >= (size_t)(s + 1) * (size_t)R;
-
-            if (hasChGrid) {
-                motionComputeShares(nowCh.data(), nCh, true, pNowWin.data(), pNowBand, pNowBroad);
-                if (hasPhotoWin) {
-                    motionComputeShares(&photo.photoWinEnergy[index * (size_t)R], nCh, false,
-                                        pPhotoWin.data(), pPhotoBand, pPhotoBroad);
-                } else {
-                    motionComputeShares(&photo.channelEnvelopes[index * (size_t)R], nCh, true,
-                                        pPhotoWin.data(), pPhotoBand, pPhotoBroad);
-                }
-            }
 
             const double totalDisp = norm(source.pos - anchor.pos) + listenerDisp;
             const float alpha = static_cast<float>(std::clamp(totalDisp / 0.35, 0.0, 1.0));
