@@ -1,4 +1,4 @@
-# Verb Room 0.5.3 user manual
+# Verb Room 0.6.0 user manual
 
 [Українська версія](Manual_uk.md)
 
@@ -22,7 +22,7 @@
 
 ## 1. What Verb Room is
 
-Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.5.3 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
+Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.6.0 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
 
 <a name="quick-start"></a>
 
@@ -164,6 +164,10 @@ With a profile selected, **Profile amount** blends from omnidirectional (`0%`) t
 1. Open the Windows package's **tools/** folder and run **VerbDir Converter.cmd**. Keep the script beside **verbdir_tool.exe**.
 2. Choose a **.csv** file for direct conversion. For HDF5 **.sofa**, install Python 3 and press **Set up SOFA support** to check and install **numpy** and **h5py** for your user account. If Python is missing, install it with its PATH option, then reopen the converter.
 3. Select a file or folder, check the profile name, press **Convert**, and load the resulting **.verbdir** with **Instrument → Load .verbdir file…**. See Quick start in **tools/VerbDirConverter.md** for details.
+
+### Convert a directivity profile on macOS and Linux
+
+The macOS Universal and Linux x86_64 packages include **verbdir_tool** and the terminal wrapper **verbdir-converter.sh** in **tools/**. Open a terminal in the extracted **tools/** folder and run `./verbdir-converter.sh my.csv`. The wrapper derives the profile name and ID from the file name, writes the **.verbdir** beside the input and validates it. CSV and directional WAV directories need no Python. For HDF5 **.sofa**, run `./verbdir-converter.sh --setup-sofa` once. It checks Python 3, **numpy** and **h5py** and asks before installing anything. Set `VERBDIR_PYTHON` to use a different Python environment. Try `examples/example_directivity.csv` first. See **tools/VerbDirConverter.md** and the [AI-assisted conversion guide](Directivity_AI_assisted_en.md).
 
 ### Listener and output routing
 
@@ -715,7 +719,7 @@ xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Verb Room.vst3
 
 With more than four sources, early reflections update in batches and glide between updates during motion. The geometry is **2.5D**, with vertical walls and horizontal surfaces. Low-frequency wave modes are outside this model. The late tail is a statistical estimate, and the Energy analyzer shows modeled coverage with unit excitation. Treat the readouts as model diagnostics and audition the scene in the session.
 
-The owner tested the 0.5.3 timeline and automation changes in REAPER on Windows. Earlier REAPER verification covers releases through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.5.3 release notes](Release_0.5.3_en.md)
+The owner tested the 0.6.0 build in REAPER on Windows. Earlier REAPER verification covers the 0.5.3 timeline and automation changes and releases through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.6.0 release notes](Release_0.6.0_en.md)
 
 <a name="reporting"></a>
 

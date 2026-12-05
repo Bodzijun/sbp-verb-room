@@ -167,10 +167,17 @@ export function fitRangeControl(ctx) {
       timer = setTimeout(disarm, 5000);
       return;
     }
-    clearTimeout(timer);
-    store.command({ op: 'room.fitAutomationRange' });
+    armed = false; clearTimeout(timer);
+    // Success re-renders without this button (range no longer default); a rejected command returns it to idle.
+    Promise.resolve(store.command({ op: 'room.fitAutomationRange' })).then(reply => { if (reply?.kind !== 'ack') disarm(); }, disarm);
   }, { className: 'fit-range-btn', title: idle, 'aria-description': idle, 'data-fit-range': '1', 'data-focus-key': 'fit-range' });
-  btn.addEventListener('blur', () => { if (armed) disarm(); });
+  // In the plugin, host-keys.js blurs a mouse-clicked button in the click CAPTURE phase (so Space reaches the DAW), i.e.
+  // before this button's own click handler. Disarming synchronously on that blur made the confirming click re-arm forever.
+  // Decide after the click has been dispatched: only a real focus move (Tab away) while still armed disarms.
+  btn.addEventListener('blur', () => {
+    if (!armed) return;
+    setTimeout(() => { if (armed && document.activeElement !== btn) disarm(); }, 0);
+  });
   return element('div', { className: 'fit-range-row' }, [btn]);
 }
 export function sourceParts(ctx, index, opts = {}) {

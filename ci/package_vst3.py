@@ -85,6 +85,7 @@ def main():
             "   C:\\Program Files\\Common Files\\VST3\\.\n"
             '2. To convert directivity profiles, run "tools\\VerbDir Converter.cmd" from the extracted package.\n'
             "   CSV works directly. For SOFA, install Python 3 and use Set up SOFA support.\n"
+            "   A synthetic example is in tools/examples/example_directivity.csv.\n"
             "   See tools/VerbDirConverter.md for requirements and steps.\n"
             "Requirements: Windows 10/11 64-bit with AVX2/FMA.\n"
             "The web interface requires the Microsoft WebView2 Runtime. Without it the classic interface opens.\n"

@@ -50,10 +50,10 @@ need testers.
 
 ## Where we are
 
-**Latest release: [0.5.3](Release_0.5.3_en.md)**, with the Windows x64 package verified locally. The macOS Universal and Linux x86_64 packages require CI. Previous release: [0.5.2](Release_0.5.2_en.md). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
+**Latest release: [0.6.0](Release_0.6.0_en.md)**, with the Windows x64 package verified locally. The macOS Universal and Linux x86_64 packages require CI. Previous release: [0.5.3](Release_0.5.3_en.md). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
 
 - **A new interface:** resizable, with a 3D room editor, material inspector, dimensions and scale, outliner, decay
-  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.5.3.
+  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.6.0.
 - **Stem buses and Dry Fold down:** four output stem buses (`Out 1–4`) with shared Duck, Motion-EQ, and Freeze for exact stem summation, up to 32 auxiliary input buses (`Sources`–`Sources 32`), and **Dry Fold down** mixing dry sources into the active output layout while keeping legacy projects in **Pass-through**.
 - **Movement paths:** draw a path for a source or the listener and automate one position parameter. Path timing
   (start / end, per-point time, easing), laps and closed paths, groups that move together, orientation (along the path
@@ -63,6 +63,7 @@ need testers.
 - **Path shapes and wander (0.4.0):** eight parametric shapes (Circle, Ellipse, Figure-8, Square, Rectangle, Triangle, Star, Spiral), **Endless** closed paths driven by the host transport, a shared random **Path wander**, and **Link to path** followers with local offsets.
 - **Trigger zones and MIDI out (0.4.0):** up to 16 box or polygon zones with soft edges and hysteresis feed the modulation matrix and `Mod Out 1–16`; modulation routes can send MIDI notes, CC and keyswitches from a declared VST3 MIDI output.
 - **Echo Portals (Preview, 0.5.2):** up to 8 directional echo reflectors for cliffs, treelines and facades; plus Decca Tree and Spaced AB microphone arrays and outdoor starter presets.
+- **Spatial modulation (0.6.0):** **Height above floor**, **Angle off-axis**, **Source-to-source distance** and **Direct occlusion** drivers, and **Portal level Δ**, **Out bus level Δ** and **Directivity amount** targets. The directivity converter is included in the Windows, macOS and Linux packages.
 - **Ambisonics:** AmbiX output in 1st, 2nd and 3rd order.
 - **Source directivity** from user-supplied data files, profile folders and aiming.
 - **New creative controls:** Size, Pre-delay, Stereo width, Ducking, and a Freeze that really holds the tail.
@@ -98,7 +99,7 @@ We would like to call the next major version 1.0 when the following is in place.
 - Turning an object by hand (Manual orientation) no longer breaks a bake. **Done in 0.2.2**, for group bakes and for recorded
   passes: for Manual objects the baked table no longer requires an azimuth match (position still has to match). The
   direct sound and the early reflections follow the live azimuth; the baked tail keeps the azimuth it was baked with.
-- **Done in 0.5.3.** Timeline Follow DAW and Linked / Independent editing, multi-turn azimuth keys, path-marker gestures for DAW automation, and Capture DAW pass for Bake. Live freehand motion capture into a path is planned for 0.6.
+- **Done in 0.5.3.** Timeline Follow DAW and Linked / Independent editing, multi-turn azimuth keys, path-marker gestures for DAW automation, and Capture DAW pass for Bake. Live freehand motion capture into a path remains planned.
 - **Done in 0.3.0.** Azimuth keys on the timeline: a strip for the azimuth of each object next to its movement strip, locked to the same
   position axis and the same table. Add keys anywhere and set the angle on a key with a slider or by turning the object
   in the scene editor. Keys support hold and easing (shortest arc across ±180°). The azimuth is then known in advance and baked with the path, so
@@ -106,6 +107,7 @@ We would like to call the next major version 1.0 when the following is in place.
 - Still to do: orientation of objects at sharp path corners, and more tests with other hosts.
 
 **2. Lower CPU for big scenes**
+- **Done in 0.6.0.** Static Motion reuses its acoustic calculations while a pose does not change, early-path solving does less repeated work, and input gathering reads each input once. The output stays bit-identical.
 - Spreading the convolution work evenly across audio blocks.
 - A hybrid tail: ray-traced beginning, efficient feedback network for the long end.
 
@@ -141,7 +143,7 @@ We would like to call the next major version 1.0 when the following is in place.
 - Other plug-in formats (CLAP, AU) if there is demand.
 
 **7. Creative tools (candidates after the basics above)**
-- **Motion modulation (Done in 0.3.0 for 11 drivers and 8 sound targets + Host output only):** a Creative-mode matrix that lets movement drive sound. Implemented drivers: distance to listener, to a point, or to the nearest wall, azimuth, elevation, X/Y/Z, 3D speed, radial speed, and path position, plus (0.4.0) **In zone**, **Zone index** and **Distance to zone** from trigger zones; implemented targets: source gain, LPF/HPF, low/high shelf, Early/Tail level, Wet/dry mix, and `Host output only` (via `Mod Out 1–16`), with multi-segment curves and attack/release smoothing. The 0.6 development build includes **Height above floor**, **Angle off-axis**, **Source-to-source distance** and **Direct occlusion**, plus **Portal level Δ**, **Out bus level Δ** and **Directivity amount**. **Doppler amount** is deferred. **Width** and **Duck** remain planned modulation targets.
+- **Motion modulation (Done in 0.3.0 for 11 drivers and 8 sound targets + Host output only):** a Creative-mode matrix that lets movement drive sound. Implemented drivers: distance to listener, to a point, or to the nearest wall, azimuth, elevation, X/Y/Z, 3D speed, radial speed, and path position, plus (0.4.0) **In zone**, **Zone index** and **Distance to zone** from trigger zones; implemented targets: source gain, LPF/HPF, low/high shelf, Early/Tail level, Wet/dry mix, and `Host output only` (via `Mod Out 1–16`), with multi-segment curves and attack/release smoothing. **Done in 0.6.0:** **Height above floor**, **Angle off-axis**, **Source-to-source distance** and **Direct occlusion** drivers, plus **Portal level Δ**, **Out bus level Δ** and **Directivity amount** targets. **Doppler amount** is deferred. **Width** and **Duck** remain planned modulation targets.
 - **Path wander, trigger zones and MIDI out (done in 0.4.0).** See *Where we are*. A swarm of many voices and zone-triggered one-shots beyond MIDI notes remain candidates.
 - **Path LFO and orbits (Path LFO done in 0.3.0):** an LFO (`0.05–8 Hz`, Sine/Triangle/Saw/Square/Smooth random) modulates path position with transport sync, edge warning, and **Keep inside path** while preserving baked tables; host-tempo sync, orbits round the listener, and a Doppler speed limit remain planned.
 - **Animated geometry:** doors, hatches and walls that open and close on the timeline (transmission, height and

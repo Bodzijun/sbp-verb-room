@@ -653,9 +653,9 @@ Project state and .verbroom format 2 store the optional record as a `Follow` chi
 - Follow DAW і режим Linked / Independent зберігаються в уподобаннях WebView. Жести вздовж траєкторії використовують наявний параметр Path position.
 
 
-## Verb Room 0.6 у розробці · Просторові маршрути (WebView 1.3)
+## Verb Room 0.6.0 · Просторові маршрути (WebView 1.3)
 
-`schemaVersion: 1` і `capabilities.contractVersion: 1` збережено. Поточний `capabilities.contractMinor: 3`, а `capabilities.features["modulation.spatialRouting"].available: true` дозволяє редагувати просторові маршрути. Значення `pluginVersion` відповідає версії збірки.
+`schemaVersion: 1` і `capabilities.contractVersion: 1` збережено. Поточний `capabilities.contractMinor: 3`, а `capabilities.features["modulation.spatialRouting"].available: true` дозволяє редагувати просторові маршрути. `capabilities.pluginVersion` має значення `0.6.0`.
 
 | Поле | Нові значення або поведінка |
 |---|---|

@@ -12,15 +12,15 @@ export const PLUGIN_INFO = {
   license: 'AGPLv3 \u00b7 Built with JUCE',
 };
 
-export const WHATS_NEW_VERSION = '0.5.3';
+export const WHATS_NEW_VERSION = '0.6.0';
 
 export const WHATS_NEW = [
-  'Drag a source or listener marker along an active path to write Path position in your DAW with Touch, Latch or Write.',
-  'Turn Follow DAW off to scrub locally. Choose Linked or Independent timing edits and clear keys per source from its timeline menu.',
-  'Enter multi-turn azimuth keys up to 23,040 degrees in either direction, or use Azimuth offset in Along path mode.',
-  'Use Capture DAW pass for Bake in Bake late tail, and Fit range beside Pose to scale coordinate automation to the room.',
-  'Show or hide the output buses with Outputs in Sources. Timeline tooltips and Mix spacing are easier to use.',
-  'The Windows package includes the directivity converter. CSV works without Python and Set up SOFA support checks the Python dependencies.',
+  'Drive Creative modulation with height above floor, angle off-axis, source-to-source distance, or direct occlusion.',
+  'Set a Reference source for distance-based modulation between two sources.',
+  'Route curves to Portal level, Out bus level, or Directivity amount to shape the rendered sound.',
+  'The WebView 1.3 contract exposes spatial routes for audio, Mod Out, and MIDI.',
+  'Static Motion poses reuse acoustic calculations. Early-path processing and input gathering do less repeated work.',
+  'Convert directivity profiles on Windows, macOS, and Linux with the tools in each package.',
 ];
 
 export const TIPS = [
