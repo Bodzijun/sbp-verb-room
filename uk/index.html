@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Verb Room — фізично змодельований ревербератор VST3. Намалюйте кімнату, і Motion оновлюватиме пізній хвіст у реальному часі під час руху.">
-  <title>Verb Room 0.5.3 — Фізично змодельований ревербератор з Echo Portals, Motion і стем-шинами</title>
+  <title>Verb Room 0.6.0 — Фізично змодельований ревербератор з Echo Portals, Motion і стем-шинами</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230a121b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2318b0ca%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%209%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%272.2%27 opacity=%27.7%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713.5%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%271.6%27 opacity=%27.4%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="../style.css">
   <link rel="alternate" hreflang="en" href="../index.html">
@@ -31,7 +31,7 @@
     <section class="hero" aria-labelledby="title">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="release">VST3 · 0.5.3 альфа</p>
+          <p class="release">VST3 · 0.6.0 альфа</p>
           <h1 id="title">Намалюйте кімнату.<br><em>Почуйте її в русі.</em></h1>
           <p class="lead">Фізично змодельований ревербератор. Побудуйте простір зі стін і матеріалів та рухайте в ньому джерела звуку й слухача. У Motion пізня реверберація реагує на цей рух у реальному часі без Bake.</p>
           <div class="hero-actions">
@@ -455,26 +455,27 @@
     <section class="section" id="whats-new" aria-labelledby="whats-new-title">
       <div class="wrap">
         <svg class="divider-wave" viewBox="0 0 128 28" aria-hidden="true"><path d="M0 14h24l5-5 5 10 6-15 6 20 7-13 7 7 6-7 5 6 5-3h52"/></svg>
-        <h2 id="whats-new-title">Що нового в 0.5.3</h2>
+        <h2 id="whats-new-title">Що нового в 0.6.0</h2>
         <div class="features">
           <div>
-            <h3>Запис руху перетягуванням уздовж траєкторії</h3>
-            <p>Коли траєкторія ввімкнена, перетягніть маркер джерела чи слухача в Plan, Front, Side або 3D, і Verb Room запише в хост один жест <strong>Path position</strong>: режими <strong>Touch</strong>, <strong>Latch</strong> і <strong>Write</strong> фіксують криву одним рухом. Із <strong>Shift</strong> або <strong>Alt</strong> редагується базова поза X/Y, як і раніше.</p>
-            <p>Для груп і зв’язаних траєкторій пишеться драйвер групи. Коли <strong>Follow DAW</strong> вимкнено, у хост нічого не надходить.</p>
+            <h3>Просторові драйвери модуляції</h3>
+            <p>Модуляція в Creative отримала чотири драйвери: <strong>Height above floor</strong>, <strong>Angle off-axis</strong>, <strong>Source-to-source distance</strong> (відстань до вибраного <strong>Reference source</strong>) і <strong>Direct occlusion</strong>. Кожен маршрут може керувати звуком, слотом <code>Mod Out</code> або MIDI.</p>
+            <p>Direct occlusion охоплює лише прямий звук і зазвичай запізнюється на один-два сегменти обробки. Слухач не може бути Reference source.</p>
           </div>
           <div>
-            <h3>Таймлайн: Follow DAW і багатооборотний азимут</h3>
-            <p>Таймлайн може слідувати за Position із хоста, редагує ключі в режимі <strong>Linked</strong> або <strong>Independent</strong>, а ключі азимута тепер виходять за ±180° для кількох обертів. Правий клік по імені джерела очищає його ключі часу чи азимута одним кроком Undo.</p>
-            <p>Нова кнопка <strong>Outputs</strong> у Sources показує або ховає смуги шин <code>OUT 1–4</code>.</p>
+            <h3>Нові звукові цілі</h3>
+            <p><strong>Portal level Δ</strong> змінює зворот Echo Portals, <strong>Out bus level Δ</strong> змінює всю стем-шину разом із її dry-сигналом, а <strong>Directivity amount</strong> змішує профіль інструмента для прямого, дифрагованого й раннього звуку.</p>
+            <p>Проєкти та пресети зберігають наявну структуру й формат <code>.verbroom</code> 2; файли формату 1 і далі завантажуються.</p>
           </div>
           <div>
-            <h3>Зрозуміліша автоматизація й запікання</h3>
-            <p><strong>Capture DAW pass for Bake</strong> замінює <em>Record automation</em> і розташована всередині <strong>Bake late tail</strong>. Кнопка <strong>Fit range</strong> біля Pose з’являється, поки діапазон автоматизації стандартний ±200 м, тож невеликі рухи більше не виглядають пласкими на доріжці DAW.</p>
-            <p>Виправлено: спіраль більше не стискається, коли Start Z відрізняється від End Z.</p>
+            <h3>Легший статичний Motion</h3>
+            <p>Motion повторно використовує акустичні обчислення, поки поза не змінюється, розв’язання ранніх шляхів робить менше повторної роботи, а збір входів читає кожен вхід один раз. Вихід лишився побітово тотожним попередньому рушію в усіх контрольних сценаріях.</p>
+            <p>У парних вимірах медіана середнього часу блоку зменшилася на 4,6% для 8 джерел і на 20,7% для 32 джерел. Вибірки малі, а решта сценаріїв лишилася в межах розкиду між прогонами.</p>
           </div>
           <div>
-            <h3>Конвертер директивності в пакеті</h3>
-            <p>Пакет Windows тепер містить теку <code>tools</code> із <code>verbdir_tool.exe</code> і вікном VerbDir Converter. <strong>Set up SOFA support</strong> знаходить Python і сам ставить <code>numpy</code> та <code>h5py</code>; файлам CSV нічого додаткового не потрібно. У мануалі з’явилися огляд маршрутизації та розділ про профілі джерел.</p>
+            <h3>Конвертер директивності для macOS і Linux та виправлення</h3>
+            <p>Усі три пакети тепер містять теку <code>tools</code> із конвертером директивності. На macOS і Linux він працює в терміналі (<code>verbdir-converter.sh</code>) для CSV, HDF5 SOFA та каталогів спрямованих WAV. Вікно конвертера Windows зберегло <strong>Set up SOFA support</strong> і тепер вибирає Python 3.13–3.10. Додано синтетичний приклад CC0 і гіди конвертації за допомогою ШІ.</p>
+            <p>Виправлено: кнопка <strong>Fit range</strong> у головному вікні не підтверджувалася в плагіні (другий клік перехоплювала обробка клавіш хоста). Помилка існувала з 0.5.3.</p>
           </div>
         </div>
       </div>
@@ -575,7 +576,7 @@
 
     <section class="section" id="download" aria-labelledby="download-title">
       <div class="wrap">
-        <h2 id="download-title">Завантажити Verb Room 0.5.3</h2>
+        <h2 id="download-title">Завантажити Verb Room 0.6.0</h2>
         <p class="narrow">Windows x64, macOS Universal і Linux x86_64. Суму визначаєте ви, можна завантажити за нуль. Платежі підтримують розробку.</p>
         <div class="download-actions">
           <a class="cta" href="https://ko-fi.com/s/405ebacfcc">Завантажити Verb Room на Ko-fi</a>
@@ -615,16 +616,16 @@
         <h3 class="checksum-title">SHA-256 пакетів</h3>
         <dl class="hashes">
           <div>
-            <dt>VerbRoom-0.5.3-win64.zip</dt>
-            <dd><code>d2a96f0ff035f99e73ac8638fa9757f6113dfd7d34ea242a674e937b5e4cc51f</code></dd>
+            <dt>VerbRoom-0.6.0-win64.zip</dt>
+            <dd><code>d4fd2ed65ec31cc00df6e3597cf9763ee3c525ec1d1e467f6cd5fcc5bbd879c7</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.5.3-macos-universal.zip</dt>
-            <dd><code>a4c740feed1aafa9d2b763d78e0b3628444c2ef04884cae3084eac2f819acdf9</code></dd>
+            <dt>VerbRoom-0.6.0-macos-universal.zip</dt>
+            <dd><code>16afcd229ba2281fe026f08e18f850b703c2e27f18ffd4807b1b318880c92af2</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.5.3-linux-x86_64.tar.gz</dt>
-            <dd><code>81a68ae3c00a10d855a6c4dc531e3627bf09708a0ea01f26cc74f48217687373</code></dd>
+            <dt>VerbRoom-0.6.0-linux-x86_64.tar.gz</dt>
+            <dd><code>93f5eb7a96ee044efd1d6d48163a3f05a7aae9997b0cd3e8af338e77c62c5f62</code></dd>
           </div>
         </dl>
       </div>
@@ -657,9 +658,10 @@
         <h2 id="limits">Відомі обмеження</h2>
         <ul>
           <li>Verb Room — альфа-версія. Плагін тестували в REAPER під Windows. Автоматизовані перевірки продуктивності охоплюють сцени з багатьма джерелами. Прослуховування в реальних сесіях і тести продуктивності на старіших чотириядерних системах ще попереду.</li>
-          <li>Версію 0.2.0 перевіряв на реальному Mac тестувальник зі спільноти; 0.2.1–0.5.3 на Mac ще не перевіряли. Щоб скористатися командами хоста, яких редактор macOS не обробляє, клацніть поза вікном плагіна. Збірка для Linux має лише класичний інтерфейс, і в реальному хості її ще не пробували.</li>
+          <li>Версію 0.2.0 перевіряв на реальному Mac тестувальник зі спільноти; 0.2.1–0.6.0 на Mac ще не перевіряли. Щоб скористатися командами хоста, яких редактор macOS не обробляє, клацніть поза вікном плагіна. Збірка для Linux має лише класичний інтерфейс, і в реальному хості її ще не пробували.</li>
           <li>Враховуйте час запуску Motion і спільне згасання від п’яти джерел. Прив’язані джерела використовують живий хвіст. MIDI out у Creative під час відтворення, що повертається до семплера, який подає аудіо у Verb Room, перевірено в REAPER на Windows. Варіанти маршрутизації та Bake описано в <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.4.0_uk.md">огляді 0.4.0</a>.</li>
           <li>Мультивихід VST3 (<code>Out 1–4</code> і від <code>Sources</code> до <code>Sources 32</code>) залежить від підтримки хоста. У REAPER увімкніть допоміжні входи й виходи в Pin Connector і задайте <code>Plug-in bus size = 2</code>. Хости, що ігнорують допоміжні виходи ефектів, усе одно можуть рендерити стеми послідовно через Source <strong>Solo</strong>.</li>
+          <li><strong>Direct occlusion</strong> зазвичай запізнюється на один-два сегменти обробки й охоплює лише прямий звук; при 100% дифрагований звук може лишатися чутним. Модуляцію <strong>Doppler amount</strong> відкладено. У сцені з 32 джерелами, 64 точками й виходом AmbiX3 вимкнення маршрутів або перемикання стем-шин може дати поодинокі аудіоблоки близько 25–43 мс; у 0.5.3 поведінка та сама.</li>
           <li>Геометрія 2,5D обмежена вертикальними стінами й горизонтальними підлогами, стелями та плитами. Модель ґрунтується на геометричній акустиці без низькочастотних кімнатних мод. Пізній хвіст оцінюється статистично.</li>
           <li>Великі сцени можуть відчутно навантажувати процесор, особливо з AmbiX третього порядку в Creative. Для таких проєктів спробуйте Physical. Запікання шляху у великій сцені може тривати близько 1–2 хвилин залежно від сцени, процесора й навантаження.</li>
           <li>Наявні пресети, сцени й проєкти завантажуються. Для рухомих об’єктів у режимі Manual із таблицями з попередніх збірок може знадобитися повторний Bake path. Для таблиць, запечених у 0.2.0, повторне запікання досі обов’язкове.</li>
@@ -669,16 +671,16 @@
 
     <section class="section" aria-labelledby="changes">
       <div class="wrap split">
-        <h2 id="changes">Що змінилося у 0.5.3</h2>
+        <h2 id="changes">Що змінилося у 0.6.0</h2>
         <div>
           <ul>
-            <li><strong>Автоматизація перетягуванням.</strong> Перетягування маркера вздовж увімкненої траєкторії пише один жест <code>Path position</code> (Touch, Latch, Write); Shift чи Alt лишає вільне редагування X/Y.</li>
-            <li><strong>Таймлайн.</strong> Follow DAW, ключі Linked або Independent, багатооборотні ключі азимута, очищення ключів по джерелу й перемикач <strong>Outputs</strong> у Sources.</li>
-            <li><strong>Зрозуміліша автоматизація.</strong> <strong>Capture DAW pass for Bake</strong> усередині Bake late tail і кнопка <strong>Fit range</strong> біля Pose.</li>
-            <li><strong>Конвертер і виправлення.</strong> Тека <code>tools</code> із конвертером директивності в пакеті Windows, виправлення Start Z спіралі та перевірена сумісність <code>0.5.2 → 0.5.3</code>.</li>
+            <li><strong>Просторова модуляція.</strong> Драйвери <strong>Height above floor</strong>, <strong>Angle off-axis</strong>, <strong>Source-to-source distance</strong> і <strong>Direct occlusion</strong> та цілі <strong>Portal level Δ</strong>, <strong>Out bus level Δ</strong> і <strong>Directivity amount</strong>.</li>
+            <li><strong>Легший статичний Motion.</strong> Менше повторних обчислень із побітово тотожним виходом; у наших (невеликих) парних вимірах приблизно на 5–20% менше середнього часу блоку в статичному Motion.</li>
+            <li><strong>Конвертер директивності всюди.</strong> Термінальний конвертер для macOS і Linux, тека <code>tools</code> в усіх трьох пакетах, синтетичний приклад CC0, гіди конвертації за допомогою ШІ та надійніший вибір Python для SOFA.</li>
+            <li><strong>Виправлення й сумісність.</strong> Кнопка <strong>Fit range</strong> у головному вікні тепер підтверджується в плагіні. Пресети й проєкти зберігають формат <code>.verbroom</code> 2; повторне збереження в 0.5.3 проєкту з новими маршрутами їх втрачає.</li>
           </ul>
-          <p><a href="#video-040">Переглянути демо 0.4.0</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.5.3_uk.md">Повні нотатки випуску 0.5.3</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_uk.md">Дорожня карта до 1.0</a></p>
-          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_uk.md">Посібник користувача</a>, зокрема про запікання шляхів.</p>
+          <p><a href="#video-040">Переглянути демо 0.4.0</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.6.0_uk.md">Повні нотатки випуску 0.6.0</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_uk.md">Дорожня карта до 1.0</a></p>
+          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_uk.md">Посібник користувача</a>, зокрема про запікання шляхів. Попередній випуск: <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.5.3_uk.md">нотатки 0.5.3</a>.</p>
         </div>
       </div>
     </section>
@@ -695,7 +697,7 @@
       </div>
     </section>
   </main>
-  <footer class="footer"><div class="wrap"><p>Verb Room 0.5.3 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Підтримати проєкт</a><a lang="en" hreflang="en" href="../index.html">English version</a></div></div></footer>
+  <footer class="footer"><div class="wrap"><p>Verb Room 0.6.0 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Підтримати проєкт</a><a lang="en" hreflang="en" href="../index.html">English version</a></div></div></footer>
   <dialog class="support-dialog" id="support-dialog" aria-labelledby="support-dialog-title">
     <div class="support-dialog-panel">
       <div class="support-dialog-head">

@@ -1,9 +1,9 @@
 {
-  "version": "0.5.3",
+  "version": "0.6.0",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "Drag a marker along an enabled path to record one Path position gesture (Touch, Latch, Write); Shift/Alt keeps free X/Y editing.",
-    "Timeline: Follow DAW, Linked or Independent keys, multi-turn azimuth keys, per-source key clearing, Outputs toggle in Sources.",
-    "Capture DAW pass for Bake, Fit range button, Spiral Start Z fix, and a tools folder with the directivity converter in the Windows package."
+    "Spatial modulation: new drivers Height above floor, Angle off-axis, Source-to-source distance and Direct occlusion, with targets Portal level, Out bus level and Directivity amount.",
+    "Lighter static Motion: fewer repeated calculations with bit-identical output (roughly 5–20% less mean block time in static Motion in small paired measurements).",
+    "Directivity converter in all three packages (terminal converter for macOS and Linux, SOFA Python selection fix) and a fix for the Fit range button in the main window."
   ]
 }
