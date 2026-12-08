@@ -1,9 +1,9 @@
 {
-  "version": "0.6.0",
+  "version": "0.6.1",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "Spatial modulation: new drivers Height above floor, Angle off-axis, Source-to-source distance and Direct occlusion, with targets Portal level, Out bus level and Directivity amount.",
-    "Lighter static Motion: fewer repeated calculations with bit-identical output (roughly 5–20% less mean block time in static Motion in small paired measurements).",
-    "Directivity converter in all three packages (terminal converter for macOS and Linux, SOFA Python selection fix) and a fix for the Fit range button in the main window."
+    "FX portal (Preview): portals are now blocks of Echo and Dispersion modules with Enabled switches, order and Build-up; Echo off gives a geometry-only arrival; Dispersion has Length, Frequency, Width and Direction.",
+    "Look at and Along path zero Azimuth/Yaw when activated, so objects face the target or path immediately; manual edits then act as an offset.",
+    "Tidier Path → Shape layout with live preview. Echo-only scenes and projects are unchanged; 0.6.0 reads an FX portal as plain Echo."
   ]
 }

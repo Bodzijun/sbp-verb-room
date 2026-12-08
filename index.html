@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Verb Room is a physically based VST3 room reverb. Draw a room, then use Motion to update the late tail in real time as sources and the listener move.">
-  <title>Verb Room 0.6.0 – Physically based room reverb with Echo Portals, Motion and stem buses</title>
+  <title>Verb Room 0.6.1 – Physically based room reverb with Echo Portals, Motion and stem buses</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230a121b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2318b0ca%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%209%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%272.2%27 opacity=%27.7%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713.5%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%271.6%27 opacity=%27.4%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <link rel="alternate" hreflang="uk" href="uk/index.html">
@@ -31,7 +31,7 @@
     <section class="hero" aria-labelledby="title">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="release">VST3 · 0.6.0 alpha</p>
+          <p class="release">VST3 · 0.6.1 alpha</p>
           <h1 id="title">Draw the room.<br><em>Hear it move.</em></h1>
           <p class="lead">A physically based room reverb. Build a space from walls and materials, then move sound sources and the listener through it. With Motion, the late reverb follows that movement in real time without Bake.</p>
           <div class="hero-actions">
@@ -455,27 +455,20 @@
     <section class="section" id="whats-new" aria-labelledby="whats-new-title">
       <div class="wrap">
         <svg class="divider-wave" viewBox="0 0 128 28" aria-hidden="true"><path d="M0 14h24l5-5 5 10 6-15 6 20 7-13 7 7 6-7 5 6 5-3h52"/></svg>
-        <h2 id="whats-new-title">What’s new in 0.6.0</h2>
+        <h2 id="whats-new-title">What’s new in 0.6.1</h2>
         <div class="features">
           <div>
-            <h3>Spatial modulation drivers</h3>
-            <p>Creative modulation gains four drivers: <strong>Height above floor</strong>, <strong>Angle off-axis</strong>, <strong>Source-to-source distance</strong> (measured to a chosen <strong>Reference source</strong>) and <strong>Direct occlusion</strong>. Each route can control audio, a <code>Mod Out</code> slot or MIDI.</p>
-            <p>Direct occlusion covers only the direct sound and typically lags by one or two processing segments. The listener cannot be a Reference source.</p>
+            <h3>FX portal: Echo and Dispersion modules</h3>
+            <p>A portal is now a block of modules. <strong>Echo</strong> and <strong>Dispersion</strong> each have an Enabled switch and an order (▲/▼). <strong>Build-up</strong> puts Dispersion in the Echo feedback loop so repeats accumulate the chirp. With Echo off, the portal gives a single physical-time arrival through the aperture centre, so Dispersion can be used on its own.</p>
+            <p>Dispersion has <strong>Length</strong> (0–100 ms), <strong>Frequency</strong>, <strong>Width</strong> (0.5–6 octaves) and <strong>Direction</strong> (Down/Up). Narrow high bands can reach a shorter length than requested; the panel shows the effective length. Preview; plain Echo portals sound exactly as in 0.6.0.</p>
           </div>
           <div>
-            <h3>New audio targets</h3>
-            <p><strong>Portal level Δ</strong> changes the return of Echo Portals, <strong>Out bus level Δ</strong> changes a whole stem bus including its dry signal, and <strong>Directivity amount</strong> blends the instrument profile used for direct, diffracted and early sound.</p>
-            <p>Projects and presets keep the existing structure and <code>.verbroom</code> format 2; format 1 files still load.</p>
+            <h3>Look at and Along path orient automatically</h3>
+            <p>Choosing <strong>Along path</strong>, or confirming a <strong>Look at</strong> target, now zeroes Azimuth (source) or Yaw (listener) in one Undo step, so the object faces the target or travels along the path straight away. Later manual Azimuth changes act as an offset. Loading projects never resets angles.</p>
           </div>
           <div>
-            <h3>Lighter static Motion</h3>
-            <p>Motion reuses its acoustic calculations while a pose does not change, early-path solving does less repeated work, and input gathering reads each input once. Output stayed bit-identical to the previous engine in all reference scenarios.</p>
-            <p>In paired measurements the median mean block time dropped by 4.6% with 8 sources and 20.7% with 32 sources. The samples are small, and other scenarios stayed within run-to-run variation.</p>
-          </div>
-          <div>
-            <h3>Directivity converter on macOS and Linux, plus a fix</h3>
-            <p>All three packages now include a <code>tools</code> folder with the directivity converter. On macOS and Linux it runs in the terminal (<code>verbdir-converter.sh</code>) for CSV, HDF5 SOFA and directional WAV folders. The Windows converter window keeps <strong>Set up SOFA support</strong> and now picks Python 3.13–3.10. A synthetic CC0 example and AI-assisted conversion guides are included.</p>
-            <p>Fixed: the <strong>Fit range</strong> button in the main window did not confirm in the plug-in (the second click was swallowed by host key handling). The bug existed since 0.5.3.</p>
+            <h3>Tidier Path → Shape</h3>
+            <p>Position, size, height, orientation and path travel sit in an aligned grid of sliders, with live preview, one Undo step per drag and Esc to cancel.</p>
           </div>
         </div>
       </div>
@@ -576,7 +569,7 @@
 
     <section class="section" id="download" aria-labelledby="download-title">
       <div class="wrap">
-        <h2 id="download-title">Download Verb Room 0.6.0</h2>
+        <h2 id="download-title">Download Verb Room 0.6.1</h2>
         <p class="narrow">Windows x64, macOS Universal and Linux x86_64. Pay what you want, including zero. Payments support development.</p>
         <div class="download-actions">
           <a class="cta" href="https://ko-fi.com/s/405ebacfcc">Get Verb Room on Ko-fi</a>
@@ -616,16 +609,16 @@
         <h3 class="checksum-title">Package SHA-256</h3>
         <dl class="hashes">
           <div>
-            <dt>VerbRoom-0.6.0-win64.zip</dt>
-            <dd><code>d4fd2ed65ec31cc00df6e3597cf9763ee3c525ec1d1e467f6cd5fcc5bbd879c7</code></dd>
+            <dt>VerbRoom-0.6.1-win64.zip</dt>
+            <dd><code>153f1d5e6f32ee4d31c34e0ef62c1972ef73434293c05b307102e4a85fd9b974</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.6.0-macos-universal.zip</dt>
-            <dd><code>16afcd229ba2281fe026f08e18f850b703c2e27f18ffd4807b1b318880c92af2</code></dd>
+            <dt>VerbRoom-0.6.1-macos-universal.zip</dt>
+            <dd><code>18b0eadba37baa7984225b4fb7e59ed9e4f578cc49bd5e62350c3fdf9e185eea</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.6.0-linux-x86_64.tar.gz</dt>
-            <dd><code>93f5eb7a96ee044efd1d6d48163a3f05a7aae9997b0cd3e8af338e77c62c5f62</code></dd>
+            <dt>VerbRoom-0.6.1-linux-x86_64.tar.gz</dt>
+            <dd><code>3e09dd2e88ff802a5f09c256c2d5728b93a9046523a8696961a0cc0211fc016e</code></dd>
           </div>
         </dl>
       </div>
@@ -658,9 +651,10 @@
         <h2 id="limits">Known limitations</h2>
         <ul>
           <li>Verb Room is alpha software. Windows is the platform tested in REAPER. Automated performance checks cover multi-source scenes. Live listening and performance on older four-core systems remain open.</li>
-          <li>Version 0.2.0 was tested on a real Mac by a community tester; 0.2.1 through 0.6.0 have yet to be tested on a Mac. When the macOS editor has focus, click outside it to use host shortcuts the editor does not handle. The Linux build has the classic interface only and has not been tried in a real host yet.</li>
+          <li>Version 0.2.0 was tested on a real Mac by a community tester; 0.2.1 through 0.6.1 have yet to be tested on a Mac. When the macOS editor has focus, click outside it to use host shortcuts the editor does not handle. The Linux build has the classic interface only and has not been tried in a real host yet.</li>
           <li>Allow for Motion’s start-up and shared decay with five or more sources. Linked followers use the live tail. MIDI out in Creative during playback, returning to a sampler that feeds Verb Room, was tested in REAPER on Windows. See <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.4.0_en.md">the 0.4.0 details</a> for routing and Bake options.</li>
           <li>VST3 multi-out routing (<code>Out 1–4</code> and <code>Sources</code> to <code>Sources 32</code>) depends on host support. In REAPER, enable auxiliary inputs and outputs in Pin Connector and set <code>Plug-in bus size = 2</code>. Hosts that ignore auxiliary effect outputs can still render stems one after another with Source <strong>Solo</strong>.</li>
+          <li><strong>FX portal</strong> is a Preview. At narrow, high bands the Dispersion section budget limits the sweep length (the panel shows the effective value); changing a long sweep can take up to about 0.3 s to become audible. Version 0.6.0 reads an FX portal as Echo, even with Echo off. Undo from the native editor does not restore a source Azimuth after a WebView orientation edit.</li>
           <li><strong>Direct occlusion</strong> typically lags by one or two processing segments and covers only the direct sound; at 100% diffracted sound can still be audible. <strong>Doppler amount</strong> modulation is deferred. In a scene with 32 sources, 64 points and AmbiX3 output, disabling routes or switching stem buses can produce single audio blocks of about 25–43 ms; 0.5.3 behaves the same way.</li>
           <li>Geometry is 2.5D: vertical walls and horizontal floors, ceilings, and plates. The model covers geometric acoustics without low-frequency room modes. The tail is a statistical estimate.</li>
           <li>Large scenes can be CPU-intensive, especially with third-order AmbiX in Creative mode. Try Physical mode for large sessions. A large-scene path bake can take about 1–2 minutes depending on the scene, CPU, and system load.</li>
@@ -671,16 +665,16 @@
 
     <section class="section" aria-labelledby="changes">
       <div class="wrap split">
-        <h2 id="changes">What changed in 0.6.0</h2>
+        <h2 id="changes">What changed in 0.6.1</h2>
         <div>
           <ul>
-            <li><strong>Spatial modulation.</strong> Drivers <strong>Height above floor</strong>, <strong>Angle off-axis</strong>, <strong>Source-to-source distance</strong> and <strong>Direct occlusion</strong>, with targets <strong>Portal level Δ</strong>, <strong>Out bus level Δ</strong> and <strong>Directivity amount</strong>.</li>
-            <li><strong>Lighter static Motion.</strong> Fewer repeated calculations with bit-identical output; in our (small) paired measurements roughly 5–20% less mean block time in static Motion.</li>
-            <li><strong>Directivity converter everywhere.</strong> A terminal converter for macOS and Linux, a <code>tools</code> folder in all three packages, a synthetic CC0 example, AI-assisted conversion guides and a more reliable Python choice for SOFA.</li>
-            <li><strong>Fix and compatibility.</strong> The <strong>Fit range</strong> button in the main window now confirms in the plug-in. Presets and projects keep <code>.verbroom</code> format 2; saving a project that uses the new routes in 0.5.3 drops them.</li>
+            <li><strong>FX portal (Preview).</strong> Echo and Dispersion modules with Enabled switches, order and Build-up; Echo off gives a geometry-only arrival; Dispersion Length, Frequency, Width and Direction; <strong>Add FX portal</strong> button.</li>
+            <li><strong>Orientation.</strong> <strong>Look at</strong> and <strong>Along path</strong> zero Azimuth/Yaw when activated; manual edits then add an offset.</li>
+            <li><strong>Path → Shape.</strong> A cleaner, aligned layout with sliders and live preview.</li>
+            <li><strong>Compatibility.</strong> Echo-only scenes and projects are unchanged (bit-identical sound, same files); version 0.6.0 opens an FX portal as a plain Echo.</li>
           </ul>
-          <p><a href="#video-040">Watch the 0.4.0 demo</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.6.0_en.md">Read the 0.6.0 release notes</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_en.md">See the roadmap to 1.0</a></p>
-          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_en.md">Read the user manual</a>, including a guide to baking paths. Previous: <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.5.3_en.md">0.5.3 release notes</a>.</p>
+          <p><a href="#video-040">Watch the 0.4.0 demo</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.6.1_en.md">Read the 0.6.1 release notes</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_en.md">See the roadmap to 1.0</a></p>
+          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_en.md">Read the user manual</a>, including a guide to baking paths. Previous: <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.6.0_en.md">0.6.0 release notes</a>.</p>
         </div>
       </div>
     </section>
@@ -697,7 +691,7 @@
       </div>
     </section>
   </main>
-  <footer class="footer"><div class="wrap"><p>Verb Room 0.6.0 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Support the project</a><a lang="uk" hreflang="uk" href="uk/index.html">Українська версія</a></div></div></footer>
+  <footer class="footer"><div class="wrap"><p>Verb Room 0.6.1 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Support the project</a><a lang="uk" hreflang="uk" href="uk/index.html">Українська версія</a></div></div></footer>
   <dialog class="support-dialog" id="support-dialog" aria-labelledby="support-dialog-title">
     <div class="support-dialog-panel">
       <div class="support-dialog-head">
