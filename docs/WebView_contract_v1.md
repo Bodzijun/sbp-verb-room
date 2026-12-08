@@ -617,7 +617,7 @@ Project state and .verbroom format 2 store the optional record as a `Follow` chi
 
 ## 0.5.2 — Portals (Preview)
 
-`document.portals` — необов’язковий масив до 8 порталів. Порожнє поле опускається. Об’єкт має цілочисельний `id ≥ 1`, `type: "echo"` і вкладений об’єкт `echo`. Ідентифікатор зберігається в undo/redo. Азимут відлічується проти годинникової стрілки від +X. Обидва вбудовані пресети Forest містять Echo Portal.
+`document.portals` — необов’язковий масив до 8 порталів. Порожнє поле опускається. Об’єкт має цілочисельний `id ≥ 1`, `type: "echo"` і вкладений об’єкт `echo`. Ідентифікатор зберігається в undo/redo. Азимут відлічується проти годинникової стрілки від +X. Обидва вбудовані пресети Forest містять Echo Portal. З контракту 1.4 (0.6.1) портал — це FX portal із модулями (`echo.enabled`, `dispersion`, `order`); `type` лишається `echo`. Див. розділ «Verb Room 0.6.1 · FX portal».
 
 | Поле | Межі або значення | Типове значення |
 | --- | --- | --- |
@@ -655,7 +655,7 @@ Project state and .verbroom format 2 store the optional record as a `Follow` chi
 
 ## Verb Room 0.6.0 · Просторові маршрути (WebView 1.3)
 
-`schemaVersion: 1` і `capabilities.contractVersion: 1` збережено. Поточний `capabilities.contractMinor: 3`, а `capabilities.features["modulation.spatialRouting"].available: true` дозволяє редагувати просторові маршрути. `capabilities.pluginVersion` має значення `0.6.0`.
+`schemaVersion: 1` і `capabilities.contractVersion: 1` збережено. У 0.6.0 `capabilities.contractMinor` дорівнює `3`, а `capabilities.features["modulation.spatialRouting"].available: true` дозволяє редагувати просторові маршрути. У цьому релізі `capabilities.pluginVersion` має значення `0.6.0`.
 
 | Поле | Нові значення або поведінка |
 |---|---|
@@ -673,3 +673,41 @@ Project state and .verbroom format 2 store the optional record as a `Follow` chi
 Без увімкненої capability редактор приховує нові варіанти, показує наявні просторові маршрути лише для читання й використовує попередні форми команд для звичайних маршрутів. Додавання, зміна або скидання діапазону та умовної адреси з capability використовують чинні команди `modulation.*` і один крок Undo. XML і формат 2 `.verbroom` зберігають рядкові ID та лише значущі умовні поля.
 
 [Схема capability](../web-ui/schema/capabilities.schema.json) · [Схема стану](../web-ui/schema/state.schema.json) · [Схема команд](../web-ui/schema/command.schema.json) · [Схема подій](../web-ui/schema/event.schema.json) · [Нативний контракт](../plugin/WebContractDefaults.h)
+
+## Verb Room 0.6.1 · FX portal (WebView 1.4, Preview)
+
+`schemaVersion: 1` і `contractVersion: 1` збережено. У цьому релізі `capabilities.contractMinor: 4` і `capabilities.pluginVersion: "0.6.1"`. Прапорець `capabilities.features["portals.modules"]` (`available: true`) дозволяє надсилати `echo.enabled`, `dispersion` і `order`. Без нього клієнт працює як із 1.3 (лише Echo).
+
+Портал — це **ланцюг модулів** між джерелами й апертурою: зараз `echo` і `dispersion` (далі можуть бути Pitch, Reverse). Кожен модуль має власний `enabled`; `order` задає послідовність обробки. **Геометрія не є модулем:** позиція, `widthM`, `azimuthDeg` (Facing), `levelDb`, фізичний час проходу джерело → портал → приймач (3D-відстані) і розкладання на приймачі діють завжди. Echo off + Dispersion off = одне чисте прибуття з центру апертури без жодного хвоста. Echo off вимикає все Echo: Delay/Time, Feedback, Taps, Spread, Diffusion, Damping, Wind (режим Time/Distance теж: без Echo час завжди фізичний).
+
+| Поле | Межі або значення | Типове значення |
+| --- | --- | --- |
+| `type` | лише `echo` (як у 1.3) | `echo` |
+| `echo.enabled` | boolean; модуль Echo | `true` |
+| `dispersion.enabled` | boolean; модуль Dispersion | `false` |
+| `dispersion.lengthMs` | 0…100 мс; час від першого до останнього краю смуги. 0 — каскад прозорий (побітово як без модуля). Для дуже широких/високих смуг довжину обмежує бюджет 128 ланок | 15 |
+| `dispersion.centreHz` | 100…8000 Гц (лог. шкала); центр смуги, приходить на половині чирика | 1000 |
+| `dispersion.widthOct` | 0,5…6 октав; смуга `centre·2^(−W/2)` … `centre·2^(+W/2)`, обмежена 40 Гц … 0,45·fs | 3 |
+| `dispersion.direction` | `down` — верх смуги першим, висота падає; `up` — низ першим, висота росте | `down` |
+| `dispersion.buildUp` | boolean; каскад у петлі Echo (кожен повтор чирикає ще раз). Діє лише разом з Echo | `false` |
+| `dispersion.effectiveMs` | лише стан (read-only), мс ≥ 0: довжина чирика, якої реально досягає дизайн каскаду для `lengthMs`/`centreHz`/`widthOct`/`direction` за поточної частоти дискретизації. ≈ `lengthMs` (допуск дизайну ~10 %), менше — коли бюджет 128 ланок обмежує широку/високу смугу (напр. 2000 Гц, 6 окт, `up`: ~8 мс замість 60). Для `enabled: false` або `lengthMs: 0` дорівнює `lengthMs`. Команди його не приймають (`invalid`, `field: "dispersion"`) | — |
+| `order` | масив id модулів (перестановка): `["echo","dispersion"]` або `["dispersion","echo"]` | `["echo","dispersion"]` |
+
+**Порядок.** Echo → Dispersion: каскад після відводів (на обох краях апертури); Dispersion → Echo: каскад на вході Echo. Обидва модулі лінійні, тому без Build-up порядок звучить однаково (різниця лише від Wind і м'якої стелі петлі); рушій усе одно виконує їх у заданому порядку. З Build-up порядок не діє. Чутним порядок стане з нелінійними модулями.
+
+**Стан.** Плагін 1.4 додає до кожного `document.portals[]` поле `echo.enabled`, об'єкт `dispersion` (усі 7 полів, разом із read-only `effectiveMs`) і `order` (усі модулі), також для звичайного Echo. `effectiveMs` обчислюється на потоці повідомлень тим самим дизайнером, що й рушій (`verb::designDispersion`), і кешується за параметрами. Плагін 1.3 їх не надсилає; схема їх не вимагає (відсутнє = Echo on, Dispersion off, типовий порядок).
+
+Автономний WebView-мок оцінює `effectiveMs` інтерполяцією табличних меж бюджету для 48 кГц за логарифмом частоти та шириною в октавах. Плагін повертає результат дизайнера за поточної частоти дискретизації.
+
+**Команди.**
+- `portal.create` і `portal.set` приймають `echo.enabled` (у частковому `echo`), частковий `dispersion` і `order`. Усе виконується однією scoped-транзакцією: один крок Undo повертає модулі, параметри й порядок разом.
+- Новий портал без полів: Echo on, Dispersion off, назва `FX portal`, мітка Undo «Create FX portal». Наявні назви не змінюються.
+- `order` може бути неповним: перелічені модулі йдуть першими, решта — у типовому порядку (`[]` = типовий). Невідомий id, повтор або не-масив → `invalid` (`field: "order"`).
+- `invalid` також для значень поза межами (`dispersion.lengthMs`, `centreHz`, `widthOct`), невідомого `direction`, не-boolean `enabled`/`buildUp`, невідомого поля в `dispersion`, `dispersion` не-об'єкта, `type` ≠ `echo`. Поле `dispersive` (непублічна чернетка R061-D1) відхиляється з `field: "dispersive"`.
+- Маршрут `portalLevel` адресує портал за `id` за будь-якої комбінації модулів.
+
+**Формат сцени.** Рядок порталу завжди має тип `echo`. Звичайний Echo-портал (Echo on, Dispersion з типовими значеннями, типовий порядок) пишеться байт-у-байт як у 0.6.0. Будь-який інший додає всі ключі модулів: `echoOn=0|1 dispOn=0|1 dispLen=<мс> dispCentre=<Гц> dispWidth=<окт> dispDir=down|up dispBuild=0|1 order=echo,dispersion`. Парсер санітизує `order` до перестановки й клампить значення. 0.6.0 і старіші ігнорують невідомі ключі й відкривають такий портал як звичайний Echo з тими самими Echo-параметрами (при Echo off 0.6.0 грає Echo, бо не знає модулів; повторне збереження там втрачає модулі). Ключі чернетки R061-D1 `kind=dispersive disp= dispHz= dispDir=` читаються як Echo on + Dispersion з Build-up, Width 3, Length = 30·amount мс, центр на 1,5 октави вище (Down) / нижче (Up) від `dispHz`.
+
+**Журнал 1.4 · 2026-12-08.** У прототипі R061-D1 були `type: "dispersive"` + `dispersive{amount, cornerHz, direction}` + `portals.dispersive`; до випуску замінено (R061-D4) на модулі `echo.enabled` / `dispersion` / `order` і `portals.modules`. Щодо 1.3 зміни лише додають поля.
+
+[Схема capability](../web-ui/schema/capabilities.schema.json) · [Схема стану](../web-ui/schema/state.schema.json) · [Схема команд](../web-ui/schema/command.schema.json) · [Нативний контракт](../plugin/WebContractDefaults.h)

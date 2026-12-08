@@ -125,6 +125,9 @@ set_tests_properties(portable_presets PROPERTIES
 add_test(NAME wave2_052 COMMAND VerbPluginTest)
 set_tests_properties(wave2_052 PROPERTIES
     ENVIRONMENT "VERB_ONLY_W2_052=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 360)
+add_test(NAME fx_portal_modules_plugin COMMAND VerbPluginTest)
+set_tests_properties(fx_portal_modules_plugin PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R061_FX=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
 add_test(NAME vsl_hall_presets COMMAND VerbPluginTest)
 set_tests_properties(vsl_hall_presets PROPERTIES
     ENVIRONMENT "VERB_VSL_HALL_ONLY=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 360)

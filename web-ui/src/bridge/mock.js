@@ -1,6 +1,6 @@
 import { clone, loadContract } from './contract.js';
 import { canonical } from './parameters.js';
-import { applyMutation, validateModel, updateEffective, updateHost, updateStemWarnings, reject, isDefaultAutomationRange, syncDescriptorsWithRange, expandRangeWithPoint, sanitiseAutomationRange } from './mock-model.js';
+import { applyMutation, validateModel, updateEffective, updateHost, updateStemWarnings, reject, isDefaultAutomationRange, syncDescriptorsWithRange, expandRangeWithPoint, sanitiseAutomationRange, withPortalModules } from './mock-model.js';
 import { computeModulationTelemetry, resolveModulatedPoseState, simulateMidiOut, driverMeta, isGlobalTarget, hasValidReference } from '../components/modulation-model.js';
 import { computeZoneOccupancy } from '../state/trigger-zones.js';
 import { makeSyntheticEnergy } from '../viewport/energy-layer.js';
@@ -18,6 +18,7 @@ export async function createMockBridge(options = {}) {
   data.forEach((value, key) => validator.assert(value, key === 'parameters.default' ? 'fixture-parameters' : 'fixture'));
   const descriptors = data.get('parameters.default').descriptors, listeners = new Set(), parameterListeners = new Set();
   let nextPortalId = 1;
+  const featureOverrides = { ...(options.features || {}) };
   const audit = [], resources = new Map(), history = [], redo = [], seen = new Map(), timers = new Set(), gestures = new Set();
   let state, selected = 'default-physical', sessionId = 'editor-mock', generation = 0, job = null, tx = null, closed = false, seq = 0, meterToken = 0, targetToken = 0, tailSubscribed = false, tailTimer = null;
   const latency = options.delayMs ?? 35;
@@ -158,7 +159,7 @@ export async function createMockBridge(options = {}) {
   let mockUpdate = null;
   let slotA = null, slotB = null, activeSlot = 'A';
   function buildMockUpdateEvent(override) {
-    const currentVersion = String(state?.capabilities?.pluginVersion || '0.6.0');
+    const currentVersion = String(state?.capabilities?.pluginVersion || '0.6.1');
     if (!override) {
       return {
         event: 'status.update',
@@ -195,7 +196,10 @@ export async function createMockBridge(options = {}) {
     state.capabilities.features = state.capabilities.features || {};
     state.capabilities.features['colours.source'] = { available: true, status: 'available' };
     state.capabilities.features['tail.motion'] = { available: true, status: 'available' };
-    state.capabilities.contractMinor = 3;
+    state.capabilities.contractMinor = 4;
+    state.capabilities.features['portals.modules'] ??= { available: true, status: 'available', note: 'Preview: FX portal modules Echo and Dispersion, contract 1.4' };
+    if (state.document.portals) state.document.portals = state.document.portals.map(withPortalModules);
+    for (const [key, feature] of Object.entries(featureOverrides)) state.capabilities.features[key] = clone(feature);
     state.capabilities.features['modulation.spatialRouting'] = { available: true, status: 'available' };
     state.capabilities.features['ab.compare'] = { available: true, status: 'available' };
     state.limits = state.limits || {};
@@ -306,7 +310,16 @@ export async function createMockBridge(options = {}) {
       if (seen.has(message.requestId)) return clone(seen.get(message.requestId));
       const p = message.payload, op = p.op;
       try {
-        if (portalOp) validator.assert(message);
+        if (portalOp) {
+          const definition = { 'portal.create': 'PortalCreate', 'portal.set': 'PortalSet', 'portal.delete': 'PortalDelete' }[op];
+          const [problem] = validator.errors(p, 'command', definition);
+          if (problem) {
+            const [path, reason] = problem.split(': ');
+            const field = path.slice(2).split('[')[0] || /^(?:unexpected|required) (\w+)$/.exec(reason)?.[1];
+            reject('invalid', problem, field);
+          }
+          validator.assert(message);
+        }
         if (message.baseRevision && message.baseRevision !== state.revision) reject('staleRevision', 'Mock rejected an obsolete revision; requesting a fresh snapshot');
         const ack = extra => emit('ack', { requestId: message.requestId, revision: state.revision, status: 'accepted', ...extra }, message.requestId);
         let result;
@@ -645,7 +658,7 @@ export async function createMockBridge(options = {}) {
           else {
             if (!tx || !portalOp) redo.length = 0;
             if (!tx && portalOp) {
-              const undoLabel = { 'portal.create': 'Add echo portal', 'portal.set': 'Edit echo portal', 'portal.delete': 'Delete echo portal' }[op];
+              const undoLabel = { 'portal.create': 'Create FX portal', 'portal.set': 'Edit portal', 'portal.delete': 'Delete portal' }[op];
               history.push({ portalsBefore: clone(state.document.portals ?? []), undoLabel });
             }
             if (!tx && op === 'tail.setMotion') history.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
@@ -674,12 +687,14 @@ export async function createMockBridge(options = {}) {
         if (/^(zone|history|transaction)\./.test(op) && (state.document?.zones?.length || lastModSig.includes('occupancy'))) emitModIfChanged();
         seen.set(message.requestId, result); if (seen.size > 512) seen.delete(seen.keys().next().value); return result;
       } catch (error) {
-        const result = emit('error', { requestId: message.requestId, code: error.code || 'invalid', message: error.message, currentRevision: state.revision, ...(error.code === 'staleRevision' ? { resync: true } : {}) }, message.requestId);
+        const result = emit('error', { requestId: message.requestId, code: error.code || 'invalid', message: error.message, currentRevision: state.revision, ...(error.field ? { field: error.field } : {}), ...(error.code === 'staleRevision' ? { resync: true } : {}) }, message.requestId);
         if (error.code === 'staleRevision') { tx = null; event({ event: 'resync.required', reason: 'staleRevision', currentRevision: state.revision }); snapshot(); }
         seen.set(message.requestId, result); return result;
       }
     },
     async readResource(url) { await delay(latency); if (!resources.has(url)) throw new Error('Mock binary resource not available'); return resources.get(url).slice(0); },
+    // Test hook: override a capability feature for this and later fixtures.
+    setFeature(key, feature) { if (feature == null) delete featureOverrides[key]; else featureOverrides[key] = clone(feature); if (feature != null) state.capabilities.features[key] = clone(feature); snapshot(); },
     async selectFixture(name) { if (!FIXTURES.includes(name)) throw new Error('Unknown fixture'); fresh(name); snapshot(); if (name === 'energy-result') replayEnergy(); if (name === 'error-resync') later(() => bridge.injectResync(), 100); scheduleTail(35); },
     // Test hook: simulate a host channel-count / layout change; the next snapshot carries the new host block.
     setHost(patch) {

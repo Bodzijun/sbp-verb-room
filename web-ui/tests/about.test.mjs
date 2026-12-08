@@ -20,8 +20,8 @@ test('G10 unit: about-data sponsors/links and mock app.openExternal allow-list',
   assert.equal(PLUGIN_INFO.name, 'Verb Room');
   assert.equal(PLUGIN_INFO.tagline, 'Physically based room reverb for moving sources and listener');
   assert.match(PLUGIN_INFO.license, /AGPLv3.*Built with JUCE/);
-  assert.equal(WHATS_NEW_VERSION, '0.6.0');
-  assert.ok(WHATS_NEW.length >= 6);
+  assert.equal(WHATS_NEW_VERSION, '0.6.1');
+  assert.equal(WHATS_NEW.length, 3);
   assert.ok(TIPS.length >= 5);
   assert.equal(SUPPORT.kofi.url, 'https://ko-fi.com/s/405ebacfcc');
   assert.equal(SUPPORT.monobank.url, 'https://send.monobank.ua/jar/7uwNLVbptd');
@@ -209,13 +209,10 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
     assert.match(aboutAudit.fullText, /Verb Room/);
     assert.match(aboutAudit.fullText, /Physically based room reverb for moving sources and listener/);
     assert.match(aboutAudit.fullText, /AGPLv3 · Built with JUCE/);
-    assert.match(aboutAudit.fullText, /What's new in 0\.6\.0/);
-    assert.match(aboutAudit.fullText, /height above floor, angle off-axis, source-to-source distance, or direct occlusion/);
-    assert.match(aboutAudit.fullText, /Reference source/);
-    assert.match(aboutAudit.fullText, /Portal level, Out bus level, or Directivity amount/);
-    assert.match(aboutAudit.fullText, /WebView 1\.3 contract/);
-    assert.match(aboutAudit.fullText, /Static Motion poses reuse acoustic calculations/);
-    assert.match(aboutAudit.fullText, /Windows, macOS, and Linux/);
+    assert.match(aboutAudit.fullText, /What's new in 0\.6\.1/);
+    assert.match(aboutAudit.fullText, /Look at and Along path face the target or path/);
+    assert.match(aboutAudit.fullText, /Path Shape controls use a responsive grid and sliders/);
+    assert.match(aboutAudit.fullText, /FX portal \(Preview\) combines Echo and Dispersion/);
     assert.match(aboutAudit.fullText, /Creative mode/);
     assert.match(aboutAudit.fullText, /Bake path/);
     assert.match(aboutAudit.fullText, /Capture DAW pass for Bake/);

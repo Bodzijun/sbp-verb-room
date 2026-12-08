@@ -16,6 +16,7 @@
 #include <sstream>
 
 #include "../EditorBridge.h"
+#include "../WebContractDefaults.h"
 #include "../EditorSession.h"
 #include "../PluginProcessor.h"
 #include "../RoomLibrary.h"
@@ -2200,10 +2201,10 @@ static void testP2PortalCommands(Rig& r) {
     {
         const auto ps = r.p.getPortals();
         const verb::EchoPortalParams def;
-        check(!ps.empty() && ps[0].id == 1 && ps[0].name == "Echo portal" && ps[0].type == verb::PortalType::Echo && ps[0].enabled
+        check(!ps.empty() && ps[0].id == 1 && ps[0].name == "FX portal" && verb::portalIsPlainEcho(ps[0]) && ps[0].enabled
                   && approx(ps[0].pos.x, 0) && approx(ps[0].pos.y, 0) && approx(ps[0].pos.z, 2) && approx(ps[0].azimuthDeg, -90) && approx(ps[0].widthM, 8) && approx(ps[0].levelDb, -3) && ps[0].echo == def,
-              "P2 defaults: Echo portal, [0,0,2], -90 deg, 8 m, -3 dB, echo 70 ms / 0.34 / 5 taps / 0.6 / 0.58 / 0.65 / 0.2");
-        check(s.undoLabel() == "Create echo portal" && s.undoDepth() == d0 + 1 && r.p.getRevision() > rev0, "P2 portal.create = one undo step 'Create echo portal', revision moved");
+              "P2 defaults (0.6.1: name FX portal, Echo on, Dispersion off): [0,0,2], -90 deg, 8 m, -3 dB, echo 70 ms / 0.34 / 5 taps / 0.6 / 0.58 / 0.65 / 0.2");
+        check(s.undoLabel() == "Create FX portal" && s.undoDepth() == d0 + 1 && r.p.getRevision() > rev0, "P2 portal.create = one undo step 'Create FX portal', revision moved");
         check(std::find(c1.changed.begin(), c1.changed.end(), "document.portals") != c1.changed.end(), "P2 ack lists document.portals as changed");
     }
     check(!current0 || r.p.isWebSceneCurrent(), "P2 portal.create does not re-trace the world (the scene stays current)");
@@ -2294,9 +2295,10 @@ static void testP2PortalCommands(Rig& r) {
             const auto res = r.send(json);
             check(!res.ok && res.code == "invalid", label);
         };
-        const auto badType = r.send(std::string(R"({"op":"portal.set","id":)") + pid + R"(,"type":"dispersive"})");
-        check(!badType.ok && badType.code == "invalid" && badType.field == "type", "P2 portal.set type \"dispersive\" is invalid in 0.5.2 / P2 (field type)");
-        expectInvalid("P2 portal.create type \"dispersive\" invalid", R"({"op":"portal.create","type":"dispersive"})");
+        // contract 1.3/1.4: "echo" is the only type (an FX portal is described by its modules, see testR061FxPortalCommands)
+        const auto badType = r.send(std::string(R"({"op":"portal.set","id":)") + pid + R"(,"type":"laser"})");
+        check(!badType.ok && badType.code == "invalid" && badType.field == "type", "P2 portal.set type \"laser\" is invalid (field type)");
+        expectInvalid("P2 portal.create type \"laser\" invalid", R"({"op":"portal.create","type":"laser"})");
         expectInvalid("P2 empty portal.set patch invalid", std::string(R"({"op":"portal.set","id":)") + pid + "}");
         expectInvalid("P2 portal.set unknown id invalid", R"({"op":"portal.set","id":99,"levelDb":-3})");
         expectInvalid("P2 portal.delete unknown id invalid", R"({"op":"portal.delete","id":99})");
@@ -2380,6 +2382,160 @@ static void testP2PortalCommands(Rig& r) {
     check(stripped() == geometry0, "P2 portal commands never changed the room geometry text");
     check(modelEq(r.model(), m0), "P2 undoing everything returns the exact starting model");
     r.reset("P2 end");
+}
+
+// 0.6.1 R061-D4: FX portal modules through the commands (contract 1.4): echo.enabled, a partial `dispersion` patch, `order`,
+// one undo step, rejections, the bridge document (every portal carries echo.enabled / dispersion / order), capability and
+// the Portal level modulation address.
+static void testR061FxPortalCommands(Rig& r) {
+    std::printf("  [0.6.1 R061-D4: FX portal modules echo / dispersion / order, undo, rejections, bridge JSON, capability]\n");
+    auto& s = r.session();
+    auto approx = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+    if (!r.p.getPortals().empty()) r.p.editScenePortals({});
+    while (s.canUndo()) s.undo();
+    const Model m0 = r.model();
+    const int d0 = s.undoDepth();
+
+    const auto c1 = r.send(R"({"op":"portal.create","dispersion":{"enabled":true},"order":["dispersion","echo"]})");
+    check(c1.ok && r.p.getPortals().size() == 1, "D4 portal.create with dispersion + order accepted");
+    if (r.p.getPortals().size() != 1) return;
+    {
+        const auto p = r.p.getPortals()[0];
+        check(p.name == "FX portal" && p.echo.enabled && p.disp.enabled && approx(p.disp.lengthMs, 15) && approx(p.disp.centreHz, 1000) && approx(p.disp.widthOct, 3)
+                  && p.disp.direction == verb::DispersionDirection::Down && !p.disp.buildUp && p.order[0] == verb::PortalModule::Dispersion
+                  && p.order[1] == verb::PortalModule::Echo,
+              "D4 create: name FX portal, Echo on, Dispersion 15 ms / 1000 Hz / 3 oct / down / no build-up, order dispersion, echo");
+        check(s.undoLabel() == "Create FX portal" && s.undoDepth() == d0 + 1, "D4 create is one undo step 'Create FX portal'");
+        const std::string txt = verb::serializeScene(r.p.getDisplayScene());
+        check(txt.find(" echo \"FX portal\"") != std::string::npos
+                  && txt.find("echoOn=1 dispOn=1 dispLen=15 dispCentre=1000 dispWidth=3 dispDir=down dispBuild=0 order=dispersion,echo") != std::string::npos
+                  && txt.find("kind=") == std::string::npos,
+              "D4 the scene text writes type token echo + the module keys");
+    }
+    const int id = r.p.getPortals()[0].id;
+    const std::string pid = std::to_string(id);
+    auto setJ = [&](const std::string& tail) { return r.send(std::string(R"({"op":"portal.set","id":)") + pid + "," + tail + "}"); };
+    check(setJ(R"("dispersion":{"lengthMs":60})").ok && approx(r.p.getPortals()[0].disp.lengthMs, 60) && approx(r.p.getPortals()[0].disp.centreHz, 1000)
+              && r.p.getPortals()[0].disp.enabled && r.p.getPortals()[0].order[0] == verb::PortalModule::Dispersion,
+          "D4 portal.set {dispersion:{lengthMs}} changes only the length");
+    const auto beforeUp = r.p.getPortals();
+    check(setJ(R"("dispersion":{"direction":"up","centreHz":300,"widthOct":6})").ok && r.p.getPortals()[0].disp.direction == verb::DispersionDirection::Up
+              && approx(r.p.getPortals()[0].disp.centreHz, 300) && approx(r.p.getPortals()[0].disp.widthOct, 6) && approx(r.p.getPortals()[0].disp.lengthMs, 60),
+          "D4 portal.set direction up + centre 300 + width 6 keeps the length");
+    check(s.undo().ok && r.p.getPortals() == beforeUp && s.redo().ok && r.p.getPortals()[0].disp.direction == verb::DispersionDirection::Up,
+          "D4 undo / redo of a dispersion patch");
+    const auto beforeOff = r.p.getPortals();
+    check(setJ(R"("echo":{"enabled":false},"dispersion":{"buildUp":true},"order":["echo","dispersion"])").ok && !r.p.getPortals()[0].echo.enabled
+              && r.p.getPortals()[0].disp.buildUp && r.p.getPortals()[0].order[0] == verb::PortalModule::Echo && approx(r.p.getPortals()[0].echo.delayMs, 70),
+          "D4 echo off + build-up + order in one portal.set (Echo parameters kept)");
+    check(s.undoDepth() == d0 + 4, "D4 that portal.set is one undo step");
+    check(s.undo().ok && r.p.getPortals() == beforeOff, "D4 one undo returns echo.enabled, build-up AND order");
+    check(s.redo().ok && !r.p.getPortals()[0].echo.enabled, "D4 redo of the module change");
+    check(setJ(R"("order":["dispersion"])").ok && r.p.getPortals()[0].order[0] == verb::PortalModule::Dispersion && r.p.getPortals()[0].order[1] == verb::PortalModule::Echo,
+          "D4 a partial order lists its modules first, the rest follow in the default order");
+    check(setJ(R"("order":[])").ok && r.p.getPortals()[0].order == verb::kDefaultPortalOrder, "D4 an empty order is the default order");
+    check(setJ(R"("type":"echo")").ok, "D4 type \"echo\" (contract 1.3) is still accepted as a no-op");
+    const auto c2 = r.send(R"({"op":"portal.create","name":"Plain"})");
+    check(c2.ok && r.p.getPortals().size() == 2 && verb::portalIsPlainEcho(r.p.getPortals()[1]) && r.p.getPortals()[1].name == "Plain",
+          "D4 portal.create without modules is a plain Echo (named as given)");
+    {
+        const auto listBefore = r.p.getPortals();
+        const int dRej = s.undoDepth();
+        r.validateCommands = false;
+        auto expectInvalid = [&](const char* label, const std::string& tail, const char* field) {
+            const auto res = setJ(tail);
+            check(!res.ok && res.code == "invalid" && res.field == field, label);
+        };
+        expectInvalid("D4 lengthMs above the maximum invalid", R"("dispersion":{"lengthMs":100.5})", "dispersion.lengthMs");
+        expectInvalid("D4 lengthMs below 0 invalid", R"("dispersion":{"lengthMs":-1})", "dispersion.lengthMs");
+        expectInvalid("D4 centreHz below 100 invalid", R"("dispersion":{"centreHz":50})", "dispersion.centreHz");
+        expectInvalid("D4 centreHz above 8000 invalid", R"("dispersion":{"centreHz":9000})", "dispersion.centreHz");
+        expectInvalid("D4 widthOct below 0.5 invalid", R"("dispersion":{"widthOct":0.25})", "dispersion.widthOct");
+        expectInvalid("D4 widthOct above 6 invalid", R"("dispersion":{"widthOct":7})", "dispersion.widthOct");
+        expectInvalid("D4 unknown direction invalid", R"("dispersion":{"direction":"sideways"})", "dispersion.direction");
+        expectInvalid("D4 enabled not boolean invalid", R"("dispersion":{"enabled":1})", "dispersion.enabled");
+        expectInvalid("D4 buildUp not boolean invalid", R"("dispersion":{"buildUp":"yes"})", "dispersion.buildUp");
+        expectInvalid("D4 unknown dispersion field invalid", R"("dispersion":{"amount":0.5})", "dispersion");
+        expectInvalid("D4 dispersion not an object invalid", R"("dispersion":3)", "dispersion");
+        expectInvalid("D4 echo.enabled not boolean invalid", R"("echo":{"enabled":0})", "echo.enabled");
+        expectInvalid("D4 order not an array invalid", R"("order":"echo")", "order");
+        expectInvalid("D4 order with an unknown module invalid", R"("order":["echo","pitch"])", "order");
+        expectInvalid("D4 order with a duplicate invalid", R"("order":["echo","echo"])", "order");
+        expectInvalid("D4 type dispersive (D1, never released) invalid", R"("type":"dispersive")", "type");
+        expectInvalid("D4 the D1 dispersive object is not a field any more", R"("dispersive":{"amount":0.5})", "dispersive");
+        expectInvalid("D5 effectiveMs is read-only (not a command field)", R"("dispersion":{"effectiveMs":10})", "dispersion");
+        expectInvalid("D5 effectiveMs with a valid length is still invalid", R"("dispersion":{"lengthMs":40,"effectiveMs":40})", "dispersion");
+        expectInvalid("D5 effectiveMs is invalid at the command root", R"("name":"Changes are rejected","effectiveMs":40)", "effectiveMs");
+        r.validateCommands = true;
+        check(r.p.getPortals() == listBefore && s.undoDepth() == dRej, "D4 every rejection left the portals and the undo depth untouched");
+    }
+    // Portal level modulation addresses the FX portal by id
+    {
+        const auto route = r.send(std::string(R"({"op":"modulation.setRoutes","routes":[{"object":32,"driver":"y","curve":{"inputRange":[0,6],"outputRange":[-6,-6],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":"portalLevel","portalId":)") + pid + "}]}");
+        check(route.ok && r.p.getModulationRoutes().size() == 1 && r.p.getModulationRoutes()[0].portalId == id, "D4 a Portal level route addresses the FX portal id");
+        check(s.undo().ok, "D4 undo of the route");
+    }
+    // bridge document and capabilities
+    {
+        verbweb::EditorBridge bridge(r.p, {});
+        const auto doc = bridge.snapshot().getProperty("payload", {}).getProperty("document", {});
+        auto* arr = doc.getProperty("portals", {}).getArray();
+        bool valid = arr != nullptr && arr->size() == 2;
+        std::string why;
+        const juce::var portalSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/Portal"})");
+        for (int i = 0; valid && i < arr->size(); ++i) valid &= schemas.validate(portalSchema, (*arr)[i], "state.schema.json", why, "portals[" + std::to_string(i) + "]");
+        check(valid, "D4 document.portals with an FX portal validate against state.schema.json " + why);
+        if (valid) {
+            const auto& a0 = (*arr)[0];
+            const auto& a1 = (*arr)[1];
+            const auto d = a0.getProperty("dispersion", {});
+            auto* o0 = a0.getProperty("order", {}).getArray();
+            check(a0.getProperty("type", {}).toString() == "echo" && !(bool)a0.getProperty("echo", {}).getProperty("enabled", {}) && (bool)d.getProperty("enabled", {})
+                      && approx((double)d.getProperty("lengthMs", {}), 60) && approx((double)d.getProperty("centreHz", {}), 300) && approx((double)d.getProperty("widthOct", {}), 6)
+                      && d.getProperty("direction", {}).toString() == "up" && (bool)d.getProperty("buildUp", {}) && o0 && o0->size() == 2
+                      && (*o0)[0].toString() == "echo" && (*o0)[1].toString() == "dispersion" && !a0.getDynamicObject()->hasProperty("dispersive"),
+                  "D4 document: echo.enabled false, the dispersion object, order [echo, dispersion] (reset by order []), no D1 `dispersive`");
+            auto* o1 = a1.getProperty("order", {}).getArray();
+            check((bool)a1.getProperty("echo", {}).getProperty("enabled", {}) && !(bool)a1.getProperty("dispersion", {}).getProperty("enabled", {})
+                      && approx((double)a1.getProperty("dispersion", {}).getProperty("lengthMs", {}), 15) && o1 && o1->size() == 2 && (*o1)[0].toString() == "echo",
+                  "D4 document: a plain Echo reports echo.enabled true, the dispersion defaults (off) and the default order");
+            // R061-D5: read-only effectiveMs = chirp length the design reaches (300 Hz / W6 / Up / 60 ms is budget-capped)
+            const double e0 = (double)d.getProperty("effectiveMs", -1.0);
+            check(d.getDynamicObject()->hasProperty("effectiveMs") && e0 > 0.0 && e0 <= 60.0 * 1.1 && e0 < 60.0,
+                  "D5 document: effectiveMs reported, <= lengthMs * 1.1 and below 60 for 300 Hz / W6 / Up (" + std::to_string(e0) + " ms)");
+            check(approx((double)a1.getProperty("dispersion", {}).getProperty("effectiveMs", -1.0), 15),
+                  "D5 document: Dispersion off -> effectiveMs = lengthMs");
+        }
+        // R061-D5: effectiveMs for typical and capped designs (fresh snapshot after each portal.set)
+        auto effAfter = [&](const std::string& tail, double& len) {
+            check(setJ(tail).ok, "D5 portal.set " + tail);
+            verbweb::EditorBridge b2(r.p, {});
+            const auto dd = b2.snapshot().getProperty("payload", {}).getProperty("document", {}).getProperty("portals", {})[0].getProperty("dispersion", {});
+            len = (double)dd.getProperty("lengthMs", -1.0);
+            return (double)dd.getProperty("effectiveMs", -1.0);
+        };
+        double len = 0.0;
+        const double eTyp = effAfter(R"("dispersion":{"enabled":true,"lengthMs":60,"centreHz":1000,"widthOct":3,"direction":"down"})", len);
+        check(eTyp <= len * 1.1 && std::fabs(eTyp - len) <= 0.1 * len, "D5 effectiveMs ~ lengthMs for 1000 Hz / W3 / Down / 60 ms (" + std::to_string(eTyp) + " ms)");
+        const double eTypUp = effAfter(R"("dispersion":{"direction":"up","lengthMs":30})", len);
+        check(eTypUp <= len * 1.1 && std::fabs(eTypUp - len) <= 0.1 * len, "D5 effectiveMs ~ lengthMs for 1000 Hz / W3 / Up / 30 ms (" + std::to_string(eTypUp) + " ms)");
+        const double eCap = effAfter(R"("dispersion":{"direction":"up","lengthMs":60,"centreHz":2000,"widthOct":6})", len);
+        check(eCap > 0.0 && eCap < len && eCap < 20.0, "D5 effectiveMs < lengthMs for 2000 Hz / W6 / Up / 60 ms (section budget; " + std::to_string(eCap) + " ms)");
+        const double eZero = effAfter(R"("dispersion":{"lengthMs":0})", len);
+        check(approx(eZero, 0.0) && approx(len, 0.0), "D5 Length 0 -> effectiveMs 0");
+        const double eOff = effAfter(R"("dispersion":{"enabled":false,"lengthMs":60})", len);
+        check(approx(eOff, 60.0), "D5 Dispersion off -> effectiveMs = lengthMs even for a capped band");
+        const auto caps = juce::JSON::parse(juce::String(verbweb::capabilityJson));
+        const juce::var capSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Capabilities"})");
+        std::string cwhy;
+        check(schemas.validate(capSchema, caps, "capabilities.schema.json", cwhy, "capabilities") && (int)caps.getProperty("contractMinor", {}) == 4
+                  && (bool)caps.getProperty("features", {}).getProperty("portals.modules", {}).getProperty("available", {})
+                  && !caps.getProperty("features", {}).getDynamicObject()->hasProperty("portals.dispersive"),
+              "D4 capabilities: portals.modules available (portals.dispersive gone), contractMinor 4, schema-valid " + cwhy);
+    }
+    while (s.canUndo()) s.undo();
+    check(r.p.getPortals().empty() && modelEq(r.model(), m0), "D4 undoing everything returns the exact starting model");
+    r.reset("D4 end");
 }
 
 static void testWave2Commands(Rig& r) {
@@ -2555,6 +2711,7 @@ int main() {
         timed("V04c zones", testV04cZoneCommands);
         timed("V04d link to path", testV04dLinkCommands);
         timed("0.6 P2 echo portals", testP2PortalCommands);
+        timed("0.6.1 R061-D4 FX portal modules", testR061FxPortalCommands);
         timed("W2 0.5.2 Decca/AB, clutter material, A/B compare", testWave2Commands);
     } catch (const std::exception& e) { std::printf("  [FAIL] unexpected exception: %s\n", e.what()); ++fails; }
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

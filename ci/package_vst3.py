@@ -90,7 +90,6 @@ def main():
             "Requirements: Windows 10/11 64-bit with AVX2/FMA.\n"
             "The web interface requires the Microsoft WebView2 Runtime. Without it the classic interface opens.\n"
             "To use the classic interface: open Theme -> Classic UI or set VERB_UI=classic.\n"
-            f"See docs/Release_{version}_en.md for changes and compatibility notes.\n"
         )
         archive = output / f"{name}.zip"
     elif expected_os == "Darwin":
@@ -106,7 +105,7 @@ def main():
             "To use the classic interface: open the Theme menu and press 'Classic UI' (remembered),\n"
             "or start the host with the environment variable VERB_UI=classic.\n"
             "Preference file: ~/Library/SBP/VerbRoom/editor.ini (delete it to restore the default).\n"
-            "The web interface on macOS is a first release; please report macOS version, Mac model and host.\n"
+            "When reporting an issue, include your macOS version, Mac model and host.\n"
         )
         archive = output / f"{name}.zip"
     else:
@@ -125,6 +124,7 @@ def main():
         )
     instructions += (
         "Reopen the DAW and rescan plug-ins if needed. Actual host compatibility requires testing.\n"
+        f"See docs/Release_{version}_en.md for changes and compatibility notes.\n"
         "Presets are in Presets/; see docs/Presets_0.1.10_en.md for import and Keep I/O.\n"
         "For AI-assisted directivity conversion, see docs/Directivity_AI_assisted_en.md.\n"
         "This package does not contain orchestral instruments or samples.\n"

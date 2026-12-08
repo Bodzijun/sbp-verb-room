@@ -18,7 +18,7 @@
         "name": {
           "type": "string",
           "maxLength": 64,
-          "default": "Echo portal"
+          "default": "FX portal"
         },
         "type": {
           "enum": [
@@ -79,6 +79,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/enabled"
+            },
             "delayMode": {
               "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/delayMode"
             },
@@ -104,6 +107,40 @@
               "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/modDepth"
             }
           }
+        },
+        "dispersion": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Contract 1.4 (0.6.1 FX portal): partial patch of the Dispersion module.",
+          "properties": {
+            "enabled": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/enabled"
+            },
+            "lengthMs": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/lengthMs"
+            },
+            "centreHz": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/centreHz"
+            },
+            "widthOct": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/widthOct"
+            },
+            "direction": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/direction"
+            },
+            "buildUp": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/buildUp"
+            }
+          }
+        },
+        "order": {
+          "type": "array",
+          "description": "Contract 1.4 (0.6.1 FX portal): module ids, each at most once; modules not listed follow in the default order (echo, dispersion).",
+          "items": {
+            "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/PortalModuleId"
+          },
+          "maxItems": 2,
+          "uniqueItems": true
         }
       },
       "required": [
@@ -185,6 +222,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/enabled"
+            },
             "delayMode": {
               "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/delayMode"
             },
@@ -210,6 +250,40 @@
               "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams/properties/modDepth"
             }
           }
+        },
+        "dispersion": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Contract 1.4 (0.6.1 FX portal): partial patch of the Dispersion module.",
+          "properties": {
+            "enabled": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/enabled"
+            },
+            "lengthMs": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/lengthMs"
+            },
+            "centreHz": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/centreHz"
+            },
+            "widthOct": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/widthOct"
+            },
+            "direction": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/direction"
+            },
+            "buildUp": {
+              "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule/properties/buildUp"
+            }
+          }
+        },
+        "order": {
+          "type": "array",
+          "description": "Contract 1.4 (0.6.1 FX portal): module ids, each at most once; modules not listed follow in the default order (echo, dispersion).",
+          "items": {
+            "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/PortalModuleId"
+          },
+          "maxItems": 2,
+          "uniqueItems": true
         }
       },
       "required": [

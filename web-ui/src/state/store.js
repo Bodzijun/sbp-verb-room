@@ -15,7 +15,7 @@ export function createStore(bridge) {
   let telemetry = {}, error = null, cornerJoinResult = null;
   const view = { page: 'main', tab: 'decay', projection: 'plan', selection: [], portalEdit: null, energy: false, rays: false, tool: 'move', snap: true, autoLink: true, ...timelinePreferences(), bands: [true, true, true, true, true, true, true] };
   const persistedViewState = v => {
-    const { pathOldGhost, pathShapePreview, pathShapeLast, pathPointsOpen, portalEdit, timelineFollowDaw, timelineIndependent, timelinePositions, ...rest } = clone(v);
+    const { pathOldGhost, pathShapePreview, pathShapeLast, pathPointsOpen, portalEdit, timelineFollowDaw, timelineIndependent, timelinePositions, orientLookPending, ...rest } = clone(v);
     return rest;
   };
   const clearMissingPortal = () => {

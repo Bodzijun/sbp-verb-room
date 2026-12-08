@@ -25,10 +25,12 @@ test('portal contract and mock preserve legacy documents, bounds and identity', 
   const get = () => store.state.document.portals?.[0];
   const initial = get();
   assert.deepEqual(initial, {
-    id, name: 'Echo portal', type: 'echo', enabled: true, positionM: [0, 0, 2],
+    id, name: 'FX portal', type: 'echo', enabled: true, positionM: [0, 0, 2],
     azimuthDeg: -90, widthM: 8, levelDb: -3,
-    echo: { delayMode: 'distance', delayMs: 70, feedback: 0.34, taps: 5,
-      diffusion: 0.60, damping: 0.58, spread: 0.65, modDepth: 0.20 }
+    echo: { enabled: true, delayMode: 'distance', delayMs: 70, feedback: 0.34, taps: 5,
+      diffusion: 0.60, damping: 0.58, spread: 0.65, modDepth: 0.20 },
+    dispersion: { enabled: false, lengthMs: 15, centreHz: 1000, widthOct: 3, direction: 'down', buildUp: false, effectiveMs: 15 },
+    order: ['echo', 'dispersion']
   });
   const set = patch => store.command({ op: 'portal.set', id, ...patch });
   let request = 0;
@@ -96,13 +98,13 @@ test('Portals inspector sliders and gestures in all four projections through the
   await page.waitForFunction(() => window.verbRoom?.store.ready);
   await page.getByRole('tab', { name: 'Scene', exact: true }).click();
   await page.getByRole('button', { name: /Portals \(Preview\)/ }).click();
-  const add = page.getByRole('button', { name: 'Add Echo Portal', exact: true });
+  const add = page.getByRole('button', { name: 'Add FX portal', exact: true });
   await add.click();
   const panel = page.locator('.portals-panel');
   await panel.getByRole('slider', { name: 'X', exact: true }).waitFor();
   assert.equal(await panel.locator('input[type="number"]').count(), 0);
-  assert.equal(await panel.locator('.value-slider .track[role="slider"]').count(), 13);
-  assert.equal(await panel.locator('.value-slider .readout').count(), 13);
+  assert.equal(await panel.locator('.value-slider .track[role="slider"]').count(), 16);
+  assert.equal(await panel.locator('.value-slider .readout').count(), 16);
   const edit = async (label, value, path, expected = value) => {
     const field = panel.locator('.readout').and(panel.getByLabel(`${label} value`, { exact: true }));
     await field.dblclick();

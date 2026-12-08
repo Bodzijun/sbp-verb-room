@@ -2551,7 +2551,7 @@ Fail readPortalFields(const juce::var& p, verb::Portal& pt, int& given) {
     auto width = a.optNum("widthM", 0.5, 40.0);
     auto level = a.optNum("levelDb", -36.0, 12.0);
     if (a.bad()) return a.f;
-    if (a.has("type")) {
+    if (a.has("type")) {  // contract 1.3: the only type is "echo" (an FX portal is described by its modules, 1.4)
         const auto t = a.get("type");
         if (!t.isString() || t.toString() != "echo") return {"invalid", "type must be \"echo\"", "type"};
         ++given;
@@ -2578,13 +2578,14 @@ Fail readPortalFields(const juce::var& p, verb::Portal& pt, int& given) {
         const juce::var ev = a.get("echo");
         auto* eo = ev.getDynamicObject();
         if (!eo) return {"invalid", "echo must be an object", "echo"};
-        static const char* const known[] = {"delayMode", "delayMs", "feedback", "taps", "diffusion", "damping", "spread", "modDepth"};
+        static const char* const known[] = {"enabled", "delayMode", "delayMs", "feedback", "taps", "diffusion", "damping", "spread", "modDepth"};
         for (const auto& nv : eo->getProperties()) {
             bool ok = false;
             for (const char* k : known) ok = ok || nv.name.toString() == k;
             if (!ok) return {"invalid", "echo has no field " + nv.name.toString().toStdString(), "echo"};
         }
         Args e(ev);
+        if (auto x = e.optBool("enabled")) pt.echo.enabled = *x;  // 0.6.1 FX portal (contract 1.4)
         if (e.has("delayMode")) {
             const auto dm = e.get("delayMode");
             if (!dm.isString() || (dm.toString() != "distance" && dm.toString() != "time")) return {"invalid", "echo.delayMode must be \"distance\" or \"time\"", "echo.delayMode"};
@@ -2600,16 +2601,57 @@ Fail readPortalFields(const juce::var& p, verb::Portal& pt, int& given) {
         if (e.bad()) return {e.f.code, e.f.message, "echo." + e.f.field};
         if (eo->getProperties().size() > 0) ++given;
     }
+    if (a.has("dispersive"))  // the unreleased R061-D1 field; contract 1.4 describes the chain with `dispersion` / `order`
+        return {"invalid", "dispersive is not a portal field (use dispersion and order)", "dispersive"};
+    if (a.has("dispersion")) {  // 0.6.1 FX portal (contract 1.4): partial patch of the Dispersion module
+        const juce::var dv = a.get("dispersion");
+        auto* dob = dv.getDynamicObject();
+        if (!dob) return {"invalid", "dispersion must be an object", "dispersion"};
+        static const char* const known[] = {"enabled", "lengthMs", "centreHz", "widthOct", "direction", "buildUp"};
+        for (const auto& nv : dob->getProperties()) {
+            bool ok = false;
+            for (const char* k : known) ok = ok || nv.name.toString() == k;
+            if (!ok) return {"invalid", "dispersion has no field " + nv.name.toString().toStdString(), "dispersion"};
+        }
+        Args d(dv);
+        if (d.has("direction")) {
+            const auto dd = d.get("direction");
+            if (!dd.isString() || (dd.toString() != "down" && dd.toString() != "up")) return {"invalid", "dispersion.direction must be \"down\" or \"up\"", "dispersion.direction"};
+            pt.disp.direction = dd.toString() == "up" ? verb::DispersionDirection::Up : verb::DispersionDirection::Down;
+        }
+        if (auto x = d.optBool("enabled")) pt.disp.enabled = *x;
+        if (auto x = d.optNum("lengthMs", 0.0, verb::kDispLengthMaxMs)) pt.disp.lengthMs = *x;
+        if (auto x = d.optNum("centreHz", verb::kDispCentreMinHz, verb::kDispCentreMaxHz)) pt.disp.centreHz = *x;
+        if (auto x = d.optNum("widthOct", verb::kDispWidthMinOct, verb::kDispWidthMaxOct)) pt.disp.widthOct = *x;
+        if (auto x = d.optBool("buildUp")) pt.disp.buildUp = *x;
+        if (d.bad()) return {d.f.code, d.f.message, "dispersion." + d.f.field};
+        if (dob->getProperties().size() > 0) ++given;
+    }
+    if (a.has("order")) {  // module ids, each at most once; the ones not listed follow in the default order
+        auto* arr = a.get("order").getArray();
+        if (!arr) return {"invalid", "order must be an array of module ids", "order"};
+        std::vector<int> ids;
+        for (const auto& e : *arr) {
+            verb::PortalModule mod;
+            if (!e.isString() || !verb::portalModuleFromName(e.toString().toStdString(), mod)) return {"invalid", "order holds an unknown module (echo, dispersion)", "order"};
+            if (std::find(ids.begin(), ids.end(), (int)mod) != ids.end()) return {"invalid", "order lists a module twice", "order"};
+            ids.push_back((int)mod);
+        }
+        pt.order = verb::sanitizePortalOrder(ids);
+        ++given;
+    }
     return {};
 }
 Fail opPortal(const juce::var& p, Model& m, const Ctx& c) {
     Args a(p);
     const auto op = a.get("op").toString();
+    if (a.has("effectiveMs")) return {"invalid", "effectiveMs is read-only", "effectiveMs"};
     auto findPortal = [&](int id) -> int { for (size_t i = 0; i < m.portals.size(); ++i) if (m.portals[i].id == id) return (int)i; return -1; };
     if (op == "portal.create") {
         verb::Portal pt;
         int given = 0;
         if (auto f = readPortalFields(p, pt, given); f.bad()) return f;
+        if (!a.has("name")) pt.name = "FX portal";  // 0.6.1: new portals are FX portals (Echo on, Dispersion off)
         if ((int)m.portals.size() >= verb::kMaxPortals) return {"budgetExceeded", "At most 8 portals.", "portals"};
         int next = 1;
         for (const auto& o : m.portals) next = std::max(next, o.id + 1);
@@ -2723,7 +2765,7 @@ static const Descriptor kDescriptors[] = {
     {"zone.set",true,[](const juce::var& p){return (p.hasProperty("points")&&!p.hasProperty("name")) ? lbl("Edit zone shape") : lbl("Edit zone");},[](const juce::var& p){return std::string("zone/")+p.getProperty("id",{}).toString().toStdString();},opZone},
     {"zone.delete",true,[](const juce::var&){return lbl("Delete zone");},noKey,opZone},
     {"zone.move",true,[](const juce::var&){return lbl("Reorder zones");},noKey,opZone},
-    {"portal.create",true,[](const juce::var&){return lbl("Create echo portal");},noKey,opPortal},
+    {"portal.create",true,[](const juce::var&){return lbl("Create FX portal");},noKey,opPortal},
     {"portal.set",true,[](const juce::var&){return lbl("Edit portal");},[](const juce::var& p){return std::string("portal:")+p.getProperty("id",{}).toString().toStdString();},opPortal},
     {"portal.delete",true,[](const juce::var&){return lbl("Delete portal");},noKey,opPortal},
     {"output.autoMakeup", true, [](const juce::var&) {return lbl("Auto makeup");}, noKey,

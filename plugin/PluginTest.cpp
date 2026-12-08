@@ -195,6 +195,7 @@ static int testVslHallSuite();
 #include "V04dTest.h"
 #include "R040Test.h"
 #include "Wave2_052Test.h"
+#include "R061FxPortalTest.h"
 
 static int testMotionTailPlugin() {
     using State = verb::Engine::MotionTailState;
@@ -464,6 +465,7 @@ int main() {
         {"VERB_ONLY_ST_S5", testDryFoldDown},
         {"VERB_ONLY_R040", testR040Stems},
         {"VERB_ONLY_W2_052", testWave2_052},
+        {"VERB_ONLY_R061_FX", r061test::run},
         {"VERB_ONLY_V04B", testV04bPathWander},
         {"VERB_ONLY_V04C", testV04cZones},
         {"VERB_ONLY_V04E", testV04eMidiOut},

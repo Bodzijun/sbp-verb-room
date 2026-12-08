@@ -524,7 +524,7 @@ inline void testForestPresetsRoundTrip() {
         // 0.6 P2: the Forest built-ins start with enabled Echo portals (2 for the open clearing, 1 for the dense canopy)
         const auto portalsOn = p.getPortals();
         bool allEchoOn = !portalsOn.empty();
-        for (const auto& po : portalsOn) allEchoOn = allEchoOn && po.type == verb::PortalType::Echo && po.enabled;
+        for (const auto& po : portalsOn) allEchoOn = allEchoOn && verb::portalIsPlainEcho(po) && po.enabled;
         check(portalsOn.size() == expectedPortals[k] && allEchoOn && portalsOn[0].id == 1,
               ("W2 D2d: " + room.name + " starts with " + std::to_string(expectedPortals[k]) + " enabled Echo portal(s)").c_str());
 

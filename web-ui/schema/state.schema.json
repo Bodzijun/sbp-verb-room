@@ -8,6 +8,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Contract 1.4 (0.6.1 FX portal): the Echo module. Off = no delay, repeats, taps, diffusion, damping or wind; the portal keeps its geometry (one arrival at the physical travel time). A 1.4 plug-in always reports it; absent (1.3) means true."
+        },
         "delayMode": {
           "enum": [
             "distance",
@@ -69,6 +74,68 @@
         "modDepth"
       ]
     },
+    "PortalModuleId": {
+      "enum": [
+        "echo",
+        "dispersion"
+      ],
+      "description": "Contract 1.4 (0.6.1 FX portal): an effect module of a portal."
+    },
+    "DispersionModule": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Contract 1.4 (0.6.1 FX portal, Preview): the Dispersion module, an all-pass chirp. The band is centreHz * 2^(-widthOct/2) .. centreHz * 2^(+widthOct/2) (clamped to 40 Hz .. 0.45 fs); lengthMs is the time from the first to the last arriving edge (capped for very wide or high bands by the section budget); direction is where the pitch goes in time (down: the top arrives first). buildUp puts the cascade inside the Echo feedback loop (each repeat chirps once more) and only acts while Echo is enabled. A 1.4 plug-in reports it for every portal.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "lengthMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 15
+        },
+        "centreHz": {
+          "type": "number",
+          "minimum": 100,
+          "maximum": 8000,
+          "default": 1000
+        },
+        "widthOct": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 6,
+          "default": 3
+        },
+        "direction": {
+          "enum": [
+            "down",
+            "up"
+          ],
+          "default": "down"
+        },
+        "buildUp": {
+          "type": "boolean",
+          "default": false
+        },
+        "effectiveMs": {
+          "type": "number",
+          "minimum": 0,
+          "readOnly": true,
+          "description": "Contract 1.4 (R061-D5), read-only: the chirp length (ms) the cascade design actually reaches for lengthMs / centreHz / widthOct / direction at the current sample rate. Equal to lengthMs within the design tolerance (about 10 %), lower when the 128-section budget caps a wide or high band (e.g. centre 2000 Hz, width 6 oct, up: about 8 ms for 60 ms requested). Equals lengthMs when the module is disabled or lengthMs is 0. Commands never accept it."
+        }
+      },
+      "required": [
+        "enabled",
+        "lengthMs",
+        "centreHz",
+        "widthOct",
+        "direction",
+        "buildUp",
+        "effectiveMs"
+      ]
+    },
     "Portal": {
       "type": "object",
       "additionalProperties": false,
@@ -86,7 +153,8 @@
           "enum": [
             "echo"
           ],
-          "default": "echo"
+          "default": "echo",
+          "description": "Always echo (contract 1.3). Since 1.4 a portal is an FX portal described by its modules (echo.enabled, dispersion, order)."
         },
         "enabled": {
           "type": "boolean",
@@ -139,6 +207,23 @@
         },
         "echo": {
           "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/EchoPortalParams"
+        },
+        "dispersion": {
+          "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/DispersionModule"
+        },
+        "order": {
+          "type": "array",
+          "description": "Contract 1.4 (0.6.1 FX portal): processing order of every module (a permutation). Without buildUp the order of linear modules does not change the sound; it does with buildUp or non-linear modules. A 1.4 plug-in always reports it.",
+          "items": {
+            "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/PortalModuleId"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "default": [
+            "echo",
+            "dispersion"
+          ]
         }
       },
       "required": [

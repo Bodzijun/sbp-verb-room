@@ -7,12 +7,48 @@ import { cornerXY, movedVertexCorners, sameCorner } from '../viewport/corner-sna
 import { joinCorners } from '../state/join-corners.js';
 import { isFollower, followersOf, canBeFollowTarget, followerToOwnPath, MAX_FOLLOW_OFFSET_M, MAX_AZ_KEY_DEGREES, pathGroupDriver, pathId } from '../viewport/movement-path.js';
 import { ZONE_MAX, ZONE_DEFAULT_HYSTERESIS, ZONE_MAX_EDGE, ZONE_MAX_HYSTERESIS, zoneProblem, nextZoneId } from '../state/trigger-zones.js';
-export function reject(code, message) { throw Object.assign(new Error(message), { code }); }
+import { DISPERSION_DEFAULTS, portalModuleOrder } from '../state/portal-modules.js';
+export function reject(code, message, field) { throw Object.assign(new Error(message), { code, field }); }
 function detachFollower(state, source, zTop) {
   const { paths } = state.document;
   const driver = pathGroupDriver(paths, paths[source].follow.target);
   state.parameters.values[pathId(source)] = state.parameters.values[pathId(driver)] ?? 0;
   paths[source] = followerToOwnPath(paths, source, zTop);
+}
+
+const BUDGET_CENTRES = [100, 300, 1000, 2000, 4000, 8000];
+const BUDGET_WIDTHS = [1, 3, 6];
+// Mock estimate only. Interpolate 48 kHz budget ceilings from R061-D4 §1.2 in log-frequency and octaves.
+const DISPERSION_BUDGET = {
+  down: [[111, 95.7, 101], [102.3, 101.3, 100], [99.7, 99.9, 59.3],
+    [100.4, 65.9, 29.6], [84.5, 32.9, 20.8], [42.3, 17.1, 18.9]],
+  up: [[103, 99.2, 100.2], [93.3, 99.7, 55.2], [99.3, 67.2, 16.4],
+    [99.7, 33.6, 8.2], [65.9, 16.8, 6.5], [33, 8.9, 7.2]]
+};
+
+function interpolate(points, value, at) {
+  const hi = points.findIndex(point => point >= value);
+  if (hi < 0) return at(points.length - 1);
+  if (hi === 0 || value === points[hi]) return at(hi);
+  const t = (value - points[hi - 1]) / (points[hi] - points[hi - 1]);
+  const loValue = at(hi - 1);
+  return loValue + t * (at(hi) - loValue);
+}
+
+const LOG_BUDGET_CENTRES = BUDGET_CENTRES.map(Math.log);
+
+function mockEffectiveMs({ enabled, lengthMs, centreHz, widthOct, direction }) {
+  if (!enabled || lengthMs === 0) return lengthMs;
+  const rows = DISPERSION_BUDGET[direction];
+  const ceiling = interpolate(LOG_BUDGET_CENTRES, Math.log(centreHz),
+    i => interpolate(BUDGET_WIDTHS, widthOct, j => rows[i][j]));
+  return Math.min(lengthMs, ceiling);
+}
+
+export function withPortalModules(portal) {
+  const dispersion = { ...DISPERSION_DEFAULTS, ...portal.dispersion };
+  dispersion.effectiveMs = mockEffectiveMs(dispersion);
+  return { ...portal, type: 'echo', echo: { enabled: true, ...portal.echo }, dispersion, order: portalModuleOrder(portal.order) };
 }
 
 export const tag = () => ({ name: '', group: '', hidden: false, locked: false });
@@ -939,32 +975,41 @@ export function applyMutation(state, command, original = state, presetMaterials 
     } else reject('unsupported', `Unknown modulation operation ${op}`);
   }
   else if (op.startsWith('portal.')) {
+    // Mirrors plugin/SceneCommands.cpp readPortalFields / opPortal.
     const portals = d.portals ?? [];
-    const { op, id, echo, ...fields } = command;
-    if ('type' in fields && fields.type !== 'echo') reject('invalid', 'Unknown portal type');
+    const { op, id, echo, dispersion, order, ...fields } = command;
+    if (state.capabilities?.features?.['portals.modules']?.available === false) {
+      const field = ['dispersion', 'order'].find(key => key in command) ??
+        (echo && Object.hasOwn(echo, 'enabled') ? 'echo.enabled' : null);
+      if (field) reject('invalid', 'Portal modules are unavailable', field);
+    }
     if ('positionM' in fields && (!Array.isArray(fields.positionM) || fields.positionM.length !== 3 ||
         fields.positionM.some((v, i) => !Number.isFinite(v) || v < (i === 2 ? 0 : -200) || v > (i === 2 ? 30 : 200)))) {
       reject('invalid', 'Portal position is out of range');
     }
+    if (order && new Set(order).size !== order.length) reject('invalid', 'order lists a module twice', 'order');
+    const applyPortalPatch = portal => withPortalModules({
+      ...portal, ...fields, echo: { ...portal.echo, ...echo },
+      dispersion: { ...portal.dispersion, ...dispersion }, order: order ?? portal.order
+    });
     const index = portals.findIndex(portal => portal.id === id);
     if (op === 'portal.create') {
       if (portals.length >= 8) reject('budgetExceeded', 'At most 8 portals.');
       if (index >= 0) reject('invalid', 'Portal ID is already used');
       const portalId = id ?? Math.max(0, ...portals.map(portal => portal.id)) + 1;
-      portals.push({
-        id: portalId, name: 'Echo portal', type: 'echo', enabled: true,
-        positionM: [0, 0, 2], azimuthDeg: -90, widthM: 8, levelDb: -3, ...fields,
+      portals.push(applyPortalPatch({
+        id: portalId, name: 'FX portal', enabled: true,
+        positionM: [0, 0, 2], azimuthDeg: -90, widthM: 8, levelDb: -3,
         echo: { delayMode: 'distance', delayMs: 70, feedback: 0.34, taps: 5,
-          diffusion: 0.60, damping: 0.58, spread: 0.65, modDepth: 0.20, ...echo }
-      });
+          diffusion: 0.60, damping: 0.58, spread: 0.65, modDepth: 0.20 }
+      }));
       d.portals = portals;
       return { portalId };
     }
     if (index < 0) reject('invalid', 'Portal does not exist');
     if (op === 'portal.set') {
-      if (!Object.keys(fields).length && !Object.keys(echo ?? {}).length) reject('invalid', 'Portal patch is empty');
-      const portal = portals[index];
-      portals[index] = { ...portal, ...fields, echo: { ...portal.echo, ...echo } };
+      if (order === undefined && ![fields, echo, dispersion].some(patch => Object.keys(patch ?? {}).length)) reject('invalid', 'Portal patch is empty');
+      portals[index] = applyPortalPatch(portals[index]);
     } else if (op === 'portal.delete') {
       portals.splice(index, 1);
       if (!portals.length) delete d.portals;

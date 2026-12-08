@@ -12,15 +12,12 @@ export const PLUGIN_INFO = {
   license: 'AGPLv3 \u00b7 Built with JUCE',
 };
 
-export const WHATS_NEW_VERSION = '0.6.0';
+export const WHATS_NEW_VERSION = '0.6.1';
 
 export const WHATS_NEW = [
-  'Drive Creative modulation with height above floor, angle off-axis, source-to-source distance, or direct occlusion.',
-  'Set a Reference source for distance-based modulation between two sources.',
-  'Route curves to Portal level, Out bus level, or Directivity amount to shape the rendered sound.',
-  'The WebView 1.3 contract exposes spatial routes for audio, Mod Out, and MIDI.',
-  'Static Motion poses reuse acoustic calculations. Early-path processing and input gathering do less repeated work.',
-  'Convert directivity profiles on Windows, macOS, and Linux with the tools in each package.',
+  'Look at and Along path face the target or path on activation. Use Azimuth or Yaw to add an offset.',
+  'Path Shape controls use a responsive grid and sliders with live preview.',
+  'FX portal (Preview) combines Echo and Dispersion with module switches, ordering, and Build-up.',
 ];
 
 export const TIPS = [

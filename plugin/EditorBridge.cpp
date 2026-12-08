@@ -5,7 +5,9 @@
 #include "RoomLibrary.h"
 #include "geometry.hpp"
 #include "dsp.hpp"
+#include "dispersion.hpp"
 #include <cstring>
+#include <mutex>
 #ifndef VERB_WEB_PLUGIN_VERSION
 #define VERB_WEB_PLUGIN_VERSION "development"
 #endif
@@ -37,6 +39,32 @@ juce::var sourceJson(const verbp::SourceCfg& s) {
     if (!s.color.empty()) r.getDynamicObject()->setProperty("color", juce::String(s.color));
     if (s.directivity != nullptr) r.getDynamicObject()->setProperty("polarSlices", polarSlicesJson(*s.directivity, s.instrumentAmount, s.aimAzDeg, s.aimElDeg, s.aimRollDeg));
     return r;
+}
+// R061-D5: chirp length (ms) the Dispersion design actually reaches for the module parameters at `sr` (read-only
+// `dispersion.effectiveMs`). The same designer as the engine (verb::designDispersion); computed on the message thread and
+// cached per (length, centre, width, direction, sample rate). Off or Length 0 -> the requested length.
+double effectiveDispersionMs(const verb::DispersionParams& d, double sr) {
+    if (!d.enabled || !(d.lengthMs > 0.0)) return d.lengthMs;
+    if (!(sr > 0.0) || !std::isfinite(sr)) sr = 48000.0;
+    struct Entry { double len, centre, width, sr; bool up; double ms; };
+    static std::mutex lock;
+    static std::vector<Entry> cache;  // small LRU (most recent last)
+    const bool up = d.direction == verb::DispersionDirection::Up;
+    {
+        std::lock_guard<std::mutex> g(lock);
+        for (size_t i = 0; i < cache.size(); ++i) {
+            const auto& c = cache[i];
+            if (c.len == d.lengthMs && c.centre == d.centreHz && c.width == d.widthOct && c.sr == sr && c.up == up) {
+                const Entry hit = c; cache.erase(cache.begin() + (std::ptrdiff_t)i); cache.push_back(hit); return hit.ms;
+            }
+        }
+    }
+    const auto design = std::make_unique<verb::DispersionDesign>(verb::designDispersion(d.lengthMs, d.centreHz, d.widthOct, up, sr));
+    const double ms = design->n > 0 && std::isfinite(design->chirpSec) ? design->chirpSec * 1000.0 : d.lengthMs;
+    std::lock_guard<std::mutex> g(lock);
+    if (cache.size() >= 64) cache.erase(cache.begin());
+    cache.push_back({d.lengthMs, d.centreHz, d.widthOct, sr, up, ms});
+    return ms;
 }
 juce::File libraryDir() { return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("SBP/Verb Room/Rooms"); }
 juce::File profilesDir() { return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("SBP/Verb Room/Profiles"); }
@@ -166,16 +194,25 @@ juce::var EditorBridge::document() const {
         }
         doc.getDynamicObject()->setProperty("zones", zArr);
     }
-    // 0.6 echo portals, omitted when there are none (old documents unchanged).
+    // 0.6 echo portals, omitted when there are none (old documents unchanged). Contract 1.4 (0.6.1 FX portal): `type` stays
+    // "echo" (1.3); every portal carries echo.enabled, `dispersion` and `order` (all modules, processing order).
     const auto portals = proc.getPortals();
     if (!portals.empty()) {
         juce::Array<juce::var> pArr;
         for (const auto& pt : portals) {
             const auto& e = pt.echo;
-            pArr.add(obj({{"id", pt.id}, {"name", juce::String::fromUTF8(pt.name.c_str())}, {"type", juce::String(verb::portalTypeName(pt.type))}, {"enabled", pt.enabled},
+            const auto& d = pt.disp;
+            juce::Array<juce::var> order;
+            for (auto mod : pt.order) order.add(juce::String(verb::portalModuleName(mod)));
+            pArr.add(obj({{"id", pt.id}, {"name", juce::String::fromUTF8(pt.name.c_str())}, {"type", "echo"}, {"enabled", pt.enabled},
                           {"positionM", array({pt.pos.x, pt.pos.y, pt.pos.z})}, {"azimuthDeg", pt.azimuthDeg}, {"widthM", pt.widthM}, {"levelDb", pt.levelDb},
-                          {"echo", obj({{"delayMode", juce::String(verb::echoDelayModeName(e.delayMode))}, {"delayMs", e.delayMs}, {"feedback", e.feedback}, {"taps", e.taps},
-                                        {"diffusion", e.diffusion}, {"damping", e.damping}, {"spread", e.spread}, {"modDepth", e.modDepth}})}}));
+                          {"echo", obj({{"enabled", e.enabled}, {"delayMode", juce::String(verb::echoDelayModeName(e.delayMode))}, {"delayMs", e.delayMs},
+                                        {"feedback", e.feedback}, {"taps", e.taps}, {"diffusion", e.diffusion}, {"damping", e.damping}, {"spread", e.spread},
+                                        {"modDepth", e.modDepth}})},
+                          {"dispersion", obj({{"enabled", d.enabled}, {"lengthMs", d.lengthMs}, {"centreHz", d.centreHz}, {"widthOct", d.widthOct},
+                                              {"direction", juce::String(verb::dispersionDirectionName(d.direction))}, {"buildUp", d.buildUp},
+                                              {"effectiveMs", effectiveDispersionMs(d, proc.getSampleRate())}})},
+                          {"order", order}}));
         }
         doc.getDynamicObject()->setProperty("portals", pArr);
     }

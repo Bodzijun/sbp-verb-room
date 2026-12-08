@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 #include "energy.hpp"
 #include "motion_grid.hpp"
 #include "bake_pool.hpp"
+#include "dispersion.hpp"
 
 namespace verb {
 namespace {
@@ -2340,6 +2342,18 @@ struct Engine::Impl {
     // ceiling) inside, multi-tap read-out spread over the aperture, two aperture edges spatialised to every receiver.
     // State (zeroed) is allocated off the audio thread when a new portal id appears and is kept by id across edits;
     // without portals nothing is allocated and process() does not touch the output.
+    // 0.6.1 FX portal (R061-D4): the portal is a chain of modules between the sources and the aperture. Two paths:
+    //   Echo path   = the 0.6.0 network above (sources -> loop -> taps), run while Echo is on;
+    //   bypass path = geometry only, run while Echo is off: sources -> physical travel (source -> portal -> receiver, 3D,
+    //                 whatever the Echo delay mode) -> one arrival from the aperture centre (the two edges collapse).
+    // The Dispersion cascade (src/dispersion.hpp) sits on the Echo path before the loop (order dispersion -> echo), in the
+    // loop after the diffuser (Build-up: every repeat chirps once more, the R061-D1 placement) or after the taps on both
+    // edge signals (order echo -> dispersion); on the bypass path it filters the single arrival. Echo on / off crossfades the
+    // two paths (30 ms; the path that starts ramps its input from zeroed state, the one that stops fades its output and is
+    // cleared once silent). A cascade change crossfades two coefficient banks (30 ms warm-up + 30 ms); a change of its
+    // place fades it out where it is, moves it and fades it in. All of this state lives in a PortalFx, allocated off the
+    // audio thread only for a portal that ever had Echo off or Dispersion on: a plain Echo portal keeps exactly the 0.6.0
+    // memory and arithmetic.
     static constexpr int kPortalAp = 4;
     static constexpr int kPortalTaps = 8;
     struct PortalSlot {
@@ -2366,11 +2380,47 @@ struct Engine::Impl {
         double levelDeltaDb = 0.0;
         bool init = false, active = false;
     };
-    struct PortalRun { Portal p; std::shared_ptr<PortalSlot> slot; double modRate = 0.3, modPhase = 0.0; };
+    enum : int { kFxPre = 0, kFxLoop = 1, kFxPost = 2 };
+    struct PortalFx {
+        struct Chain {  // one dispersion cascade: [group][channel 0..1][bank 0..1] x kDispStateStride
+            DispersionDesign bank[2];
+            std::vector<double> st;
+            int cur = 0, pos = kFxPre;
+            bool fading = false;
+            // transition phase at the start / end of the period: 0..1 the new bank runs silently (its zero state settles
+            // on the signal, no onset click), 1..2 a smoothstep crossfade old -> new; 30 ms each (a transparent target
+            // skips the warm-up)
+            float xf0 = 0.f, xf1 = 0.f;
+            float warmStep = 1.f;  // per-period advance of the warm-up phase: 30 ms + 1.2 x the new bank's peak group delay (<= 0.3 s)
+            uint64_t samples[3] = {};  // diagnostics: samples processed per position
+            bool on() const { return fading || bank[cur].n > 0; }
+        };
+        struct Path { float in0 = 1.f, in1 = 1.f, out0 = 1.f, out1 = 1.f; bool live = false; };
+        struct Byp {
+            std::vector<float> line;
+            std::vector<double> feedD0, feedD1;  // [S] read delay into the source ring, samples (always physical travel)
+            double d00 = 1, d01 = 1;             // read delay of the single arrival into `line`, samples
+        };
+        Chain echoD, bypD;
+        Path echo, byp;
+        std::vector<Byp> grp;
+        // bypass output geometry, its own (the Echo path keeps the aperture edges while it fades): per receiver the gain and
+        // the relative delay of the single arrival from the aperture centre
+        std::vector<float> bG0, bG1;
+        std::vector<double> bD0, bD1, bDist;
+        size_t lineMask = 0;
+        bool init = false, bypStarted = false;
+    };
+    static constexpr size_t kFxChainGroupStride = 4 * (size_t)kDispStateStride;  // 2 channels x 2 banks
+    struct PortalRun {
+        Portal p; std::shared_ptr<PortalSlot> slot; double modRate = 0.3, modPhase = 0.0;
+        std::shared_ptr<PortalFx> fx;  // null for a portal that always was a plain Echo
+        DispersionDesign design;       // target cascade (n = 0: Dispersion off or Length 0)
+    };
     struct PortalSet {
         uint64_t serial = 0;
         std::vector<PortalRun> runs;
-        mutable std::vector<float> mix, feed;  // audio scratch: [groupRows*ctrl] portal sum per row, [ctrl] feed of one group
+        mutable std::vector<float> mix, feed, feedB;  // audio scratch: [groupRows*ctrl] portal sum per row, [ctrl] feed of one group (Echo / bypass)
     };
     std::mutex portalMx;  // control threads only; never acquired by process()
     std::vector<std::shared_ptr<const PortalSet>> portalSets;
@@ -2379,6 +2429,7 @@ struct Engine::Impl {
     std::atomic<const PortalSet*> portalPending{nullptr};
     std::atomic<uint64_t> portalAck{0};
     std::atomic<double> portalTailSec{0.0};
+    uint64_t dispDesignCounter = 0;  // control threads (under portalMx)
     const PortalSet* portalCur = nullptr;  // audio thread
     bool portalLevelResetPending = false;
     bool directivityResetPending = false;
@@ -2424,17 +2475,43 @@ struct Engine::Impl {
         sl->outDist.assign((size_t)R * 2, 0.0);
         return sl;
     }
-    // Deterministic length of the audible echo of one enabled portal (first echo + taps + 60 dB of feedback + travel).
-    double portalTailEstimate(const Portal& p, double speed, Vec3 lis) const {
+    std::shared_ptr<PortalFx> makePortalFx() const {
+        auto fx = std::make_shared<PortalFx>();
+        const int ctrl = cfg.ctrlInterval;
+        const size_t lineLen = nextPow2((size_t)std::ceil(4.0 * sr) + (size_t)ctrl * 4);
+        fx->lineMask = lineLen - 1;
+        fx->grp.resize(groupIds.size());
+        for (auto& g : fx->grp) {
+            g.line.assign(lineLen, 0.f);
+            g.feedD0.assign((size_t)S, 1.0); g.feedD1 = g.feedD0;
+        }
+        fx->bG0.assign((size_t)R, 0.f); fx->bG1 = fx->bG0;
+        fx->bD0.assign((size_t)R, 0.0); fx->bD1 = fx->bD0; fx->bDist = fx->bD0;
+        fx->echoD.st.assign(groupIds.size() * kFxChainGroupStride, 0.0);
+        fx->bypD.st.assign(groupIds.size() * kFxChainGroupStride, 0.0);
+        return fx;
+    }
+    // Where the Echo-path cascade runs for these parameters.
+    static int portalFxPos(const Portal& p) {
+        if (p.disp.buildUp) return kFxLoop;
+        return portalModuleIndex(p.order, PortalModule::Dispersion) < portalModuleIndex(p.order, PortalModule::Echo) ? kFxPre : kFxPost;
+    }
+    // Deterministic length of the audible output of one enabled portal (first arrival + taps + 60 dB of feedback + travel).
+    double portalTailEstimate(const Portal& p, double speed, Vec3 lis, double chirp = 0.0) const {
         double maxS = 0.0;
         for (int s = 0; s < S; ++s) {
             const Vec3 sp{params[s * 4 + 0].load(), params[s * 4 + 1].load(), params[s * 4 + 2].load()};
             maxS = std::max(maxS, norm(sp - p.pos));
         }
         const double dl = norm(lis - p.pos), delay = p.echo.delayMs * 1e-3;
+        if (!p.echo.enabled) return (maxS + dl) / speed + chirp + 0.1 + p.widthM / speed;  // one (dispersed) arrival
         const bool timeMode = p.echo.delayMode == EchoDelayMode::Time;
-        const double first = timeMode ? std::max(0.02, delay) : (maxS + dl) / speed + delay;
-        const double loop = timeMode ? std::max(0.02, delay) : std::max(0.02, delay + 2.0 * dl / speed);
+        double first = timeMode ? std::max(0.02, delay) : (maxS + dl) / speed + delay;
+        double loop = timeMode ? std::max(0.02, delay) : std::max(0.02, delay + 2.0 * dl / speed);
+        if (chirp > 0.0) {  // the last edge arrives one chirp later; with Build-up once more per pass
+            first += chirp;
+            if (p.disp.buildUp) loop += chirp;
+        }
         const double fb = p.echo.feedback;
         const double decay = fb > 1e-4 ? loop * 3.0 / -std::log10(fb) : 0.0;
         return first + portalTapOffsetSec(p.echo.taps - 1, p.echo.spread) + decay + 0.1 + p.widthM / speed;
@@ -2451,19 +2528,34 @@ struct Engine::Impl {
         for (const Portal& p : list) {
             PortalRun run;
             run.p = p;
+            const PortalRun* prev = nullptr;
             if (portalLatest)  // same id keeps its DSP state; a portal switched back on starts from silence
                 for (const auto& old : portalLatest->runs)
-                    if (old.p.id == p.id && (old.p.enabled || !p.enabled)) { run.slot = old.slot; break; }
+                    if (old.p.id == p.id && (old.p.enabled || !p.enabled)) { prev = &old; run.slot = old.slot; run.fx = old.fx; break; }
             if (!run.slot) run.slot = makePortalSlot();
+            if (p.disp.enabled) {
+                const DispersionParams& d = p.disp;
+                auto same = [&](const DispersionParams& o) {
+                    return o.enabled && o.lengthMs == d.lengthMs && o.centreHz == d.centreHz && o.widthOct == d.widthOct && o.direction == d.direction;
+                };
+                if (prev && same(prev->p.disp)) run.design = prev->design;
+                else {
+                    run.design = designDispersion(d.lengthMs, d.centreHz, d.widthOct, d.direction == DispersionDirection::Up, sr);
+                    if (run.design.n > 0) run.design.id = ++dispDesignCounter;
+                }
+            }
+            // zeroed state for a portal that leaves plain Echo: a live switch fades the new path / cascade in
+            if (!run.fx && (!p.echo.enabled || p.disp.enabled)) run.fx = makePortalFx();
             const uint32_t h = (uint32_t)p.id * 2654435761u;
             run.modRate = 0.21 + 0.17 * (double)((h >> 8) & 1023u) / 1023.0;  // Hz
             run.modPhase = (double)((h >> 20) & 4095u) / 4096.0;
+            if (p.enabled) tail = std::max(tail, portalTailEstimate(p, speed, lis, run.design.chirpSec));
             ns->runs.push_back(std::move(run));
-            if (p.enabled) tail = std::max(tail, portalTailEstimate(p, speed, lis));
         }
         if (!ns->runs.empty()) {
             ns->mix.assign((size_t)groupRows * cfg.ctrlInterval, 0.f);
             ns->feed.assign((size_t)cfg.ctrlInterval, 0.f);
+            ns->feedB.assign((size_t)cfg.ctrlInterval, 0.f);
         }
         portalTailSec.store(std::min(8.0, tail));
         const uint64_t ack = portalAck.load(std::memory_order_acquire);
@@ -2480,6 +2572,122 @@ struct Engine::Impl {
         for (const auto& run : portalCur->runs)
             if (run.p.enabled && (id == 0 || run.p.id == id)) return true;
         return false;
+    }
+
+    bool portalFxProbe(int id, PortalFxProbe& o) const noexcept {
+        o = PortalFxProbe{};
+        if (!portalCur) return false;
+        for (const auto& run : portalCur->runs) {
+            if (run.p.id != id) continue;
+            if (const PortalFx* fx = run.fx.get()) {
+                o.fx = true;
+                o.echoLive = fx->echo.live; o.bypassLive = fx->byp.live;
+                o.echoChainPos = fx->echoD.pos;
+                o.echoChainSections = fx->echoD.bank[fx->echoD.cur].n; o.bypassChainSections = fx->bypD.bank[fx->bypD.cur].n;
+                o.echoChainFading = fx->echoD.fading; o.bypassChainFading = fx->bypD.fading;
+                o.preSamples = fx->echoD.samples[kFxPre]; o.loopSamples = fx->echoD.samples[kFxLoop]; o.postSamples = fx->echoD.samples[kFxPost];
+                o.bypassSamples = fx->bypD.samples[kFxPre];
+            } else {
+                o.echoLive = run.slot && run.slot->active;
+            }
+            return true;
+        }
+        return false;
+    }
+    // One control period of an FX portal's path fades and cascades (audio thread, no allocation).
+    void portalFxPeriod(const PortalRun& run, PortalSlot& sl, bool first) {
+        PortalFx& fx = *run.fx;
+        const Portal& p = run.p;
+        const size_t ng = sl.grp.size();
+        const float step = (float)std::min(1.0, cfg.ctrlInterval / (0.03 * sr));
+        auto zeroChain = [&](PortalFx::Chain& c) {
+            std::fill(c.st.begin(), c.st.end(), 0.0);
+            c.bank[0].n = c.bank[1].n = 0;
+            c.bank[0].id = c.bank[1].id = 0;
+            c.cur = 0; c.fading = false; c.xf0 = c.xf1 = 0.f;
+        };
+        auto zeroBank = [&](PortalFx::Chain& c, int b) {
+            for (size_t gi = 0; gi < ng; ++gi)
+                for (int ch = 0; ch < 2; ++ch)
+                    std::fill_n(c.st.data() + gi * kFxChainGroupStride + (size_t)(ch * 2 + b) * kDispStateStride, kDispStateStride, 0.0);
+        };
+        // the cascade of one path towards (design, position): bank crossfade, or fade out -> move -> fade in
+        auto chainPeriod = [&](PortalFx::Chain& c, const DispersionDesign& target, int pos) {
+            if (c.fading && c.xf1 >= 2.f) { c.cur = 1 - c.cur; c.fading = false; c.xf0 = c.xf1 = 0.f; }
+            if (!c.fading) {
+                if (c.pos != pos) {
+                    if (c.bank[c.cur].n == 0) { c.pos = pos; zeroBank(c, c.cur); }
+                    else { c.bank[1 - c.cur].n = 0; c.bank[1 - c.cur].id = 0; zeroBank(c, 1 - c.cur); c.fading = true; c.xf1 = 1.f; }
+                } else if (c.bank[c.cur].id != target.id) {
+                    c.bank[1 - c.cur] = target;
+                    zeroBank(c, 1 - c.cur);
+                    c.fading = true;
+                    c.xf1 = target.n == 0 ? 1.f : 0.f;
+                    c.warmStep = (float)std::min(1.0, cfg.ctrlInterval / (std::min(0.3, 0.03 + 1.2 * target.peakSec) * sr));
+                }
+            }
+            if (c.fading) { c.xf0 = c.xf1; c.xf1 = c.xf1 < 1.f ? std::min(1.f, c.xf1 + c.warmStep) : std::min(2.f, c.xf1 + step); }
+            else c.xf0 = c.xf1 = 0.f;
+            for (size_t gi = 0; gi < ng; ++gi)
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int b = 0; b < 2; ++b) dispersionFlush(c.bank[b], c.st.data() + gi * kFxChainGroupStride + (size_t)(ch * 2 + b) * kDispStateStride);
+        };
+        auto startChain = [&](PortalFx::Chain& c, const DispersionDesign& target, int pos) {  // zeroed path: no warm-up needed
+            c.bank[c.cur] = target; c.pos = pos; c.fading = false; c.xf0 = c.xf1 = 0.f;
+        };
+        // a path that starts ramps its input in from zeroed state; one that stops fades its output and is cleared when silent
+        auto pathPeriod = [&](PortalFx::Path& P, bool on, bool start) -> int {  // 1 started, -1 stopped, 0 otherwise
+            P.in0 = P.in1; P.out0 = P.out1;
+            if (on) {
+                if (!P.live) {
+                    P.live = true;
+                    P.in0 = P.in1 = start ? 1.f : 0.f;
+                    P.out0 = P.out1 = 1.f;
+                    P.in1 = std::min(1.f, P.in1 + step);
+                    return 1;
+                }
+                P.in1 = std::min(1.f, P.in1 + step);
+                P.out1 = std::min(1.f, P.out1 + step);
+            } else if (P.live) {
+                P.out1 = std::max(0.f, P.out1 - step);
+                if (P.out0 <= 0.f && P.out1 <= 0.f) { P.live = false; return -1; }
+            }
+            return 0;
+        };
+        static const DispersionDesign kNone{};
+        const int pos = portalFxPos(p);
+        if (!fx.init) {
+            fx.init = true;
+            if (!first) {  // attached to a running plain Echo: its network is live, the cascade fades in from transparent
+                fx.echo.live = true;
+                startChain(fx.echoD, kNone, pos);
+            }
+        }
+        const bool fresh = first;
+        // Echo path
+        const int e = pathPeriod(fx.echo, p.echo.enabled, fresh);
+        if (e > 0) {  // (re)start: the network is zeroed (fresh, or cleared when it stopped)
+            zeroChain(fx.echoD);
+            startChain(fx.echoD, run.design, pos);
+        } else if (e < 0) {  // Echo fully off: its state is cleared (a later Echo on starts from silence)
+            for (auto& g : sl.grp) { std::fill(g.line.begin(), g.line.end(), 0.f); std::fill(g.ap.begin(), g.ap.end(), 0.f); g.hpX = g.hpY = g.lpY = 0.f; }
+            zeroChain(fx.echoD);
+        } else if (fx.echo.live && p.echo.enabled) {
+            chainPeriod(fx.echoD, run.design, pos);
+        }
+        // bypass path (geometry only; its cascade is always "before")
+        const int b = pathPeriod(fx.byp, !p.echo.enabled, fresh);
+        fx.bypStarted = b > 0;
+        if (b > 0) {
+            for (auto& g : fx.grp) std::fill(g.line.begin(), g.line.end(), 0.f);
+            zeroChain(fx.bypD);
+            startChain(fx.bypD, run.design, kFxPre);
+        } else if (b < 0) {
+            for (auto& g : fx.grp) std::fill(g.line.begin(), g.line.end(), 0.f);
+            zeroChain(fx.bypD);
+        } else if (fx.byp.live && !p.echo.enabled) {
+            chainPeriod(fx.bypD, run.design, kFxPre);
+        }
     }
 
     void portalPeriod(const double* lst, double allDb, const PortalLevelDelta* levels, int levelCount) {
@@ -2518,6 +2726,7 @@ struct Engine::Impl {
             const bool timeMode = e.delayMode == EchoDelayMode::Time;
             const double az = p.azimuthDeg * kPi / 180.0;
             const Vec3 nrm{std::cos(az), std::sin(az), 0.0}, tng{-std::sin(az), std::cos(az), 0.0};
+            // the two aperture edges of the Echo network (the bypass path of an FX portal returns from the centre instead)
             const double halfAp = 0.5 * p.widthM * e.spread;
             const Vec3 edge[2] = {p.pos + tng * halfAp, p.pos - tng * halfAp};
             // filters, feedback, modulation
@@ -2527,6 +2736,7 @@ struct Engine::Impl {
             sl.apG = (float)(0.70 * e.diffusion);
             sl.fb0 = first ? (float)e.feedback : sl.fb1;
             sl.fb1 = (float)e.feedback;
+            if (run.fx) portalFxPeriod(run, sl, first);
             const double modSmp = e.modDepth * 0.0025 * sr;
             auto modAt = [&](uint64_t n) {
                 const double ph = run.modPhase + std::fmod(run.modRate * (double)n / sr, 1.0);
@@ -2593,6 +2803,33 @@ struct Engine::Impl {
                     dlMin = std::min(dlMin, d);
                 }
             }
+            // bypass path (Echo off): one arrival from the aperture centre, same gain law as an edge (the two edges of the
+            // network carry half each, so the level matches)
+            double dlMinB = dlMin;
+            if (run.fx && run.fx->byp.live) {
+                PortalFx& fx = *run.fx;
+                const bool bf = first || fx.bypStarted;
+                dlMinB = 1e300;
+                for (int r = 0; r < R; ++r) {
+                    const Transducer& rc = rcvBase[(size_t)r];
+                    const Vec3 w = p.pos - rc.pos;
+                    const double d = norm(w);
+                    const Vec3 dir = d > 1e-9 ? w * (1.0 / d) : nrm * -1.0;
+                    double rg[NB];
+                    dirGainBands(rc, dir, rg);
+                    const double emit = std::max(0.15, 0.5 - 0.5 * dot(nrm, dir));
+                    const double g = level * (rg[2] + rg[3] + rg[4]) / 3.0 * emit / std::sqrt(std::max(1.0, d / 10.0)) * std::exp(d * logAir[3]);
+                    fx.bG0[(size_t)r] = resetGain ? (float)(g * std::pow(10.0, (p.levelDb - levelDb) / 20.0)) : (bf ? (float)g : fx.bG1[(size_t)r]);
+                    fx.bG1[(size_t)r] = (float)g;
+                    fx.bDist[(size_t)r] = d;
+                    dlMinB = std::min(dlMinB, d);
+                }
+                for (int r = 0; r < R; ++r) {
+                    const double res = std::min(1.0 * sr, (fx.bDist[(size_t)r] - dlMinB) / c * sr);
+                    fx.bD0[(size_t)r] = bf ? res : fx.bD1[(size_t)r];
+                    fx.bD1[(size_t)r] = bf ? res : glide(fx.bD1[(size_t)r], res);
+                }
+            }
             const double outCap = (double)(sl.outMask + 1) - 2.0 * ctrl - 8.0;
             for (size_t i = 0; i < sl.outDist.size(); ++i) {
                 const double res = std::min(outCap, (sl.outDist[i] - dlMin) / c * sr);
@@ -2641,45 +2878,112 @@ struct Engine::Impl {
                 g.d01 = glide(g.d01, firstTap);
                 g.loop0 = first ? loopT : g.loop1;
                 g.loop1 = glide(g.loop1, loopT);
+                if (run.fx && run.fx->byp.live) {  // bypass path: physical travel source -> portal -> receiver, whatever the Echo mode
+                    PortalFx& fx = *run.fx;
+                    auto& bg = fx.grp[gi];
+                    const bool bf = first || fx.bypStarted;
+                    double exB = 0.0;
+                    for (int s : groupSources[gi]) exB = std::max(exB, norm(spPnowCache[(size_t)s] - p.pos) / c * sr - ringCap);
+                    for (int s : groupSources[gi]) {
+                        const double fd = std::min(ringCap, std::max(1.0, norm(spPnowCache[(size_t)s] - p.pos) / c * sr - exB));
+                        bg.feedD0[(size_t)s] = bf ? fd : bg.feedD1[(size_t)s];
+                        bg.feedD1[(size_t)s] = bf ? fd : glide(bg.feedD1[(size_t)s], fd);
+                    }
+                    const double bCap = (double)(fx.lineMask + 1) - 4.0 * ctrl - 8.0 - 1.0 * sr;  // + up to 1 s receiver spread
+                    const double d0 = std::min(bCap, std::max(1.0, exB + dlMinB / c * sr));
+                    bg.d00 = bf ? d0 : bg.d01;
+                    bg.d01 = bf ? d0 : glide(bg.d01, d0);
+                }
             }
         }
     }
     // Renders every active portal for samples [ph, ph+m) of the period into portalCur->mix (audio thread, no allocation).
+    // A plain Echo portal (no PortalFx) runs exactly the 0.6.0 arithmetic; every FX branch below is off for it.
+    static float smooth01(float x) { x = std::min(1.f, std::max(0.f, x)); return x * x * (3.f - 2.f * x); }
+    // One sample of a cascade (channel ch of group state stG) with the bank crossfade.
+    static double chainTick(PortalFx::Chain& c, double* stG, int ch, double v, float f) {
+        double* s0 = stG + (size_t)(ch * 2) * kDispStateStride;
+        const int cb = c.cur;
+        double y = dispersionTick(c.bank[cb], s0 + (size_t)cb * kDispStateStride, v);
+        if (c.fading) {
+            const double yn = dispersionTick(c.bank[1 - cb], s0 + (size_t)(1 - cb) * kDispStateStride, v);
+            const double x = std::min(1.0, std::max(0.0, (double)(c.xf0 + (c.xf1 - c.xf0) * f) - 1.0));
+            const double w = x * x * (3.0 - 2.0 * x);
+            y += w * (yn - y);
+        }
+        return y;
+    }
+    static void chainTick2(PortalFx::Chain& c, double* stG, double& l, double& r, float f) {  // both aperture edges
+        const int cb = c.cur;
+        double* sL = stG + (size_t)(0 * 2) * kDispStateStride;
+        double* sR = stG + (size_t)(1 * 2) * kDispStateStride;
+        double yl = l, yr = r;
+        dispersionTick2(c.bank[cb], sL + (size_t)cb * kDispStateStride, sR + (size_t)cb * kDispStateStride, yl, yr);
+        if (c.fading) {
+            double nl = l, nr = r;
+            dispersionTick2(c.bank[1 - cb], sL + (size_t)(1 - cb) * kDispStateStride, sR + (size_t)(1 - cb) * kDispStateStride, nl, nr);
+            const double x = std::min(1.0, std::max(0.0, (double)(c.xf0 + (c.xf1 - c.xf0) * f) - 1.0));
+            const double w = x * x * (3.0 - 2.0 * x);
+            yl += w * (nl - yl); yr += w * (nr - yr);
+        }
+        l = yl; r = yr;
+    }
+    // Sum of the sources into x[0..m) for one group (band gains g0 -> g1, read delays dd0 -> dd1 per source).
+    void portalFeed(const PortalSlot::Group& g, const std::vector<double>& feedD0, const std::vector<double>& feedD1, size_t gi,
+                    float* x, int ph, int m) const {
+        const float invC = 1.f / (float)cfg.ctrlInterval;
+        std::fill_n(x, m, 0.f);
+        for (int s : groupSources[gi]) {
+            const float* g0 = &g.feedG0[(size_t)s * 8];
+            const float* g1 = &g.feedG1[(size_t)s * 8];
+            bool any = false;
+            for (int b = 0; b < NB; ++b) any |= g0[b] != 0.f || g1[b] != 0.f;
+            if (!any) continue;
+            const double dd0 = feedD0[(size_t)s], dd1 = feedD1[(size_t)s];
+            const float* ring = srcs[(size_t)s]->ring.data();
+            for (int j = 0; j < m; ++j) {
+                const float f = (float)(ph + j + 1) * invC;
+                const double pos = (double)(gcount + (uint64_t)j) - (dd0 + (dd1 - dd0) * f);
+                const double fl = std::floor(pos);
+                const int64_t i0 = (int64_t)fl;
+                const float fr = (float)(pos - fl);
+                const float* A = ring + ((size_t)i0 & ringMask) * 8;
+                const float* Bf = ring + ((size_t)(i0 + 1) & ringMask) * 8;
+                float v = 0.f;
+                for (int b = 0; b < NB; ++b) v += (g0[b] + (g1[b] - g0[b]) * f) * (A[b] + fr * (Bf[b] - A[b]));
+                x[j] += v;
+            }
+        }
+    }
     void renderPortals(int ph, int m) {
         const PortalSet& ps = *portalCur;
         const int ctrl = cfg.ctrlInterval;
         float* mix = ps.mix.data();
         for (int row = 0; row < groupRows; ++row) std::fill_n(mix + (size_t)row * ctrl, m, 0.f);
         float* x = ps.feed.data();
+        float* xb = ps.feedB.data();
         const float invC = 1.f / (float)ctrl;
         for (const PortalRun& run : ps.runs) {
             PortalSlot& sl = *run.slot;
             if (!sl.active) continue;
             const size_t apSize = sl.apMask + 1;
+            PortalFx* fx = run.fx.get();
+            // FX switches, constant over the block (all off for a plain Echo portal)
+            const bool eLive = !fx || fx->echo.live;
+            const bool bLive = fx && fx->byp.live;
+            const bool eRampIn = fx && (fx->echo.in0 < 1.f || fx->echo.in1 < 1.f);
+            const bool eRampOut = fx && (fx->echo.out0 < 1.f || fx->echo.out1 < 1.f);
+            const bool bRampIn = bLive && (fx->byp.in0 < 1.f || fx->byp.in1 < 1.f);
+            const bool bRampOut = bLive && (fx->byp.out0 < 1.f || fx->byp.out1 < 1.f);
+            PortalFx::Chain* ce = fx && eLive && fx->echoD.on() ? &fx->echoD : nullptr;
+            PortalFx::Chain* cb = bLive && fx->bypD.on() ? &fx->bypD : nullptr;
+            const int cePos = ce ? ce->pos : -1;
             for (size_t gi = 0; gi < sl.grp.size(); ++gi) {
                 auto& g = sl.grp[gi];
-                std::fill_n(x, m, 0.f);
-                for (int s : groupSources[gi]) {
-                    const float* g0 = &g.feedG0[(size_t)s * 8];
-                    const float* g1 = &g.feedG1[(size_t)s * 8];
-                    bool any = false;
-                    for (int b = 0; b < NB; ++b) any |= g0[b] != 0.f || g1[b] != 0.f;
-                    if (!any) continue;
-                    const double dd0 = g.feedD0[(size_t)s], dd1 = g.feedD1[(size_t)s];
-                    const float* ring = srcs[(size_t)s]->ring.data();
-                    for (int j = 0; j < m; ++j) {
-                        const float f = (float)(ph + j + 1) * invC;
-                        const double pos = (double)(gcount + (uint64_t)j) - (dd0 + (dd1 - dd0) * f);
-                        const double fl = std::floor(pos);
-                        const int64_t i0 = (int64_t)fl;
-                        const float fr = (float)(pos - fl);
-                        const float* A = ring + ((size_t)i0 & ringMask) * 8;
-                        const float* Bf = ring + ((size_t)(i0 + 1) & ringMask) * 8;
-                        float v = 0.f;
-                        for (int b = 0; b < NB; ++b) v += (g0[b] + (g1[b] - g0[b]) * f) * (A[b] + fr * (Bf[b] - A[b]));
-                        x[j] += v;
-                    }
-                }
+                if (eLive) portalFeed(g, g.feedD0, g.feedD1, gi, x, ph, m);
+                if (bLive) portalFeed(g, fx->grp[gi].feedD0, fx->grp[gi].feedD1, gi, xb, ph, m);
+                double* stE = ce ? ce->st.data() + gi * kFxChainGroupStride : nullptr;
+                double* stB = cb ? cb->st.data() + gi * kFxChainGroupStride : nullptr;
                 float* line = g.line.data();
                 float* ap = g.ap.data();
                 float* oL = g.outL.data();
@@ -2687,31 +2991,53 @@ struct Engine::Impl {
                 for (int j = 0; j < m; ++j) {
                     const float f = (float)(ph + j + 1) * invC;
                     const uint64_t t = gcount + (uint64_t)j;
-                    const double loopD = g.loop0 + (g.loop1 - g.loop0) * f + (sl.mod0 + (sl.mod1 - sl.mod0) * f);
-                    float fbv = portalRead(line, sl.lineMask, (double)t - loopD);
-                    const float afb = std::fabs(fbv);
-                    if (afb > 1.f) fbv = std::copysign(1.f + 0.5f * std::tanh(2.f * (afb - 1.f)), fbv);  // gentle ceiling at 1.5
-                    float u = x[j] + (sl.fb0 + (sl.fb1 - sl.fb0) * f) * fbv;
-                    g.hpY = sl.hpA * (g.hpY + u - g.hpX);
-                    g.hpX = u;
-                    g.lpY += sl.lpA * (g.hpY - g.lpY);
-                    u = g.lpY;
-                    for (int k = 0; k < kPortalAp; ++k) {
-                        float* buf = ap + (size_t)k * apSize;
-                        const float v = buf[(size_t)(t - (uint64_t)sl.apLen[k]) & sl.apMask];
-                        float w = u + sl.apG * v;
-                        if (std::fabs(w) < 1e-25f) w = 0.f;
-                        buf[(size_t)t & sl.apMask] = w;
-                        u = v - sl.apG * w;
-                    }
-                    if (std::fabs(u) < 1e-25f) u = 0.f;
-                    line[(size_t)t & sl.lineMask] = u;
-                    const double d0 = g.d00 + (g.d01 - g.d00) * f;
                     float yL = 0.f, yR = 0.f;
-                    for (int k = 0; k < sl.taps; ++k) {
-                        const float v = portalRead(line, sl.lineMask, (double)t - (d0 + sl.tapOff0[k] + (sl.tapOff1[k] - sl.tapOff0[k]) * f));
-                        yL += (sl.tapW0[0][k] + (sl.tapW1[0][k] - sl.tapW0[0][k]) * f) * v;
-                        yR += (sl.tapW0[1][k] + (sl.tapW1[1][k] - sl.tapW0[1][k]) * f) * v;
+                    if (eLive) {
+                        float xin = x[j];
+                        if (eRampIn) xin *= smooth01(fx->echo.in0 + (fx->echo.in1 - fx->echo.in0) * f);
+                        if (cePos == kFxPre) xin = (float)chainTick(*ce, stE, 0, (double)xin, f);
+                        const double loopD = g.loop0 + (g.loop1 - g.loop0) * f + (sl.mod0 + (sl.mod1 - sl.mod0) * f);
+                        float fbv = portalRead(line, sl.lineMask, (double)t - loopD);
+                        const float afb = std::fabs(fbv);
+                        if (afb > 1.f) fbv = std::copysign(1.f + 0.5f * std::tanh(2.f * (afb - 1.f)), fbv);  // gentle ceiling at 1.5
+                        float u = xin + (sl.fb0 + (sl.fb1 - sl.fb0) * f) * fbv;
+                        g.hpY = sl.hpA * (g.hpY + u - g.hpX);
+                        g.hpX = u;
+                        g.lpY += sl.lpA * (g.hpY - g.lpY);
+                        u = g.lpY;
+                        for (int k = 0; k < kPortalAp; ++k) {
+                            float* buf = ap + (size_t)k * apSize;
+                            const float v = buf[(size_t)(t - (uint64_t)sl.apLen[k]) & sl.apMask];
+                            float w = u + sl.apG * v;
+                            if (std::fabs(w) < 1e-25f) w = 0.f;
+                            buf[(size_t)t & sl.apMask] = w;
+                            u = v - sl.apG * w;
+                        }
+                        if (cePos == kFxLoop) u = (float)chainTick(*ce, stE, 0, (double)u, f);  // Build-up
+                        if (std::fabs(u) < 1e-25f) u = 0.f;
+                        line[(size_t)t & sl.lineMask] = u;
+                        const double d0 = g.d00 + (g.d01 - g.d00) * f;
+                        for (int k = 0; k < sl.taps; ++k) {
+                            const float v = portalRead(line, sl.lineMask, (double)t - (d0 + sl.tapOff0[k] + (sl.tapOff1[k] - sl.tapOff0[k]) * f));
+                            yL += (sl.tapW0[0][k] + (sl.tapW1[0][k] - sl.tapW0[0][k]) * f) * v;
+                            yR += (sl.tapW0[1][k] + (sl.tapW1[1][k] - sl.tapW0[1][k]) * f) * v;
+                        }
+                        if (cePos == kFxPost) {
+                            double l = yL, r = yR;
+                            chainTick2(*ce, stE, l, r, f);
+                            yL = (float)l; yR = (float)r;
+                        }
+                        if (eRampOut) {
+                            const float w = smooth01(fx->echo.out0 + (fx->echo.out1 - fx->echo.out0) * f);
+                            yL *= w; yR *= w;
+                        }
+                    }
+                    if (bLive) {  // geometry only: one arrival from the aperture centre (read per receiver below)
+                        float v = xb[j];
+                        if (bRampIn) v *= smooth01(fx->byp.in0 + (fx->byp.in1 - fx->byp.in0) * f);
+                        if (cb) v = (float)chainTick(*cb, stB, 0, (double)v, f);
+                        if (std::fabs(v) < 1e-25f) v = 0.f;
+                        fx->grp[gi].line[(size_t)t & fx->lineMask] = v;
                     }
                     const float fade = sl.fade0 + (sl.fade1 - sl.fade0) * f;
                     oL[(size_t)t & sl.outMask] = yL * fade;
@@ -2733,8 +3059,22 @@ struct Engine::Impl {
                             dst[j] += (a0 + (a1 - a0) * f) * portalRead(src, sl.outMask, (double)(gcount + (uint64_t)j) - (r0 + (r1 - r0) * f));
                         }
                     }
+                    if (bLive) {  // the bypass arrival: group line -> receiver at centre geometry, with the path fade and portal fade
+                        const auto& bg = fx->grp[gi];
+                        const float a0 = fx->bG0[(size_t)r], a1 = fx->bG1[(size_t)r];
+                        if (a0 == 0.f && a1 == 0.f) continue;
+                        const double q0 = bg.d00 + fx->bD0[(size_t)r], q1 = bg.d01 + fx->bD1[(size_t)r];
+                        for (int j = 0; j < m; ++j) {
+                            const float f = (float)(ph + j + 1) * invC;
+                            float w = (a0 + (a1 - a0) * f) * (sl.fade0 + (sl.fade1 - sl.fade0) * f);
+                            if (bRampOut) w *= smooth01(fx->byp.out0 + (fx->byp.out1 - fx->byp.out0) * f);
+                            dst[j] += w * portalRead(bg.line.data(), fx->lineMask, (double)(gcount + (uint64_t)j) - (q0 + (q1 - q0) * f));
+                        }
+                    }
                 }
             }
+            if (ce) ce->samples[cePos] += (uint64_t)m * sl.grp.size() * (cePos == kFxPost ? 2u : 1u);
+            if (cb) cb->samples[kFxPre] += (uint64_t)m * sl.grp.size();
         }
     }
 
@@ -5386,6 +5726,7 @@ bool Engine::directivityAmountAvailable(int point) const noexcept {
     return point >= 0 && point < p_->S && p_->spDirCache[(size_t)point] != nullptr;
 }
 bool Engine::portalLevelAvailable(int id) const noexcept { return p_->portalLevelAvailable(id); }
+bool Engine::portalFxProbe(int id, PortalFxProbe& out) const noexcept { return p_->portalFxProbe(id, out); }
 int Engine::activeTaps() const { return p_->tapsActive; }
 int Engine::tailRefreshCount() const { return p_->refreshCount.load(); }
 bool Engine::autoLevelMoving() const {return p_->streamPos.load(std::memory_order_relaxed)<p_->autoMovingUntil.load(std::memory_order_relaxed);}

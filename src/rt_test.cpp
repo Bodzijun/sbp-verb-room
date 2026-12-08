@@ -3335,6 +3335,7 @@ static void testE8WallAndCapsules() {
 #include "e23_test.inc"
 
 #include "f2_rebuild_test.inc"
+#include "r061_fx_test.inc"
 
 static void testWave1_052() {
     std::printf("Wave 1 (0.5.2): Decca Tree, Spaced AB, Tree_bark clutter material, Forest presets\n");
@@ -3789,7 +3790,7 @@ static void testWave1_052() {
                 }
                 const double az = p.azimuthDeg * kPi / 180.0;
                 const double facing = std::cos(az) * (sc2.listenerPos.x - p.pos.x) + std::sin(az) * (sc2.listenerPos.y - p.pos.y);
-                portalsPlaced &= p.enabled && p.type == PortalType::Echo && insideWalls(p.pos.x, p.pos.y) && wallDist <= 3.0 && facing > 0.0;
+                portalsPlaced &= p.enabled && portalIsPlainEcho(p) && insideWalls(p.pos.x, p.pos.y) && wallDist <= 3.0 && facing > 0.0;
             }
             check(portalsPlaced, idx == 0 ? "Forest (open clearing) carries 2 echo portals just inside the treeline, facing the listener"
                                           : "Forest (dense canopy) carries 1 echo portal just inside the treeline, facing the listener");
@@ -3909,6 +3910,12 @@ static void testWave1_052() {
 }
 
 int main(int argc, char** argv) {
+    if (std::getenv("VERB_ONLY_R061_FX")) {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        testR061Fx();
+        std::printf(fails ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fails);
+        return fails ? 1 : 0;
+    }
     if (std::getenv("VERB_ONLY_W1_052")) {
         std::setvbuf(stdout, nullptr, _IONBF, 0);
         testWave1_052();

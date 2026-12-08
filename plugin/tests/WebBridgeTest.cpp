@@ -983,9 +983,9 @@ int main() {
     }
     {
         const auto caps = prop(prop(bridge.snapshot(), "payload"), "capabilities");
-        check((int)prop(caps, "contractVersion") == 1 && (int)prop(caps, "contractMinor") == 3 &&
+        check((int)prop(caps, "contractVersion") == 1 && (int)prop(caps, "contractMinor") >= 3 &&
               (bool)prop(prop(prop(caps, "features"), "modulation.spatialRouting"), "available"),
-              "A2 advertises spatial routing in WebView contract 1.3");
+              "A2 advertises spatial routing in WebView contract 1.3+ (1.4 since 0.6.1)");
 
         command(R"({"op":"modulation.setRoutes","routes":[{"object":0,"driver":"heightAboveFloor","curve":{"inputRange":[0,3],"outputRange":[0,1],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":"none"},{"enabled":false,"object":0,"driver":"sourceToSourceDistance","refObject":31,"curve":{"inputRange":[0,15],"outputRange":[0,1],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":"none"}]})");
         const auto doc = prop(prop(bridge.snapshot(), "payload"), "document");
@@ -1364,12 +1364,12 @@ int main() {
         UpdateManifest cleanMan;
         const juce::String longNote = juce::String::repeatedString("a", 220);
         const auto rawManifest = juce::JSON::toString(obj({
-            {"version", "v0.6.0"},
+            {"version", "v0.6.1"},
             {"url", "https://evil.example/download"},
             {"notes", array({" Note 1 ", longNote, "3", "4", "5", "6", "7", "8"})}
         }));
         check(parseUpdateManifest(rawManifest, cleanMan, manErr)
-              && cleanMan.version == "0.6.0"
+              && cleanMan.version == "0.6.1"
               && cleanMan.url == kDefaultReleasesUrl
               && cleanMan.notes.size() == 6
               && cleanMan.notes[1].length() == 180,

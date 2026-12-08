@@ -39,12 +39,17 @@
         "sceneSerial": "1",
         "capabilities": {
           "contractVersion": 1,
-          "pluginVersion": "0.6.0",
+          "pluginVersion": "0.6.1",
           "engine": {
             "erOrder": 1,
             "maxWallsForOrder": 128
           },
           "features": {
+            "portals.modules": {
+              "available": true,
+              "status": "available",
+              "note": "Preview: FX portal modules Echo and Dispersion, contract 1.4"
+            },
             "mode.physicalCreative": {
               "available": true,
               "status": "available"
@@ -281,7 +286,7 @@
               "status": "available"
             }
           },
-          "contractMinor": 3
+          "contractMinor": 4
         },
         "limits": {
           "maxWalls": 128,
@@ -1116,6 +1121,7 @@
               "widthM": 4,
               "levelDb": -3,
               "echo": {
+                "enabled": true,
                 "delayMode": "time",
                 "delayMs": 80,
                 "feedback": 0.2,
@@ -1124,13 +1130,26 @@
                 "damping": 0.4,
                 "spread": 0.5,
                 "modDepth": 0
-              }
+              },
+              "dispersion": {
+                "enabled": true,
+                "lengthMs": 30,
+                "centreHz": 1000,
+                "widthOct": 3,
+                "direction": "down",
+                "buildUp": true,
+                "effectiveMs": 29.8
+              },
+              "order": [
+                "dispersion",
+                "echo"
+              ]
             },
             {
               "id": 7,
               "name": "Stage echo",
               "type": "echo",
-              "enabled": false,
+              "enabled": true,
               "positionM": [
                 4,
                 6,
@@ -1140,6 +1159,7 @@
               "widthM": 4,
               "levelDb": -3,
               "echo": {
+                "enabled": false,
                 "delayMode": "time",
                 "delayMs": 80,
                 "feedback": 0.2,
@@ -1148,7 +1168,58 @@
                 "damping": 0.4,
                 "spread": 0.5,
                 "modDepth": 0
-              }
+              },
+              "dispersion": {
+                "enabled": true,
+                "lengthMs": 60,
+                "centreHz": 2000,
+                "widthOct": 3,
+                "direction": "up",
+                "buildUp": false,
+                "effectiveMs": 33.6
+              },
+              "order": [
+                "echo",
+                "dispersion"
+              ]
+            },
+            {
+              "id": 2,
+              "name": "Geometry pass",
+              "type": "echo",
+              "enabled": false,
+              "positionM": [
+                0,
+                6,
+                1.6
+              ],
+              "azimuthDeg": -90,
+              "widthM": 4,
+              "levelDb": -3,
+              "echo": {
+                "enabled": false,
+                "delayMode": "time",
+                "delayMs": 80,
+                "feedback": 0.2,
+                "taps": 2,
+                "diffusion": 0.3,
+                "damping": 0.4,
+                "spread": 0.5,
+                "modDepth": 0
+              },
+              "dispersion": {
+                "enabled": false,
+                "lengthMs": 15,
+                "centreHz": 1000,
+                "widthOct": 3,
+                "direction": "down",
+                "buildUp": false,
+                "effectiveMs": 15
+              },
+              "order": [
+                "echo",
+                "dispersion"
+              ]
             }
           ]
         },

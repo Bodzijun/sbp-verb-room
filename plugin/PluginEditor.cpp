@@ -624,9 +624,9 @@ VerbEditor::VerbEditor(VerbProcessor& p) : AudioProcessorEditor(&p), proc(p) {
     addChildComponent(zoneListPanel);
     // 0.6 echo portals: selector + type badge + Enabled + Level (shown on the Space page only; see showTab / resized)
     portalLabel.setText("Portal", juce::dontSendNotification);
-    portalTypeLabel.setText("Echo", juce::dontSendNotification);
+    portalTypeLabel.setText("FX", juce::dontSendNotification);
     portalTypeLabel.setJustificationType(juce::Justification::centred);
-    portalTypeLabel.setTooltip("Portal type");
+    portalTypeLabel.setTooltip("FX portal modules");
     portalBox.setTooltip("Echo portals of this room. Place and shape them in the WebView editor; Enabled and Level are editable here.");
     setupRow(portalLevelRow, "Level (dB)", -36.0, 12.0, 0.1, " dB");
     portalLevelRow.slider.setNumDecimalPlacesToDisplay(1);
@@ -1152,6 +1152,21 @@ void VerbEditor::refreshPortals() {
     const bool has = cur != nullptr;
     for (auto* c : std::initializer_list<juce::Component*>{&portalBox, &portalEnabled, &portalLevelRow.slider, &portalLevelRow.label, &portalTypeLabel, &portalLabel}) c->setEnabled(has);
     if (has) {
+        {  // 0.6.1 FX portal: "FX" + the enabled modules in processing order (E Echo, D Dispersion; E+D = Build-up), "FX -" if none
+            juce::String txt = "FX ", tip = "FX portal: ";
+            int shown = 0;
+            const bool build = cur->echo.enabled && cur->disp.enabled && cur->disp.buildUp;
+            for (auto mod : cur->order) {
+                const bool on = mod == verb::PortalModule::Echo ? cur->echo.enabled : cur->disp.enabled;
+                if (!on || (build && mod == verb::PortalModule::Dispersion)) continue;
+                txt << (shown ? juce::String(juce::CharPointer_UTF8("â")) : juce::String()) << (mod == verb::PortalModule::Echo ? (build ? "E+D" : "E") : "D");
+                tip << (shown ? ", then " : "") << (mod == verb::PortalModule::Echo ? (build ? "Echo with Dispersion build-up" : "Echo") : "Dispersion");
+                ++shown;
+            }
+            if (!shown) { txt << "-"; tip << "no module (one clean arrival)"; }
+            portalTypeLabel.setText(txt, juce::dontSendNotification);
+            portalTypeLabel.setTooltip(tip);
+        }
         portalEnabled.setToggleState(cur->enabled, juce::dontSendNotification);
         if (!portalLevelRow.slider.isMouseButtonDown()) portalLevelRow.slider.setValue(cur->levelDb, juce::dontSendNotification);
     } else {
@@ -2477,7 +2492,7 @@ void VerbEditor::resized() {
         {  // 0.6 echo portals: a fixed 54 px block reserved BEFORE the zone list, which takes (and may hide into) what is left
             auto r1 = a.removeFromTop(24);
             portalLabel.setBounds(r1.removeFromLeft(52));
-            portalTypeLabel.setBounds(r1.removeFromRight(46));
+            portalTypeLabel.setBounds(r1.removeFromRight(66));
             r1.removeFromRight(4);
             portalBox.setBounds(r1);
             a.removeFromTop(2);

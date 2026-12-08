@@ -1,7 +1,8 @@
 import { compilePath, pathId, pathGroupDriver, pathGroupMembers, MIN_WINDOW_GAP, isPointKey, clampPointTime, orientationMode, resolveFollowPath } from '../viewport/movement-path.js';
-import { PATH_SHAPE_OPTIONS, PATH_SHAPE_META, defaultShapeParamsForObject, centreShapeOnListener, generatePathShapeForRoom } from '../viewport/path-shapes.js';
+import { PATH_SHAPE_OPTIONS, PATH_SHAPE_META, defaultShapeParamsForObject, centreShapeOnListener, generatePathShapeForRoom, roomPolygonsForScene } from '../viewport/path-shapes.js';
 import { LFO_SHAPES, normalizeLfo, computePathLfoSwing, normalizeWander, isDefaultWander } from './modulation-model.js';
-import { txSlider, txNumericField } from './tx-gesture.js';
+import { txSlider, txNumericField, createTxGesture, tryCapture } from './tx-gesture.js';
+import { orientationModeChange, lookTargetChange, lookAtPending } from './orientation-reset.js';
 import { bakeSourceText, pathBakeView } from './path-bake.js';
 import { directivityShape } from '../viewport/marker.js';
 import { element, button, select, check, row, note, unavailable, accordionSection } from './dom.js';
@@ -277,7 +278,7 @@ export function sourceParts(ctx, index, opts = {}) {
   if (source.directivityWarning) {
     directivityControls.push(element('p', { className: 'note warning directivity-warning', text: source.directivityWarning }));
   }
-  const pose = [param(`${prefix}x`, { label: 'X' }), param(`${prefix}y`, { label: 'Y' }), param(`${prefix}z`, { label: 'Z' }), param(`${prefix}az`, { label: 'Azimuth' })]
+  const pose = [param(`${prefix}x`, { label: 'X' }), param(`${prefix}y`, { label: 'Y' }), param(`${prefix}z`, { label: 'Z' }), param(`${prefix}az`, azimuthControlLabel(store, index, 'Azimuth'))]
   const fitRange = fitRangeControl(ctx);
   if (fitRange) pose.push(fitRange);
   const orientation = orientationControls(ctx, index);
@@ -311,7 +312,7 @@ export function listenerParts(ctx, opts = {}) {
   const { param } = ctx, collapsible = !!opts.collapsible;
   const p = ctx.store.state.document.paths?.[32];
   const pathHint = (p?.points?.length ?? 0) >= 2 ? `Length ${compilePath(p).length.toFixed(2)} m · ${p.points.length} pts` : '';
-  const pose = ['lx', 'ly', 'lz', 'laz'].map((id, i) => param(id, { label: ['X', 'Y', 'Z', 'Yaw'][i] }));
+  const pose = ['lx', 'ly', 'lz', 'laz'].map((id, i) => param(id, i === 3 ? azimuthControlLabel(ctx.store, 32, 'Yaw') : { label: ['X', 'Y', 'Z', 'Yaw'][i] }));
   const fitRange = fitRangeControl(ctx);
   if (fitRange) pose.push(fitRange);
   const orientation = orientationControls(ctx, 32);
@@ -520,26 +521,43 @@ export const sceneFacts = ctx => {
 export { group };
 
 // E19: one Orientation setting per object (replaces the boolean "Follow direction"). Manual = azimuth by hand / automation;
-// Along path = path heading; Look at = face another object or a fixed point. The Azimuth control stays active and is the offset (90 = side-on).
+// Along path = path heading; Look at = face another object or a fixed point.
+// R061: the host Azimuth / Yaw control is the one offset the UI shows. Entering Along path or Look at (or choosing a
+// Look at target) zeroes it in the same user step, so the object faces the path / target at once; it stays a free offset.
+export const AZIMUTH_OFFSET_HINT = {
+  along: 'Offset added to the path heading. 0 = faces along the path. Entering Along path sets it to 0; automatable.',
+  lookAt: 'Offset added to the Look at direction. 0 = faces the target. Choosing a target sets it to 0; automatable.'
+};
+export function azimuthControlLabel(store, object, base) {
+  const p = store.state.document.paths?.[object];
+  const mode = lookAtPending(store, object) ? 'lookAt' : orientationMode(p);
+  const short = base === 'Yaw' ? 'Yaw offset' : 'Az offset';
+  return mode === 'along' ? { label: short, description: `${base} · ${AZIMUTH_OFFSET_HINT.along}` }
+    : mode === 'lookAt' ? { label: short, description: `${base} · ${AZIMUTH_OFFSET_HINT.lookAt}` }
+    : { label: base };
+}
 export function orientationControls(ctx, object) {
   const { store } = ctx;
   const p = store.state.document.paths?.[object] || {};
-  const mode = orientationMode(p);
+  const pending = lookAtPending(store, object) && orientationMode(p) !== 'lookAt';
+  const mode = pending ? 'lookAt' : orientationMode(p);
   const sources = store.state.document.sources;
   const objLabel = o => o === 32 ? 'Listener' : (sources[o]?.name || `Source ${o + 1}`);
   const send = patch => store.command({ op: 'path.setFlags', object, ...patch });
-  const rows = [row('Orientation', select('Orientation', [['manual', 'Manual'], ['along', 'Along path'], ['lookAt', 'Look at']], mode, v => send({ orientMode: v }),
-    { 'data-orientation-mode': String(object), title: 'Manual: the Azimuth control sets the direction and can be automated. Baked tails use the angles captured when baked. · Along path: turn with the path direction · Look at: face another object or a point · Azimuth is added as an offset in both' }))];
+  const base = object === 32 ? 'Yaw' : 'Azimuth';
+  const rows = [row('Orientation', select('Orientation', [['manual', 'Manual'], ['along', 'Along path'], ['lookAt', 'Look at']], mode, v => orientationModeChange(ctx, object, v),
+    { 'data-orientation-mode': String(object), title: `Manual: the ${base} control sets the direction and can be automated. Baked tails use the angles captured when baked. · Along path: turn with the path direction · Look at: face another object or a point · Entering Along path or choosing a Look at target sets ${base} to 0; ${base} is then a free offset` }))];
   if (mode === 'lookAt') {
     const targets = [['', 'Choose target…'], ...sources.map((_, s) => s).filter(s => s !== object).map(s => [s, objLabel(s)]), ...(object !== 32 ? [[32, 'Listener']] : []), ['point', 'Point…']];
-    const current = Array.isArray(p.lookPos) ? 'point' : Number.isInteger(p.lookTarget) ? p.lookTarget : '';
+    const current = pending ? '' : Array.isArray(p.lookPos) ? 'point' : Number.isInteger(p.lookTarget) ? p.lookTarget : '';
     const prefix = object === 32 ? 'l' : `s${object + 1}`, v = store.state.parameters.values;
     const targetSel = select('Look at target', targets, current, val => {
-      if (val === 'point') send({ lookPos: p.lookPos || [Number(((v[prefix + 'x'] ?? 0) + 1).toFixed(2)), v[prefix + 'y'] ?? 0, v[prefix + 'z'] ?? 1.5] });
-      else if (val !== '') send({ lookTarget: Number(val) });
-    }, { 'data-orientation-target': String(object) });
+      if (val === 'point') lookTargetChange(ctx, object, { lookPos: (!pending && p.lookPos) || [Number(((v[prefix + 'x'] ?? 0) + 1).toFixed(2)), v[prefix + 'y'] ?? 0, v[prefix + 'z'] ?? 1.5] });
+      else if (val !== '') lookTargetChange(ctx, object, { lookTarget: Number(val) });
+    }, { 'data-orientation-target': String(object), title: `Object or point to face · choosing it sets ${base} to 0 (then ${base} is a free offset)` });
     rows.push(element('div', { className: 'orient-row' }, [targetSel]));
-    if (Array.isArray(p.lookPos)) {
+    if (pending) rows.push(element('small', { className: 'note orient-pending-note', text: 'Choose a target to switch to Look at.' }));
+    if (!pending && Array.isArray(p.lookPos)) {
       const ar = sceneAutomationRange(store.state.document.scene);
       const axis = (i, l) => {
         const b = [ar.xM, ar.yM, ar.zM][i];
@@ -548,11 +566,19 @@ export function orientationControls(ctx, object) {
       rows.push(element('div', { className: 'orient-xyz' }, ['X', 'Y', 'Z'].map((l, i) => element('label', {}, [element('span', { text: l }), axis(i, l)]))));
     }
   }
-  if (mode === 'along') {
-    const offset = numericField('Along path azimuth offset', p.orientOffset ?? 0, -360, 360, 1, orientOffset => send({ orientOffset }));
+  // A legacy extra offset (orientOffset, written by projects before R061) is still shown and editable while it is not 0,
+  // so an old project keeps its sound and the user can see why the angle differs. New mode changes clear it.
+  if (mode !== 'manual' && !pending && Number(p.orientOffset || 0) !== 0) {
+    const offset = numericField('Extra azimuth offset', p.orientOffset ?? 0, -360, 360, 1, orientOffset => send({ orientOffset }));
     offset.dataset.focusKey = `along-azimuth-offset-${object}`;
-    offset.title = 'Degrees added to the path heading and the automatable Azimuth';
-    rows.push(row('Azimuth offset °', offset));
+    offset.title = `Extra offset kept from an older project, added to the ${base} offset. Set 0 to use ${base} alone.`;
+    rows.push(Object.assign(row('Extra offset °', offset), { title: offset.title }));
+  }
+  if (mode !== 'manual' && !pending) {
+    rows.push(element('small', { className: 'note orient-offset-note', text: `${base} in Pose is the offset: 0 = ${mode === 'along' ? 'along the path' : 'faces the target'}.`,
+      title: mode === 'along' ? AZIMUTH_OFFSET_HINT.along : AZIMUTH_OFFSET_HINT.lookAt }));
+  }
+  if (mode === 'along') {
     const motionPath = isFollower(p) ? resolveFollowPath(store.state.document.paths, object) : p;
     if (!motionPath?.enabled || (motionPath.points?.length ?? 0) < 2)
       rows.push(element('small', { className: 'note', text: 'Needs an enabled path to take effect' }));
@@ -747,10 +773,11 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
         title: 'Close shape preview'
       }));
     }
-    const shapeHeadRow = Object.assign(row('Shape', element('div', { className: 'path-shape-head-ctrl' }, headControls)), {
-      className: 'row path-shape-row',
-      title: 'Generate a ready-made closed trajectory shape'
-    });
+    // R061: one head row "Shape [select] [Ghost ×] [×]"; the label hides when the block is narrow (container query).
+    const shapeHeadRow = element('div', { className: 'row path-shape-row', title: 'Generate a ready-made closed trajectory shape' }, [
+      element('span', { className: 'path-shape-head-label', text: 'Shape' }),
+      element('div', { className: 'path-shape-head-ctrl' }, headControls)
+    ]);
     shapePanelWrap.append(shapeHeadRow);
     if (!curKind || !shapeParams) return;
 
@@ -821,6 +848,143 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
       return field;
     };
 
+    // R061: grouped two-column grid. Continuous values get a slider track next to the same live / undo / Esc text
+    // field; the track range follows the room (typing still accepts the full command range).
+    const scene = store.state.document.scene;
+    const roomPts = roomPolygonsForScene(scene).flat().filter(q => Array.isArray(q) && Number.isFinite(q[0]) && Number.isFinite(q[1]));
+    const roomSpan = roomPts.length
+      ? Math.max(Math.max(...roomPts.map(q => q[0])) - Math.min(...roomPts.map(q => q[0])), Math.max(...roomPts.map(q => q[1])) - Math.min(...roomPts.map(q => q[1])))
+      : 10;
+    const roomHeight = Math.max(0.5, Math.min(30, Number(scene?.heightM) || 3));
+    const sizeTrackMax = Math.max(1, Number((roomSpan / 2).toFixed(1)));
+    const refocus = key => requestAnimationFrame(() => shapePanelWrap.querySelector(`[data-shape-track="${key}"]`)?.focus({ preventScroll: true }));
+    const shapeSlider = (label, key, val, min, max, step, patchFn, { trackMin = min, trackMax = max, fieldOpts } = {}) => {
+      const field = makeShapeField(label, key, val, min, max, step, patchFn, fieldOpts);
+      const lo = Math.min(trackMin, val), hi = Math.max(trackMax, val);
+      const fmt = n => String(Number(n.toFixed(3)));
+      let current = val;
+      const clampV = v => Math.max(min, Math.min(max, v));
+      const snapV = v => Number(clampV(Math.round(v / step) * step).toFixed(4));
+      const track = element('div', {
+        className: 'track path-shape-track', role: 'slider', tabIndex: 0,
+        'aria-label': `${label} slider`, 'aria-valuemin': lo, 'aria-valuemax': hi, 'aria-valuenow': val,
+        'data-shape-track': key,
+        title: `${label} · drag · Shift fine · Esc cancels · double-click to type`
+      }, element('i'));
+      const paint = v => {
+        current = v;
+        track.style.setProperty('--normal', hi > lo ? Math.max(0, Math.min(1, (v - lo) / (hi - lo))) : 0);
+        track.setAttribute('aria-valuenow', v);
+        if (document.activeElement !== field || field.readOnly) field.value = fmt(v);
+      };
+      paint(val);
+      const fromX = x => { const r = track.getBoundingClientRect(); return lo + Math.max(0, Math.min(1, (x - r.left) / Math.max(1, r.width))) * (hi - lo); };
+      track.addEventListener('pointerdown', e => {
+        if (e.button !== 0 || !store.ready) return;
+        e.preventDefault();
+        if (!tryCapture(track, e)) return;
+        track.focus({ preventScroll: true });
+        track.setAttribute('data-gesture-active', 'true');
+        const snapshot = { ...shapeParams }, initial = current;
+        const g = createTxGesture(store, `Edit ${label.toLowerCase()}`);
+        let raw = e.shiftKey ? current : fromX(e.clientX), lastX = e.clientX, active = true;
+        const apply = v => {
+          const s = snapV(v);
+          paint(s);
+          shapeParams = { ...shapeParams, ...patchFn(s) };
+          setPreview(shapeParams);
+          syncRoomFitUi();
+          g.send(buildShapePathSetCmd(shapeParams).cmd);
+        };
+        apply(raw);
+        const move = ev => {
+          if (!active || ev.pointerId !== e.pointerId) return;
+          const r = track.getBoundingClientRect();
+          raw = ev.shiftKey ? raw + (ev.clientX - lastX) / Math.max(1, r.width) * (hi - lo) * 0.1 : fromX(ev.clientX);
+          raw = Math.max(lo, Math.min(hi, raw));
+          lastX = ev.clientX;
+          apply(raw);
+        };
+        const finish = async cancelled => {
+          if (!active) return;
+          active = false;
+          track.removeEventListener('pointermove', move);
+          track.removeEventListener('pointerup', up);
+          track.removeEventListener('pointercancel', cancel);
+          track.removeEventListener('lostpointercapture', cancel);
+          window.removeEventListener('keydown', esc, true);
+          window.removeEventListener('verb-gestures-reset', cancel);
+          window.removeEventListener('verb-ui-error', cancel);
+          track.removeAttribute('data-gesture-active');
+          if (cancelled) {
+            g.cancel();
+            shapeParams = snapshot;
+            setPreview(shapeParams);
+            syncRoomFitUi();
+            paint(initial);
+          } else await g.end();
+          window.dispatchEvent(new Event('verb-control-end'));
+          renderShapeEditor();
+          refocus(key);
+        };
+        const up = () => finish(false), cancel = () => finish(true);
+        const esc = ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(true); } };
+        track.addEventListener('pointermove', move);
+        track.addEventListener('pointerup', up);
+        track.addEventListener('pointercancel', cancel);
+        track.addEventListener('lostpointercapture', cancel);
+        window.addEventListener('keydown', esc, true);
+        window.addEventListener('verb-gestures-reset', cancel);
+        window.addEventListener('verb-ui-error', cancel);
+      });
+      track.addEventListener('dblclick', () => field.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+      track.addEventListener('keydown', e => {
+        const dir = ['ArrowRight', 'ArrowUp'].includes(e.key) ? 1 : ['ArrowLeft', 'ArrowDown'].includes(e.key) ? -1 : 0;
+        if (!dir || !store.ready) return;
+        e.preventDefault();
+        const next = snapV(current + dir * step * (e.shiftKey ? 1 : 10));
+        if (Math.abs(next - current) < 1e-9) return;
+        updateParamAndApplyLive(patchFn(next));
+        renderShapeEditor();
+        refocus(key);
+      });
+      const wrap = element('div', { className: 'path-shape-slider' }, [track, field]);
+      wrap.field = field;
+      return wrap;
+    };
+    const cell = (text, title, control, key) => element('div', { className: 'path-shape-field', 'data-shape-cell': key, title }, [
+      element('span', { className: 'path-shape-flabel', text, title }),
+      element('div', { className: 'path-shape-fctrl' }, [control])
+    ]);
+    const group = (name, key, cols, cells, aside = null) => {
+      if (cells.length % 2 === 1) cells[cells.length - 1].classList.add('span');
+      return element('div', { className: 'path-shape-group', 'data-shape-group': key }, [
+        element('div', { className: 'path-shape-ghead' }, [element('span', { className: 'path-shape-gtitle', text: name, title: name }), ...(aside ? [aside] : [])]),
+        element('div', { className: 'path-shape-grid', 'data-cols': cols }, cells)
+      ]);
+    };
+    const stepper = (label, key, field, value, delta, patchFn) => {
+      const nudge = d => {
+        const patch = patchFn(value + d);
+        if (Object.entries(patch).every(([k, v]) => shapeParams[k] === v)) return;
+        updateParamAndApplyLive(patch);
+        renderShapeEditor();
+      };
+      return element('div', { className: 'path-shape-stepper' }, [
+        button('−', () => nudge(-delta), { className: 'path-shape-step', 'aria-label': `Fewer ${label.toLowerCase()}`, title: `Fewer ${label.toLowerCase()}`, 'data-shape-step': `${key}-` }),
+        field,
+        button('+', () => nudge(delta), { className: 'path-shape-step', 'aria-label': `More ${label.toLowerCase()}`, title: `More ${label.toLowerCase()}`, 'data-shape-step': `${key}+` })
+      ]);
+    };
+    const segmented = (label, key, options, value, pick) => {
+      const root = element('div', { className: 'path-shape-seg', role: 'radiogroup', 'aria-label': label, 'data-shape-field': key },
+        options.map(([v, text, title]) => button(text, () => { if (v !== value) { pick(v); renderShapeEditor(); } }, {
+          className: v === value ? 'active' : '', role: 'radio', 'aria-checked': String(v === value), 'aria-label': title, title
+        })));
+      return root;
+    };
+
+    // Position: centre stays a numeric field (±200 m command range, often placed from the listener / room) — drag it vertically or type.
     const cxField = makeShapeField('Shape centre X, m', 'cx', shapeParams.cx, -200, 200, 0.1, cx => ({ cx: Number(cx.toFixed(4)) }));
     const cyField = makeShapeField('Shape centre Y, m', 'cy', shapeParams.cy, -200, 200, 0.1, cy => ({ cy: Number(cy.toFixed(4)) }));
     const centreLisBtn = button('On listener', () => {
@@ -832,82 +996,75 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
       'aria-label': 'Centre shape on listener',
       title: 'Set shape centre (X, Y) to the Listener position'
     });
-    const centreRow = element('div', { className: 'path-shape-centre', title: 'Shape centre X / Y (m) in plan view' }, [
-      element('span', { className: 'path-shape-label', text: 'Centre X/Y', title: 'Shape centre X / Y (m)' }),
-      cxField,
-      cyField,
-      centreLisBtn
-    ]);
+    const positionGroup = group('Position', 'position', 'pair', [
+      cell('Centre X, m', 'Shape centre X (m) in plan view', cxField, 'cx'),
+      cell('Centre Y, m', 'Shape centre Y (m) in plan view', cyField, 'cy')
+    ], centreLisBtn);
 
-    const rxField = makeShapeField('Shape radius, m', 'radiusX', shapeParams.radiusX, 0.05, 200, 0.1, rx => {
+    const rxSlider = shapeSlider('Shape radius, m', 'radiusX', shapeParams.radiusX, 0.05, 200, 0.05, rx => {
       const nextRx = Number(Math.max(0.05, rx).toFixed(4));
       return !meta.hasRadiusY && curKind === 'square' ? { radiusX: nextRx, radiusY: nextRx } : { radiusX: nextRx };
-    });
+    }, { trackMin: 0.05, trackMax: sizeTrackMax });
+    const rxField = rxSlider.field;
     let ryField = null;
+    const sizeCells = [cell(`${meta.radiusXLabel}, m`, `${meta.radiusXLabel} (m)`, rxSlider, 'radiusX')];
     if (meta.hasRadiusY) {
-      ryField = makeShapeField('Shape secondary radius, m', 'radiusY', shapeParams.radiusY, 0.02, 200, 0.1, ry => ({
+      const rySlider = shapeSlider('Shape secondary radius, m', 'radiusY', shapeParams.radiusY, 0.02, 200, 0.05, ry => ({
         radiusY: Number(Math.max(0.02, ry).toFixed(4))
-      }));
+      }), { trackMin: 0.02, trackMax: sizeTrackMax });
+      ryField = rySlider.field;
+      sizeCells.push(cell(`${meta.radiusYLabel}, m`, `${meta.radiusYLabel} (m)`, rySlider, 'radiusY'));
     }
-    const sizeGrid = element('div', { className: 'path-shape-grid' }, [
-      element('label', { className: 'path-window-field', title: `${meta.radiusXLabel} (m)` }, [element('span', { text: `${meta.radiusXLabel} m` }), rxField]),
-      ...(ryField ? [element('label', { className: 'path-window-field', title: `${meta.radiusYLabel} (m)` }, [element('span', { text: `${meta.radiusYLabel} m` }), ryField])] : [])
-    ]);
+    const sizeGroup = group('Size', 'size', 'slider', sizeCells);
 
-    const zField = meta.isSpiral
-      ? makeShapeField('Spiral start height Z, m', 'z', shapeParams.z, 0, 30, 0.1, z => ({ z: Number(z.toFixed(4)) }))
-      : makeShapeField('Shape height Z, m', 'z', shapeParams.z, 0, 30, 0.1, z => ({ z: Number(z.toFixed(4)), zEnd: Number(z.toFixed(4)) }));
+    const zSlider = meta.isSpiral
+      ? shapeSlider('Spiral start height Z, m', 'z', shapeParams.z, 0, 30, 0.05, z => ({ z: Number(z.toFixed(4)) }), { trackMax: roomHeight })
+      : shapeSlider('Shape height Z, m', 'z', shapeParams.z, 0, 30, 0.05, z => ({ z: Number(z.toFixed(4)), zEnd: Number(z.toFixed(4)) }), { trackMax: roomHeight });
+    const zField = zSlider.field;
     let zEndField = null;
+    const heightCells = [];
     if (meta.isSpiral) {
       const initZEnd = Number.isFinite(shapeParams.zEnd) ? shapeParams.zEnd : shapeParams.z;
-      zEndField = makeShapeField('Spiral end height Z, m', 'zEnd', initZEnd, 0, 30, 0.1, zEnd => ({ zEnd: Number(zEnd.toFixed(4)) }));
-    }
-    const rotField = makeShapeField('Shape rotation, deg', 'rotationDeg', shapeParams.rotationDeg, -180, 180, 5, rotationDeg => ({ rotationDeg: Number(rotationDeg.toFixed(2)) }));
-    const phaseField = makeShapeField('Shape start phase, deg', 'startPhaseDeg', shapeParams.startPhaseDeg, 0, 360, 15, startPhaseDeg => ({ startPhaseDeg: Number(startPhaseDeg.toFixed(2)) }));
-    const poseGrid = element('div', { className: 'path-shape-grid' }, [
-      ...(meta.isSpiral
-        ? [
-            element('label', { className: 'path-window-field', title: 'Spiral start height Z of first point (m)' }, [element('span', { text: 'Start Z m' }), zField]),
-            element('label', { className: 'path-window-field', title: 'Spiral end height Z of last point (m)' }, [element('span', { text: 'End Z m' }), zEndField])
-          ]
-        : [
-            element('label', { className: 'path-window-field', title: 'Height Z (m)' }, [element('span', { text: 'Z m' }), zField])
-          ]),
-      element('label', { className: 'path-window-field', title: 'Rotation angle in plan view (deg)' }, [element('span', { text: 'Rot °' }), rotField]),
-      element('label', { className: 'path-window-field', title: 'Starting phase along the loop (0–360°)' }, [element('span', { text: 'Phase °' }), phaseField])
+      const zEndSlider = shapeSlider('Spiral end height Z, m', 'zEnd', initZEnd, 0, 30, 0.05, zEnd => ({ zEnd: Number(zEnd.toFixed(4)) }), { trackMax: roomHeight });
+      zEndField = zEndSlider.field;
+      heightCells.push(cell('Start Z, m', 'Spiral start height Z of the first point (m)', zSlider, 'z'), cell('End Z, m', 'Spiral end height Z of the last point (m)', zEndSlider, 'zEnd'));
+    } else heightCells.push(cell('Height Z, m', 'Height Z (m)', zSlider, 'z'));
+    const heightGroup = group('Height', 'height', 'slider', heightCells);
+
+    const rotSlider = shapeSlider('Shape rotation, deg', 'rotationDeg', shapeParams.rotationDeg, -180, 180, 1, rotationDeg => ({ rotationDeg: Number(rotationDeg.toFixed(2)) }));
+    const phaseSlider = shapeSlider('Shape start phase, deg', 'startPhaseDeg', shapeParams.startPhaseDeg, 0, 360, 1, startPhaseDeg => ({ startPhaseDeg: Number(startPhaseDeg.toFixed(2)) }));
+    const poseGroup = group('Orientation & phase', 'orientation', 'slider', [
+      cell('Rotation, °', 'Rotation angle in plan view (−180…180°)', rotSlider, 'rotationDeg'),
+      cell('Start phase, °', 'Starting phase along the loop (0–360°)', phaseSlider, 'startPhaseDeg')
     ]);
 
-    const dirSelect = select('Shape direction', [['ccw', 'CCW ↺'], ['cw', 'CW ↻']], shapeParams.clockwise ? 'cw' : 'ccw', dir => {
-      updateParamAndApplyLive({ clockwise: dir === 'cw' });
-    }, { className: 'dd path-shape-dir', title: 'Traversal direction: Counter-clockwise (CCW) or Clockwise (CW)' });
-    shapeDisposers.push(() => dirSelect.dispose?.());
-
-    const extraFields = [
-      element('label', { className: 'path-window-field', title: 'Traversal direction (CCW / CW)' }, [element('span', { text: 'Dir' }), dirSelect])
-    ];
+    const dirSeg = segmented('Shape direction', 'clockwise', [['ccw', '↺ CCW', 'Counter-clockwise (CCW)'], ['cw', '↻ CW', 'Clockwise (CW)']],
+      shapeParams.clockwise ? 'cw' : 'ccw', dir => updateParamAndApplyLive({ clockwise: dir === 'cw' }));
+    const dirCell = cell('Direction', 'Traversal direction: counter-clockwise (CCW) or clockwise (CW)', dirSeg, 'clockwise');
+    const countCells = [];
+    let loopCell = null;
     if (meta.hasNodes) {
-      const nodesField = makeShapeField('Shape node count', 'nodes', shapeParams.nodes, meta.minNodes, meta.maxNodes, meta.evenNodes ? 2 : 1, rawNodes => {
+      const nodesPatch = rawNodes => {
         let n = Math.round(Math.max(meta.minNodes, Math.min(meta.maxNodes, rawNodes)));
         if (meta.evenNodes && n % 2 !== 0) n = n < meta.maxNodes ? n + 1 : meta.maxNodes;
         return { nodes: n };
-      }, { display: n => String(Math.round(n)), edit: n => String(Math.round(n)) });
-      extraFields.push(element('label', { className: 'path-window-field', title: `Control nodes (${meta.minNodes}–${meta.maxNodes})` }, [element('span', { text: 'Nodes' }), nodesField]));
+      };
+      const nodesField = makeShapeField('Shape node count', 'nodes', shapeParams.nodes, meta.minNodes, meta.maxNodes, meta.evenNodes ? 2 : 1, nodesPatch,
+        { display: n => String(Math.round(n)), edit: n => String(Math.round(n)) });
+      countCells.push(cell('Nodes', `Control nodes (${meta.minNodes}–${meta.maxNodes})`, stepper('Nodes', 'nodes', nodesField, shapeParams.nodes, meta.evenNodes ? 2 : 1, nodesPatch), 'nodes'));
     }
     if (meta.isSpiral) {
-      const turnsField = makeShapeField('Spiral turns', 'spiralTurns', shapeParams.spiralTurns ?? 2, 1, 6, 1, t => {
-        const spiralTurns = Math.round(Math.max(1, Math.min(6, t)));
-        return { spiralTurns };
-      }, { display: n => String(Math.round(n)), edit: n => String(Math.round(n)) });
-      const modeSel = select('Spiral direction', [['outIn', 'In→Out→In'], ['inOut', 'Out→In→Out']], shapeParams.spiralOutIn !== false ? 'outIn' : 'inOut', v => {
-        updateParamAndApplyLive({ spiralOutIn: v === 'outIn' });
-      }, { className: 'dd', title: 'Closed spiral loop radial direction' });
-      shapeDisposers.push(() => modeSel.dispose?.());
-      extraFields.push(
-        element('label', { className: 'path-window-field', title: 'Number of spiral turns (1–6)' }, [element('span', { text: 'Turns' }), turnsField]),
-        element('label', { className: 'path-window-field', title: 'Closed spiral loop sense' }, [element('span', { text: 'Loop' }), modeSel])
-      );
+      const turnsPatch = t => ({ spiralTurns: Math.round(Math.max(1, Math.min(6, t))) });
+      const turnsField = makeShapeField('Spiral turns', 'spiralTurns', shapeParams.spiralTurns ?? 2, 1, 6, 1, turnsPatch,
+        { display: n => String(Math.round(n)), edit: n => String(Math.round(n)) });
+      const loopSeg = segmented('Spiral direction', 'spiralOutIn', [['outIn', 'Inner', 'In → Out → In'], ['inOut', 'Outer', 'Out → In → Out']],
+        shapeParams.spiralOutIn !== false ? 'outIn' : 'inOut', v => updateParamAndApplyLive({ spiralOutIn: v === 'outIn' }));
+      loopCell = cell('Loop start', 'Closed spiral loop starts at the inner radius (In → Out → In) or the outer radius (Out → In → Out)', loopSeg, 'spiralOutIn');
+      countCells.push(cell('Turns', 'Number of spiral turns (1–6)', stepper('Turns', 'spiralTurns', turnsField, shapeParams.spiralTurns ?? 2, 1, turnsPatch), 'spiralTurns'));
     }
-    const extraGrid = element('div', { className: 'path-shape-grid' }, extraFields);
+    // Spiral: Direction | Loop, then Nodes | Turns; other shapes: Direction | Nodes.
+    const traversalCells = loopCell ? [dirCell, loopCell, ...countCells] : [dirCell, ...countCells];
+    const traversalGroup = group('Traversal', 'traversal', 'seg', traversalCells);
 
     fitRoomBtn = button('Fit to room', () => {
       const fit = generatePathShapeForRoom(shapeParams, store.state.document.scene, false);
@@ -959,10 +1116,11 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
 
     const footerActions = element('div', { className: 'path-shape-actions' }, [fitRoomBtn, applyBtn]);
     const panel = element('div', { className: 'path-shape-panel stack', 'data-shape-kind': curKind }, [
-      centreRow,
-      sizeGrid,
-      poseGrid,
-      extraGrid,
+      positionGroup,
+      sizeGroup,
+      heightGroup,
+      poseGroup,
+      traversalGroup,
       warningEl,
       footerActions
     ]);

@@ -236,19 +236,58 @@
 .selected-card .card-grid .stack .path-section .slider-row,.path-section .slider-row { grid-template-columns:minmax(0,1fr) 48px; }
 .selected-card .card-grid .stack .path-section .slider-row .readout { width:48px; }
 .path-laps > input { flex:none!important; width:48px; max-width:48px!important; margin-left:auto; }
-.path-shape-wrap { display:flex; flex-direction:column; gap:4px; }
-.path-shape-head-ctrl { display:flex; align-items:center; gap:4px; min-width:0; flex:1 1 auto; justify-content:flex-end; }
-.path-shape-head-ctrl .path-shape-select { flex:1 1 auto; min-width:0; max-width:140px; }
-.path-shape-close { flex:0 0 22px; min-width:22px; width:22px; height:20px; padding:0; }
-.path-shape-panel { padding:6px; border:1px solid var(--border,rgba(255,255,255,0.1)); border-radius:4px; background:rgba(0,0,0,0.14); gap:5px; }
-.path-shape-centre { display:flex; align-items:center; gap:4px; font-size:11px; min-width:0; flex-wrap:wrap; }
-.path-shape-centre .path-shape-label { flex:0 0 auto; white-space:nowrap; }
-.path-shape-centre > input { flex:1 1 38px; width:42px!important; min-width:34px; }
-.path-shape-centre .path-shape-centre-lis { flex:0 0 auto; min-height:20px; padding:1px 5px; font-size:10.5px; white-space:nowrap; }
-.path-shape-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(74px,1fr)); gap:4px 6px; min-width:0; }
-.path-shape-grid .dd { min-width:0; width:100%; }
-.path-shape-actions { display:flex; gap:4px; justify-content:flex-end; flex-wrap:wrap; }
-.path-shape-actions button { min-height:22px; padding:2px 8px; }
+/* R061: Path → Shape block — one rhythm: head row, thin group titles, a 2-column grid of identical cells
+   (label above, 20 px control below), sliders for continuous values, one actions row. Narrow blocks fall back to one column. */
+.path-shape-wrap { display:flex; flex-direction:column; gap:4px; container-type:inline-size; container-name:pathshape; min-width:0; }
+.path-shape-wrap > .path-shape-row { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:6px; min-height:22px; }
+.path-shape-head-label { color:var(--muted); font-size:11px; white-space:nowrap; }
+.path-shape-head-ctrl { display:flex; align-items:center; gap:4px; min-width:0; }
+.path-shape-head-ctrl .path-shape-select { flex:1 1 auto; min-width:0; max-width:none; width:auto; }
+.path-shape-head-ctrl > button { flex:0 0 auto; height:20px; min-height:20px; padding:0 6px; font-size:11px; white-space:nowrap; }
+.path-shape-close { flex:0 0 22px!important; min-width:22px; width:22px; padding:0!important; }
+.path-shape-panel { padding:5px 6px 6px; border:1px solid var(--border,rgba(255,255,255,0.1)); border-radius:4px; background:rgba(0,0,0,0.14); gap:6px; min-width:0; }
+.path-shape-group { display:flex; flex-direction:column; gap:3px; min-width:0; }
+.path-shape-group + .path-shape-group { padding-top:5px; border-top:1px solid rgba(255,255,255,.06); }
+.path-shape-ghead { display:flex; align-items:center; justify-content:space-between; gap:6px; min-height:18px; min-width:0; }
+.path-shape-gtitle { font-size:11px; line-height:13px; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); opacity:.85; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.path-shape-ghead .path-shape-centre-lis { flex:0 0 auto; height:18px; min-height:18px; padding:0 7px; font-size:11px; line-height:16px; white-space:nowrap; }
+.path-shape-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 8px; min-width:0; }
+.path-shape-field { display:flex; flex-direction:column; gap:1px; min-width:0; }
+.path-shape-field.span { grid-column:1 / -1; }
+.path-shape-flabel { font-size:11px; line-height:14px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.path-shape-fctrl { display:flex; align-items:center; height:20px; min-width:0; }
+.path-shape-fctrl > input.readout,.selected-card .card-grid .stack .path-shape-fctrl > input.readout { flex:1 1 auto; width:100%!important; min-width:0; max-width:none!important; height:20px; min-height:20px; }
+.path-shape-slider { display:flex; align-items:center; gap:5px; width:100%; min-width:0; }
+.path-shape-slider > .track { flex:1 1 auto; min-width:18px; width:auto; }
+.path-shape-slider > input.readout,.selected-card .card-grid .stack .path-shape-slider > input.readout { flex:0 0 44px; width:44px!important; min-width:0; max-width:44px!important; height:20px; min-height:20px; }
+.path-shape-stepper { display:grid; grid-template-columns:20px minmax(0,1fr) 20px; gap:2px; width:100%; min-width:0; }
+.path-shape-stepper > input.readout,.selected-card .card-grid .stack .path-shape-stepper > input.readout { width:100%!important; min-width:0; max-width:none!important; height:20px; min-height:20px; text-align:center; }
+.path-shape-step { width:20px; min-width:0; height:20px; min-height:20px; padding:0; line-height:18px; font-size:12px; }
+.path-shape-seg { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); width:100%; min-width:0; }
+.path-shape-seg > button { height:20px; min-height:20px; min-width:0; padding:0 3px; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-radius:0; }
+.path-shape-seg > button:first-child { border-radius:3px 0 0 3px; }
+.path-shape-seg > button:last-child { border-radius:0 3px 3px 0; margin-left:-1px; }
+.path-shape-seg > button.active { background:linear-gradient(#234238,#1b302b); color:#d0ece1; border-color:#2f7a65; box-shadow:inset 0 -1px var(--accent); position:relative; z-index:1; }
+.path-shape-warning { margin:0; line-height:1.25; }
+.path-shape-actions { display:flex; gap:4px; justify-content:flex-end; align-items:center; flex-wrap:nowrap; padding-top:5px; border-top:1px solid rgba(255,255,255,.06); }
+.path-shape-actions button { flex:0 1 auto; min-width:0; height:22px; min-height:22px; padding:0 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.path-shape-actions .path-shape-apply-btn { flex:0 0 auto; min-width:64px; }
+.path-shape-warning.note { white-space:normal; overflow-wrap:anywhere; }
+/* Sliders need ~120 px of track to be useful: their groups use two columns only in wide blocks (≥300 px);
+   Position (two short numbers) and Traversal (segments / steppers) keep two columns down to 130 / 175 px. */
+.path-shape-grid[data-cols="slider"] { grid-template-columns:minmax(0,1fr); }
+@container pathshape (min-width:300px) {
+  .path-shape-grid[data-cols="slider"] { grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 12px; }
+}
+@container pathshape (max-width:174px) {
+  .path-shape-grid[data-cols="seg"] { grid-template-columns:minmax(0,1fr); }
+  .path-shape-wrap > .path-shape-row { grid-template-columns:minmax(0,1fr); }
+  .path-shape-head-label { display:none; }
+  .path-shape-actions button { flex:1 1 0; padding:0 4px; }
+}
+@container pathshape (max-width:129px) {
+  .path-shape-grid[data-cols="pair"] { grid-template-columns:minmax(0,1fr); }
+}
 .path-endless-row { display:flex; align-items:center; gap:5px; flex-wrap:wrap; min-width:0; }
 .path-endless-row .path-endless-check { flex:0 0 auto; min-height:20px; padding:1px 6px; }
 .path-endless-row .path-endless-field { flex:1 1 72px; min-width:66px; }

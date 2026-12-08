@@ -141,8 +141,9 @@ test('W2 browser: Follow DAW, 720 degree input, offset and point gesture undo/re
     await page.waitForFunction(() => !document.querySelector('.tl-header')?.closest('[data-gesture-active]'));
     assert.equal((await positions())[3], original[3]);
 
-    await run({ op: 'path.setFlags', object: 0, orientMode: 'along' });
-    const offset = page.getByRole('textbox', { name: 'Along path azimuth offset' });
+    // R061: the Along path offset field is shown only for a legacy (non-zero) orientOffset; Azimuth in Pose is the offset.
+    await run({ op: 'path.setFlags', object: 0, orientMode: 'along', orientOffset: 5 });
+    const offset = page.getByRole('textbox', { name: 'Extra azimuth offset' });
     await offset.dblclick();
     await offset.fill('90');
     await offset.press('Enter');

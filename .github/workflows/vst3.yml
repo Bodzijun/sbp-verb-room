@@ -92,7 +92,7 @@ jobs:
             -DVERB_BUILD_PLUGIN=ON -DVERB_AVX2=OFF "${extra[@]}"
 
       - name: Build plug-in, converter and tests
-        run: cmake --build build --target VerbPlugin_VST3 verbdir_tool VerbPluginTest tail_regression quality_test energy_test stage2_test tail_transition_test --parallel 2
+        run: cmake --build build --target VerbPlugin_VST3 verbdir_tool VerbPluginTest rt_test tail_regression quality_test energy_test stage2_test tail_transition_test --parallel 2
 
       - name: Verify and ad-hoc sign macOS Universal bundle
         if: runner.os == 'macOS'
@@ -188,6 +188,13 @@ jobs:
           else
             ctest --test-dir build --output-on-failure --timeout 600 -R '^((C1|P4|E16|E17|E18|E21|E23)_suite|source_stems|stem_buses|dry_fold_down|wave2_052)$'
           fi
+
+      - name: FX portal suites (informational)
+        continue-on-error: true
+        run: |
+          runner=()
+          if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
+          "${runner[@]}" ctest --test-dir build --output-on-failure -R '^fx_portal_modules(_plugin)?$'
 
       - name: Upload test report
         if: always()

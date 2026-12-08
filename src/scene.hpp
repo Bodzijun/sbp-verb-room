@@ -213,9 +213,83 @@ struct ClutterCfg {
 // editing them never re-traces the tail. Written as `#@verbroom-editor-v2 portal ...` lines (only when there are any).
 constexpr int kMaxPortals = 8;
 constexpr int kMaxPortalId = 999999999;
-enum class PortalType : int { Echo = 0 };
+// 0.6.1 FX portal: a portal is a chain of effect modules (Echo, Dispersion; Pitch / Reverse may follow). Every module
+// has its own Enabled switch and its place in `order` (a permutation of all module ids); the engine runs the enabled ones
+// in that order between the sources and the aperture. The geometry (position, Width, Facing, Level, the physical travel
+// source -> portal -> receiver and the spatialisation at the receivers) is not a module: with every module off a portal
+// is one clean arrival. A plain Echo portal (Echo on, Dispersion at its defaults, default order) is written exactly like
+// in 0.6.0; any other portal keeps the type token `echo` and adds `echoOn= dispOn= dispLen= dispCentre= dispWidth=
+// dispDir= dispBuild= order=`, so 0.6.0 and older builds (which drop a line with an unknown type but ignore unknown keys)
+// open it as a plain Echo portal. The unreleased R061-D1 keys `kind=dispersive disp= dispHz= dispDir=` are still read.
+enum class PortalModule : int { Echo = 0, Dispersion = 1 };
+constexpr int kPortalModules = 2;
+using PortalOrder = std::array<PortalModule, kPortalModules>;
+constexpr PortalOrder kDefaultPortalOrder{PortalModule::Echo, PortalModule::Dispersion};
+inline const char* portalModuleName(PortalModule m) { return m == PortalModule::Dispersion ? "dispersion" : "echo"; }
+inline bool portalModuleFromName(const std::string& n, PortalModule& m) {
+    if (n == "echo") { m = PortalModule::Echo; return true; }
+    if (n == "dispersion") { m = PortalModule::Dispersion; return true; }
+    return false;
+}
+// Any list of module ids -> a permutation: the first occurrence of every known id in the given order, then the missing
+// ones in the default order (an empty, partial, duplicated or unknown list never fails).
+inline PortalOrder sanitizePortalOrder(const std::vector<int>& ids) {
+    PortalOrder o{};
+    bool used[kPortalModules] = {};
+    int n = 0;
+    for (int id : ids)
+        if (id >= 0 && id < kPortalModules && !used[id]) { used[id] = true; o[(size_t)n++] = (PortalModule)id; }
+    for (PortalModule m : kDefaultPortalOrder)
+        if (!used[(int)m]) { used[(int)m] = true; o[(size_t)n++] = m; }
+    return o;
+}
+inline int portalModuleIndex(const PortalOrder& o, PortalModule m) {
+    for (int i = 0; i < kPortalModules; ++i) if (o[(size_t)i] == m) return i;
+    return -1;
+}
+// Dispersion module: an all-pass chirp (src/dispersion.hpp). Frequency is the centre of the swept band, Width its span in
+// octaves (centre * 2^(-W/2) .. centre * 2^(+W/2), clamped to 40 Hz .. 0.45 fs); Length is the chirp time from the first
+// to the last arriving edge of the band (capped by the section budget); Direction is where the pitch goes in time (Down:
+// the top of the band arrives first, Up: the bottom). Build-up puts the cascade inside the Echo feedback loop (each repeat
+// chirps once more); it only acts while Echo is on too.
+constexpr double kDispLengthMaxMs = 100.0;
+constexpr double kDispCentreMinHz = 100.0, kDispCentreMaxHz = 8000.0;
+constexpr double kDispWidthMinOct = 0.5, kDispWidthMaxOct = 6.0;
+enum class DispersionDirection : int { Down = 0, Up = 1 };
+struct DispersionParams {
+    bool enabled = false;
+    double lengthMs = 15.0;    // 0..kDispLengthMaxMs; 0 = transparent (bit for bit as without the module)
+    double centreHz = 1000.0;  // 100..8000, log scale
+    double widthOct = 3.0;     // 0.5..6
+    DispersionDirection direction = DispersionDirection::Down;
+    bool buildUp = false;
+};
+inline bool operator==(const DispersionParams& a, const DispersionParams& b) {
+    return a.enabled == b.enabled && a.lengthMs == b.lengthMs && a.centreHz == b.centreHz && a.widthOct == b.widthOct
+        && a.direction == b.direction && a.buildUp == b.buildUp;
+}
+inline bool operator!=(const DispersionParams& a, const DispersionParams& b) { return !(a == b); }
+inline const char* dispersionDirectionName(DispersionDirection d) { return d == DispersionDirection::Up ? "up" : "down"; }
+// R061-D1 test scenes (never released): `kind=dispersive disp=<amount 0..1> dispHz=<corner> dispDir=` was an Echo with the
+// cascade in its loop sweeping 3 octaves that END at the corner (Down: corner..corner*8, Up: corner/8..corner), 30 ms at
+// amount 1. Same sound in the module model: Echo on, Dispersion on, Build-up on, Width 3, Length 30 * amount and the
+// centre 1.5 octaves above (Down) / below (Up) the corner (clamped to the Frequency range).
+inline DispersionParams dispersionFromD1(double amount, double cornerHz, DispersionDirection dir) {
+    DispersionParams d;
+    d.enabled = true;
+    d.buildUp = true;
+    d.widthOct = 3.0;
+    d.direction = dir;
+    const double a = std::isfinite(amount) ? std::min(std::max(amount, 0.0), 1.0) : 0.5;
+    d.lengthMs = 30.0 * a;
+    const double fc = std::isfinite(cornerHz) ? std::min(std::max(cornerHz, 100.0), 8000.0) : 1000.0;
+    const double c = dir == DispersionDirection::Up ? fc / 2.8284271247461903 : fc * 2.8284271247461903;
+    d.centreHz = std::min(std::max(c, kDispCentreMinHz), kDispCentreMaxHz);
+    return d;
+}
 enum class EchoDelayMode : int { Distance = 0, Time = 1 };
 struct EchoPortalParams {
+    bool enabled = true;      // 0.6.1 FX portal: Echo off = no delay, repeats, taps, diffusion, damping or wind at all
     EchoDelayMode delayMode = EchoDelayMode::Distance;
     double delayMs = 70.0;    // 0..1500; Time: the echo time itself (>= 20 ms), Distance: virtual depth on top of the travel time
     double feedback = 0.34;   // 0..0.85
@@ -223,27 +297,29 @@ struct EchoPortalParams {
     double diffusion = 0.60, damping = 0.58, spread = 0.65, modDepth = 0.20;  // 0..1
 };
 inline bool operator==(const EchoPortalParams& a, const EchoPortalParams& b) {
-    return a.delayMode == b.delayMode && a.delayMs == b.delayMs && a.feedback == b.feedback && a.taps == b.taps && a.diffusion == b.diffusion
+    return a.enabled == b.enabled && a.delayMode == b.delayMode && a.delayMs == b.delayMs && a.feedback == b.feedback && a.taps == b.taps && a.diffusion == b.diffusion
         && a.damping == b.damping && a.spread == b.spread && a.modDepth == b.modDepth;
 }
 inline bool operator!=(const EchoPortalParams& a, const EchoPortalParams& b) { return !(a == b); }
 struct Portal {
     int id = 1;                       // >= 1, unique within the scene
-    std::string name = "Echo portal";  // <= 64 bytes, single line
-    PortalType type = PortalType::Echo;
+    std::string name = "Echo portal";  // <= 64 bytes, single line (new portals from the editor are named "FX portal")
     bool enabled = true;
     Vec3 pos{0.0, 0.0, 2.0};          // centre of the aperture; x, y in [-200, 200], z in [0, 30]
     double azimuthDeg = -90.0;        // facing direction (aperture normal), counter-clockwise from +x
     double widthM = 8.0;              // 0.5..40
     double levelDb = -3.0;            // -36..12
     EchoPortalParams echo;
+    DispersionParams disp;
+    PortalOrder order = kDefaultPortalOrder;  // processing order of the modules
 };
 inline bool operator==(const Portal& a, const Portal& b) {
-    return a.id == b.id && a.name == b.name && a.type == b.type && a.enabled == b.enabled && a.pos.x == b.pos.x && a.pos.y == b.pos.y
-        && a.pos.z == b.pos.z && a.azimuthDeg == b.azimuthDeg && a.widthM == b.widthM && a.levelDb == b.levelDb && a.echo == b.echo;
+    return a.id == b.id && a.name == b.name && a.enabled == b.enabled && a.pos.x == b.pos.x && a.pos.y == b.pos.y
+        && a.pos.z == b.pos.z && a.azimuthDeg == b.azimuthDeg && a.widthM == b.widthM && a.levelDb == b.levelDb && a.echo == b.echo && a.disp == b.disp && a.order == b.order;
 }
 inline bool operator!=(const Portal& a, const Portal& b) { return !(a == b); }
-inline const char* portalTypeName(PortalType t) { return t == PortalType::Echo ? "echo" : "echo"; }
+// A portal written exactly like in 0.6.0 (no module keys): Echo on, Dispersion untouched, default order.
+inline bool portalIsPlainEcho(const Portal& p) { return p.echo.enabled && p.disp == DispersionParams{} && p.order == kDefaultPortalOrder; }
 inline const char* echoDelayModeName(EchoDelayMode m) { return m == EchoDelayMode::Time ? "time" : "distance"; }
 inline double wrapPortalAzimuth(double a) {  // (-180, 180]
     a = std::remainder(a, 360.0);
@@ -350,7 +426,6 @@ inline void sanitizePortals(std::vector<Portal>& portals) {
     for (Portal p : portals) {
         if (keep.size() >= (size_t)kMaxPortals) break;
         if (!std::isfinite(p.pos.x) || !std::isfinite(p.pos.y) || !std::isfinite(p.pos.z) || !std::isfinite(p.azimuthDeg)) continue;
-        p.type = PortalType::Echo;
         p.name = sanitizePortalName(p.name);
         p.pos = {std::min(std::max(p.pos.x, -200.0), 200.0), std::min(std::max(p.pos.y, -200.0), 200.0), std::min(std::max(p.pos.z, 0.0), 30.0)};
         p.azimuthDeg = wrapPortalAzimuth(p.azimuthDeg);
@@ -365,6 +440,14 @@ inline void sanitizePortals(std::vector<Portal>& portals) {
         e.damping = clampTo(e.damping, 0.0, 1.0, 0.58);
         e.spread = clampTo(e.spread, 0.0, 1.0, 0.65);
         e.modDepth = clampTo(e.modDepth, 0.0, 1.0, 0.20);
+        DispersionParams& d = p.disp;
+        d.lengthMs = clampTo(d.lengthMs, 0.0, kDispLengthMaxMs, 15.0);
+        d.centreHz = clampTo(d.centreHz, kDispCentreMinHz, kDispCentreMaxHz, 1000.0);
+        d.widthOct = clampTo(d.widthOct, kDispWidthMinOct, kDispWidthMaxOct, 3.0);
+        if (d.direction != DispersionDirection::Down && d.direction != DispersionDirection::Up) d.direction = DispersionDirection::Down;
+        std::vector<int> ids;
+        for (PortalModule m : p.order) ids.push_back((int)m);
+        p.order = sanitizePortalOrder(ids);
         keep.push_back(std::move(p));
     }
     int maxId = 0;
@@ -529,6 +612,9 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
                     p.id = (id >= 1 && id < 1000000000) ? (int)id : 0;
                     p.name = name;
                     std::string kv;
+                    // R061-D1 keys (kind=dispersive disp= dispHz=) map onto the modules after the line; new keys win
+                    bool d1Kind = false, gotDispOn = false, gotLen = false, gotCentre = false, gotWidth = false, gotBuild = false, gotEcho = false;
+                    double d1Amount = 0.5, d1Corner = 1000.0;
                     while (meta >> kv) {
                         while (!kv.empty() && (kv.back() == '\r' || kv.back() == '\n')) kv.pop_back();
                         const size_t eq = kv.find('=');
@@ -537,6 +623,20 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
                         if (key == "delayMode") {
                             if (val == "distance") p.echo.delayMode = EchoDelayMode::Distance;
                             else if (val == "time") p.echo.delayMode = EchoDelayMode::Time;
+                            continue;
+                        }
+                        if (key == "kind") { d1Kind = val == "dispersive"; continue; }  // R061-D1 test scenes only
+                        if (key == "dispDir") {  // same meaning in D1 and in the module model
+                            if (val == "down") p.disp.direction = DispersionDirection::Down;
+                            else if (val == "up") p.disp.direction = DispersionDirection::Up;
+                            continue;
+                        }
+                        if (key == "order") {  // comma-separated module ids; unknown / missing ones are sanitised
+                            std::vector<int> ids;
+                            std::stringstream os(val);
+                            std::string tok;
+                            while (std::getline(os, tok, ',')) { PortalModule m; if (portalModuleFromName(tok, m)) ids.push_back((int)m); }
+                            p.order = sanitizePortalOrder(ids);
                             continue;
                         }
                         double v = 0.0;
@@ -555,6 +655,23 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
                         else if (key == "damping") p.echo.damping = v;
                         else if (key == "spread") p.echo.spread = v;
                         else if (key == "modDepth") p.echo.modDepth = v;
+                        else if (key == "echoOn") { p.echo.enabled = v != 0.0; gotEcho = true; }
+                        else if (key == "dispOn") { p.disp.enabled = v != 0.0; gotDispOn = true; }
+                        else if (key == "dispLen") { p.disp.lengthMs = v; gotLen = true; }
+                        else if (key == "dispCentre") { p.disp.centreHz = v; gotCentre = true; }
+                        else if (key == "dispWidth") { p.disp.widthOct = v; gotWidth = true; }
+                        else if (key == "dispBuild") { p.disp.buildUp = v != 0.0; gotBuild = true; }
+                        else if (key == "disp") d1Amount = v;
+                        else if (key == "dispHz") d1Corner = v;
+                    }
+                    if (d1Kind) {  // D1 Dispersive = Echo + Dispersion in the loop (Build-up), 3 octaves ending at the corner
+                        const DispersionParams d = dispersionFromD1(d1Amount, d1Corner, p.disp.direction);
+                        if (!gotEcho) p.echo.enabled = true;
+                        if (!gotDispOn) p.disp.enabled = d.enabled;
+                        if (!gotLen) p.disp.lengthMs = d.lengthMs;
+                        if (!gotCentre) p.disp.centreHz = d.centreHz;
+                        if (!gotWidth) p.disp.widthOct = d.widthOct;
+                        if (!gotBuild) p.disp.buildUp = d.buildUp;
                     }
                     s.portals.push_back(std::move(p));
                 }
@@ -971,11 +1088,20 @@ inline std::string serializeScene(const Scene& s,int significantDigits=6,int coo
     if (!s.portals.empty()) {  // nothing at all is written without portals (older scene text stays byte-identical)
         const std::streamsize keepPrecision = o.precision(std::numeric_limits<double>::max_digits10);
         for (const Portal& p : s.portals) {
-            o << "#@verbroom-editor-v2 portal " << p.id << ' ' << portalTypeName(p.type) << ' ' << std::quoted(sanitizePortalName(p.name))
+            // The type token stays `echo` for every portal (older builds drop unknown types); only a portal that is not a plain
+            // Echo adds the module keys (all of them, so the line alone describes the chain).
+            o << "#@verbroom-editor-v2 portal " << p.id << " echo " << std::quoted(sanitizePortalName(p.name))
               << " enabled=" << (p.enabled ? 1 : 0) << " x=" << p.pos.x << " y=" << p.pos.y << " z=" << p.pos.z << " az=" << p.azimuthDeg
               << " width=" << p.widthM << " level=" << p.levelDb << " delayMode=" << echoDelayModeName(p.echo.delayMode)
               << " delayMs=" << p.echo.delayMs << " feedback=" << p.echo.feedback << " taps=" << p.echo.taps << " diffusion=" << p.echo.diffusion
-              << " damping=" << p.echo.damping << " spread=" << p.echo.spread << " modDepth=" << p.echo.modDepth << "\n";
+              << " damping=" << p.echo.damping << " spread=" << p.echo.spread << " modDepth=" << p.echo.modDepth;
+            if (!portalIsPlainEcho(p)) {
+                o << " echoOn=" << (p.echo.enabled ? 1 : 0) << " dispOn=" << (p.disp.enabled ? 1 : 0) << " dispLen=" << p.disp.lengthMs
+                  << " dispCentre=" << p.disp.centreHz << " dispWidth=" << p.disp.widthOct << " dispDir=" << dispersionDirectionName(p.disp.direction)
+                  << " dispBuild=" << (p.disp.buildUp ? 1 : 0) << " order=";
+                for (int k = 0; k < kPortalModules; ++k) o << (k ? "," : "") << portalModuleName(p.order[(size_t)k]);
+            }
+            o << "\n";
         }
         o.precision(keepPrecision);
     }

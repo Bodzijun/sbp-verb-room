@@ -630,7 +630,6 @@ inline BuiltinRoom forestRoom(bool dense) {
         verb::Portal p;
         p.id = id;
         p.name = name;
-        p.type = verb::PortalType::Echo;
         p.enabled = true;
         p.pos = pos;
         p.azimuthDeg = az;

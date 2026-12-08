@@ -77,6 +77,16 @@ struct PortalLevelDelta {
     int id = 0;
     double db = 0.0;
 };
+// 0.6.1 FX portal diagnostics (tests): which paths and cascades of one portal ran in the last control period and how many
+// samples (x groups x channels) each cascade position has processed since the portal's state was created.
+struct PortalFxProbe {
+    bool fx = false;            // the portal has FX state (Echo off or Dispersion on at some point)
+    bool echoLive = false, bypassLive = false;
+    int echoChainPos = -1;      // 0 pre (before Echo), 1 loop (Build-up), 2 post (after Echo)
+    int echoChainSections = 0, bypassChainSections = 0;
+    bool echoChainFading = false, bypassChainFading = false;
+    uint64_t preSamples = 0, loopSamples = 0, postSamples = 0, bypassSamples = 0;
+};
 
 // Only entries selected by points are read. An omitted point targets unity.
 struct DirectivityAmountOverlay {
@@ -172,6 +182,8 @@ public:
     bool directivityAmountAvailable(int point) const noexcept;
     // Audio thread only. Zero addresses all currently enabled portals.
     bool portalLevelAvailable(int id) const noexcept;
+    // Audio thread only (or between process() calls): FX portal state of portal `id`; false if unknown / inactive.
+    bool portalFxProbe(int id, PortalFxProbe& out) const noexcept;
 
     // Diagnostics (audio thread safe).
     int activeTaps() const;

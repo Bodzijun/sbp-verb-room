@@ -40,12 +40,17 @@
         "sceneSerial": "1",
         "capabilities": {
           "contractVersion": 1,
-          "pluginVersion": "0.6.0",
+          "pluginVersion": "0.6.1",
           "engine": {
             "erOrder": 1,
             "maxWallsForOrder": 128
           },
           "features": {
+            "portals.modules": {
+              "available": true,
+              "status": "available",
+              "note": "Preview: FX portal modules Echo and Dispersion, contract 1.4"
+            },
             "mode.physicalCreative": {
               "available": true,
               "status": "available"
@@ -282,7 +287,7 @@
               "status": "available"
             }
           },
-          "contractMinor": 3
+          "contractMinor": 4
         },
         "limits": {
           "maxWalls": 128,
