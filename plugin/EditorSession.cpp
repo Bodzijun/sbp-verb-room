@@ -31,7 +31,40 @@ size_t entryBytes(const std::vector<KeyChange>& c) {
 }
 }  // namespace
 
-EditorSession::EditorSession(VerbProcessor& p) : proc(p) {}
+// R062: Observes begin / end of the change gestures of the 33 Azimuth / Yaw parameters (opened by the WebView bindings or the native
+// sliders). An undo / redo / command that must write such a parameter then does not open a nested gesture on it.
+struct EditorSession::GestureWatch final : juce::AudioProcessorParameter::Listener {
+    struct Slot { std::string id; juce::AudioProcessorParameter* parameter = nullptr; std::atomic<int> open{0}; };
+    std::vector<std::unique_ptr<Slot>> slots;
+    explicit GestureWatch(VerbProcessor& p) {
+        for (int o = 0; o <= kListener; ++o) {
+            const juce::String id = paramId(o, 3);
+            if (auto* parameter = p.apvts.getParameter(id)) {
+                auto slot = std::make_unique<Slot>();
+                slot->id = id.toStdString();
+                slot->parameter = parameter;
+                parameter->addListener(this);
+                slots.push_back(std::move(slot));
+            }
+        }
+    }
+    ~GestureWatch() override { for (auto& s : slots) s->parameter->removeListener(this); }
+    void parameterValueChanged(int, float) override {}
+    void parameterGestureChanged(int index, bool starting) override {
+        for (auto& s : slots) {
+            if (s->parameter->getParameterIndex() != index) continue;
+            if (starting) ++s->open;
+            else if (s->open.load() > 0) --s->open;
+            return;
+        }
+    }
+    bool isOpen(const std::string& id) const {
+        for (const auto& s : slots) if (s->id == id) return s->open.load() > 0;
+        return false;
+    }
+};
+
+EditorSession::EditorSession(VerbProcessor& p) : proc(p) { gestureWatch = std::make_unique<GestureWatch>(p); }
 EditorSession::~EditorSession() = default;
 
 // ============================================================================================ result builders
@@ -126,6 +159,7 @@ std::string EditorSession::undoLabel() { syncEpoch(); return undoStack.empty() ?
 std::string EditorSession::redoLabel() { syncEpoch(); return redoStack.empty() ? std::string() : redoStack.back().label; }
 int EditorSession::undoDepth() { syncEpoch(); return (int)undoStack.size(); }
 int EditorSession::redoDepth() { syncEpoch(); return (int)redoStack.size(); }
+uint64_t EditorSession::lastUndoRevision() { syncEpoch(); return undoStack.empty() ? 0 : undoStack.back().revision; }
 size_t EditorSession::historyBytes() {
     syncEpoch();
     size_t n = 0;
@@ -145,7 +179,7 @@ bool EditorSession::applyChanges(const std::vector<KeyChange>& changes, bool use
     std::vector<Target> targets;
     targets.reserve(changes.size());
     for (const auto& c : changes) targets.push_back({c.key, useAfter ? &c.after : &c.before, c.acoustic});
-    fail = applyTargets(proc, targets);
+    fail = applyTargets(proc, targets, nullptr, [this](const std::string& id) { return gestureWatch && gestureWatch->isOpen(id); });
     return !fail.bad();
 }
 
@@ -172,12 +206,14 @@ void EditorSession::pushHistory(const std::string& label, const std::string& cke
         }
         e.changes.erase(std::remove_if(e.changes.begin(), e.changes.end(), [](const KeyChange& x) { return snapsEqual(x.before, x.after); }), e.changes.end());
         e.timeMs = t;
+        e.revision = proc.getRevision();
         e.bytes = entryBytes(e.changes);
         if (e.changes.empty()) undoStack.pop_back();  // moved back to where it began: nothing left to undo
         return;
     }
     HistoryEntry e;
     e.label = label; e.ckey = ckey; e.timeMs = t;
+    e.revision = proc.getRevision();
     e.bytes = entryBytes(changes) + label.capacity() + ckey.capacity();
     e.changes = std::move(changes);
     undoStack.push_back(std::move(e));
@@ -205,6 +241,7 @@ CommandResult EditorSession::stepHistory(bool undoDir, const juce::String& reque
     if (!applyChanges(entry.changes, !undoDir, f)) return error(requestId, f);
     ensureRevisionMoved(revBefore);
     from.pop_back();
+    if (!undoDir) entry.revision = proc.getRevision();
     to.push_back(entry);
     if (!undoDir) trimHistory();
     auto r = ok(requestId, "accepted", changedPaths(entry.changes), true, undoDir ? "undo" : "structuralChange");
@@ -324,7 +361,8 @@ CommandResult EditorSession::mutate(const Descriptor& d, const juce::var& payloa
         const Model before = readModel(proc);
         Model cand = before;
         juce::var details;
-        Fail f = d.mutate(payload, cand, Ctx{proc, before, &details});
+        auto isGestureOpen = [this](const std::string& id) { return gestureWatch && gestureWatch->isOpen(id); };
+        Fail f = d.mutate(payload, cand, Ctx{proc, before, &details, isGestureOpen});
         if (!f.bad()) f = normalizeAndValidate(cand, before);
         if (f.bad()) return error(requestId, f);
         auto changes = diffModels(before, cand);
@@ -359,9 +397,10 @@ CommandResult EditorSession::mutate(const Descriptor& d, const juce::var& payloa
     if (same != cmds.end()) *same = nc; else cmds.push_back(nc);
     Model cand = t.start;
     juce::var details;
+    auto isGestureOpen = [this](const std::string& id) { return gestureWatch && gestureWatch->isOpen(id); };
     for (const auto& c : cmds) {
         juce::var commandDetails;
-        Fail f = c.d->mutate(c.payload, cand, Ctx{proc, t.start, &commandDetails});
+        Fail f = c.d->mutate(c.payload, cand, Ctx{proc, t.start, &commandDetails, isGestureOpen});
         if (&c == &cmds[sameIndex]) details = commandDetails;
         if (f.bad()) return error(requestId, f);  // the transaction keeps its previous state
     }

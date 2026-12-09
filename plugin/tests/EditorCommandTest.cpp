@@ -2528,10 +2528,10 @@ static void testR061FxPortalCommands(Rig& r) {
         const auto caps = juce::JSON::parse(juce::String(verbweb::capabilityJson));
         const juce::var capSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Capabilities"})");
         std::string cwhy;
-        check(schemas.validate(capSchema, caps, "capabilities.schema.json", cwhy, "capabilities") && (int)caps.getProperty("contractMinor", {}) == 4
+        check(schemas.validate(capSchema, caps, "capabilities.schema.json", cwhy, "capabilities") && (int)caps.getProperty("contractMinor", {}) >= 4
                   && (bool)caps.getProperty("features", {}).getProperty("portals.modules", {}).getProperty("available", {})
                   && !caps.getProperty("features", {}).getDynamicObject()->hasProperty("portals.dispersive"),
-              "D4 capabilities: portals.modules available (portals.dispersive gone), contractMinor 4, schema-valid " + cwhy);
+              "D4 capabilities: portals.modules available (portals.dispersive gone), contractMinor >= 4, schema-valid " + cwhy);
     }
     while (s.canUndo()) s.undo();
     check(r.p.getPortals().empty() && modelEq(r.model(), m0), "D4 undoing everything returns the exact starting model");
@@ -2657,6 +2657,219 @@ static void testWave2Commands(Rig& r) {
     r.reset("W2 end");
 }
 
+struct R062GestureSpy final : juce::AudioProcessorParameter::Listener {
+    int begins = 0, ends = 0, changes = 0;
+    float lastNorm = -1.f;
+    void reset() { begins = ends = changes = 0; lastNorm = -1.f; }
+    void parameterValueChanged(int, float v) override { ++changes; lastNorm = v; }
+    void parameterGestureChanged(int, bool starting) override { if (starting) ++begins; else ++ends; }
+};
+
+static void testR062OrientationAzimuthUndo(Rig& r) {
+    std::printf("R062-A: Orientation resetAzimuth paired in C++ undo/redo, gestures, automation, source.remove, preset reload\n");
+    auto& s = r.session();
+    s.setRedoEnabled(true);
+    auto approx = [](double a, double b, double tol = 1e-4) { return std::fabs(a - b) <= tol; };
+    auto setRaw = [&](const char* id, float v) {
+        auto* p = r.p.apvts.getParameter(id);
+        p->setValueNotifyingHost(p->convertTo0to1(v));
+    };
+    auto getRaw = [&](const char* id) { return r.p.apvts.getRawParameterValue(id)->load(); };
+
+    // 0. Capabilities contract 1.5 + schema validation of resetAzimuth
+    {
+        const auto caps = juce::JSON::parse(juce::String(verbweb::capabilityJson));
+        const juce::var capSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Capabilities"})");
+        std::string cwhy;
+        check(schemas.validate(capSchema, caps, "capabilities.schema.json", cwhy, "capabilities")
+                  && (int)caps.getProperty("contractMinor", {}) == 5
+                  && (bool)caps.getProperty("features", {}).getProperty("orientation.resetAzimuth", {}).getProperty("available", {}),
+              "R062 capabilities: orientation.resetAzimuth available, contractMinor 5, schema-valid " + cwhy);
+        const juce::var cmdSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/PathsetFlags"})");
+        std::string why;
+        check(schemas.validate(cmdSchema, J(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":32,"resetAzimuth":true})"), "command.schema.json", why, "cmd"),
+              "R062 command schema accepts path.setFlags resetAzimuth:true " + why);
+        why.clear();
+        check(!schemas.validate(cmdSchema, J(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":32,"resetAzimuth":"yes"})"), "command.schema.json", why, "cmd"),
+              "R062 command schema rejects non-boolean resetAzimuth");
+    }
+
+    // 1. Source Look at with resetAzimuth: one undo step, standard host gesture, Undo/Redo restore both mode & Azimuth + legacy orientOffset
+    check(r.send(R"({"op":"source.add"})").ok, "R062 add second source");
+    check(r.send(R"({"op":"path.setFlags","object":0,"orientOffset":15})").ok, "R062 seed legacy orientOffset");
+    setRaw("s1az", 137.f);
+    check(approx(getRaw("s1az"), 137.0, 0.01), "R062 initial s1az = 137");
+    auto* s1az = r.p.apvts.getParameter("s1az");
+    R062GestureSpy spy;
+    s1az->addListener(&spy);
+
+    const int d0 = s.undoDepth();
+    auto resLook = r.send(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":1,"resetAzimuth":true})");
+    check(resLook.ok && s.undoDepth() == d0 + 1 && s.undoLabel() == "Orientation"
+              && r.p.getMovementPath(0).lookAt && r.p.getMovementPath(0).lookTarget == 1
+              && approx(r.p.getMovementPath(0).orientOffset, 0.0) && approx(getRaw("s1az"), 0.0, 0.01),
+          "R062 Look at + resetAzimuth zeroes s1az and orientOffset in one undo step");
+    check(spy.begins == 1 && spy.ends == 1 && spy.changes == 1, "R062 resetAzimuth emits one begin/change/end host gesture");
+
+    spy.reset();
+    check(s.undo().ok && !r.p.getMovementPath(0).lookAt && approx(r.p.getMovementPath(0).orientOffset, 15.0)
+              && approx(getRaw("s1az"), 137.0, 0.01),
+          "R062 Undo restores Manual mode, orientOffset 15 and s1az 137");
+    check(spy.begins == 1 && spy.ends == 1 && spy.changes == 1, "R062 Undo emits one begin/change/end host gesture");
+
+    spy.reset();
+    check(s.redo().ok && r.p.getMovementPath(0).lookAt && r.p.getMovementPath(0).lookTarget == 1
+              && approx(r.p.getMovementPath(0).orientOffset, 0.0) && approx(getRaw("s1az"), 0.0, 0.01),
+          "R062 Redo re-applies Look at and zeroes s1az again");
+    check(spy.begins == 1 && spy.ends == 1 && spy.changes == 1, "R062 Redo emits one begin/change/end host gesture");
+
+    // 2. Host automation playback does NOT create undo steps; manual Azimuth edit after orientation -> Undo/Redo does not corrupt stack
+    const int dAfterRedo = s.undoDepth();
+    setRaw("s1az", 30.f);
+    setRaw("s1az", -45.f);
+    check(s.undoDepth() == dAfterRedo && approx(getRaw("s1az"), -45.0, 0.01),
+          "R062 host automation / manual Azimuth edits do not push undo steps");
+    auto uAfterManual = s.undo();
+    check(uAfterManual.ok && uAfterManual.externalConflicts >= 1 && !r.p.getMovementPath(0).lookAt
+              && approx(getRaw("s1az"), 137.0, 0.01),
+          "R062 sequence orientation -> manual Azimuth -> Undo restores pre-orientation mode & Azimuth without corrupting stack");
+    check(s.redo().ok && r.p.getMovementPath(0).lookAt && approx(getRaw("s1az"), 0.0, 0.01),
+          "R062 Redo after manual-edit Undo still works cleanly");
+
+    // 3. No spurious gesture when Azimuth is already 0
+    check(s.undo().ok, "R062 unwind to Manual");
+    setRaw("s1az", 0.f);
+    spy.reset();
+    check(r.send(R"({"op":"path.setFlags","object":0,"orientMode":"along","resetAzimuth":true})").ok
+              && r.p.getMovementPath(0).orient && approx(getRaw("s1az"), 0.0, 0.01),
+          "R062 Along path with s1az already 0 succeeds");
+    check(spy.begins == 0 && spy.ends == 0, "R062 no spurious host gesture when s1az was already 0");
+    check(s.undo().ok && !r.p.getMovementPath(0).orient, "R062 undo Along path restores Manual");
+
+    // 4. User holds Azimuth knob (open gesture) at the moment of resetAzimuth: skip Azimuth/orientOffset reset (0.6.1 behaviour),
+    //    apply mode/target, Undo/Redo revert only the mode and never clobber the user's knob value or corrupt the stack.
+    check(r.send(R"({"op":"path.setFlags","object":0,"orientOffset":15})").ok, "R062 seed orientOffset before held-knob test");
+    setRaw("s1az", 80.f);
+    const int dHeldBefore = s.undoDepth();
+    s1az->beginChangeGesture();
+    spy.reset();
+    check(r.send(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":1,"resetAzimuth":true})").ok
+              && s.undoDepth() == dHeldBefore + 1
+              && r.p.getMovementPath(0).lookAt && r.p.getMovementPath(0).lookTarget == 1
+              && approx(r.p.getMovementPath(0).orientOffset, 15.0)
+              && approx(getRaw("s1az"), 80.0, 0.01),
+          "R062 held s1az gesture skips Azimuth and orientOffset reset while applying Look at");
+    check(spy.begins == 0 && spy.ends == 0 && spy.changes == 0,
+          "R062 held s1az gesture emits zero writes or gestures on s1az");
+    setRaw("s1az", 95.f);  // user moves knob while still holding it
+    s1az->endChangeGesture();
+    spy.reset();
+    check(s.undo().ok && !r.p.getMovementPath(0).lookAt && approx(r.p.getMovementPath(0).orientOffset, 15.0)
+              && approx(getRaw("s1az"), 95.0, 0.01)
+              && spy.begins == 0 && spy.ends == 0 && spy.changes == 0,
+          "R062 Undo after held-knob orientation step reverts only mode and keeps s1az untouched");
+    spy.reset();
+    check(s.redo().ok && r.p.getMovementPath(0).lookAt && r.p.getMovementPath(0).lookTarget == 1
+              && approx(r.p.getMovementPath(0).orientOffset, 15.0)
+              && approx(getRaw("s1az"), 95.0, 0.01)
+              && spy.begins == 0 && spy.ends == 0 && spy.changes == 0,
+          "R062 Redo after held-knob step re-applies only mode and keeps s1az untouched");
+    check(s.undo().ok && s.undoDepth() == dHeldBefore, "R062 undo stack intact after held-knob step");
+
+    // 4b. After knob is released, resetAzimuth works normally; if user later holds the knob during Undo, no nested gesture is opened.
+    spy.reset();
+    check(r.send(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":1,"resetAzimuth":true})").ok
+              && approx(getRaw("s1az"), 0.0, 0.01) && approx(r.p.getMovementPath(0).orientOffset, 0.0)
+              && spy.begins == 1 && spy.ends == 1 && spy.changes == 1,
+          "R062 after knob release, resetAzimuth zeroes s1az and orientOffset in one gesture");
+    s1az->beginChangeGesture();
+    spy.reset();
+    check(s.undo().ok && !r.p.getMovementPath(0).lookAt && approx(getRaw("s1az"), 95.0, 0.01)
+              && spy.begins == 0 && spy.ends == 0 && spy.changes == 1,
+          "R062 Undo while user holds s1az knob avoids nested begin/end gesture");
+    s1az->endChangeGesture();
+    check(s.undo().ok, "R062 unwind orientOffset seed");
+    s1az->removeListener(&spy);
+
+    // 5. Listener Yaw (laz) with Along path and Look at
+    auto* laz = r.p.apvts.getParameter("laz");
+    R062GestureSpy lspy;
+    laz->addListener(&lspy);
+    setRaw("laz", -60.f);
+    lspy.reset();
+    check(r.send(R"({"op":"path.setFlags","object":32,"orientMode":"along","resetAzimuth":true})").ok
+              && r.p.getMovementPath(verbp::kListener).orient && approx(getRaw("laz"), 0.0, 0.01)
+              && lspy.begins == 1 && lspy.ends == 1,
+          "R062 listener Along path + resetAzimuth zeroes laz in one gesture");
+    lspy.reset();
+    check(s.undo().ok && !r.p.getMovementPath(verbp::kListener).orient && approx(getRaw("laz"), -60.0, 0.01)
+              && lspy.begins == 1 && lspy.ends == 1,
+          "R062 listener Undo restores Manual and laz -60");
+    lspy.reset();
+    check(s.redo().ok && r.p.getMovementPath(verbp::kListener).orient && approx(getRaw("laz"), 0.0, 0.01)
+              && lspy.begins == 1 && lspy.ends == 1,
+          "R062 listener Redo re-zeroes laz");
+    check(s.undo().ok && approx(getRaw("laz"), -60.0, 0.01), "R062 unwind listener step");
+    // 5b. Listener Yaw held gesture skips reset and Undo reverts only mode
+    laz->beginChangeGesture();
+    lspy.reset();
+    check(r.send(R"({"op":"path.setFlags","object":32,"orientMode":"along","resetAzimuth":true})").ok
+              && r.p.getMovementPath(verbp::kListener).orient && approx(getRaw("laz"), -60.0, 0.01)
+              && lspy.begins == 0 && lspy.ends == 0 && lspy.changes == 0,
+          "R062 held laz gesture skips Yaw reset while applying Along path");
+    laz->endChangeGesture();
+    lspy.reset();
+    check(s.undo().ok && !r.p.getMovementPath(verbp::kListener).orient && approx(getRaw("laz"), -60.0, 0.01)
+              && lspy.begins == 0 && lspy.ends == 0 && lspy.changes == 0,
+          "R062 listener Undo after held laz gesture reverts only mode");
+    laz->removeListener(&lspy);
+
+    // 6. Undo after source.remove / source renumbering
+    setRaw("s1az", 40.f);
+    setRaw("s2az", 120.f);
+    check(r.send(R"({"op":"path.setFlags","object":1,"orientMode":"lookAt","lookTarget":32,"resetAzimuth":true})").ok
+              && r.p.getMovementPath(1).lookAt && approx(getRaw("s2az"), 0.0, 0.01),
+          "R062 source 2 enters Look at Listener and zeroes s2az");
+    check(r.send(R"({"op":"source.remove","index":0})").ok && r.p.getSources().size() == 1
+              && r.p.getMovementPath(0).lookAt && approx(getRaw("s1az"), 0.0, 0.01),
+          "R062 source.remove(0) shifts source 2 (Look at, az=0) into slot 0");
+    check(s.undo().ok && r.p.getSources().size() == 2 && approx(getRaw("s1az"), 40.0, 0.01)
+              && r.p.getMovementPath(1).lookAt && approx(getRaw("s2az"), 0.0, 0.01),
+          "R062 first Undo restores removed source 1 (s1az=40) and keeps source 2 in Look at (s2az=0)");
+    check(s.undo().ok && !r.p.getMovementPath(1).lookAt && approx(getRaw("s2az"), 120.0, 0.01)
+              && approx(getRaw("s1az"), 40.0, 0.01),
+          "R062 second Undo after source.remove restores source 2 Manual and s2az=120");
+
+    // 7. Reject invalid resetAzimuth type
+    r.validateCommands = false;
+    auto bad = r.send(R"({"op":"path.setFlags","object":0,"orientMode":"along","resetAzimuth":1})");
+    r.validateCommands = true;
+    check(!bad.ok && bad.code == "invalid" && bad.field == "resetAzimuth", "R062 rejects non-boolean resetAzimuth");
+
+    // 8. Preset & project-state reload preserves Look at + non-zero Azimuth (never resets on load)
+    check(waitReady(r.p, 30), "R062 engine settled before preset save");
+    check(r.send(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":1,"orientOffset":15,"resetAzimuth":false})").ok,
+          "R062 set Look at + orientOffset 15 without reset");
+    setRaw("s1az", 50.f);
+    const juce::String preset = r.p.getRoomPresetText();
+    check(preset.isNotEmpty(), "R062 getRoomPresetText succeeded");
+    juce::MemoryBlock state;
+    r.p.getStateInformation(state);
+    setRaw("s1az", 10.f);
+    check(r.send(R"({"op":"path.setFlags","object":0,"orientMode":"manual","orientOffset":0})").ok, "R062 clear before reload");
+    juce::String loadErr;
+    check(r.p.loadRoomPresetText(preset, loadErr) && waitReady(r.p, 30), "R062 .verbroom preset reloaded");
+    check(r.p.getMovementPath(0).lookAt && r.p.getMovementPath(0).lookTarget == 1
+              && approx(r.p.getMovementPath(0).orientOffset, 15.0) && approx(getRaw("s1az"), 50.0, 0.01),
+          "R062 .verbroom reload keeps Look at, orientOffset 15 and s1az 50");
+    setRaw("s1az", -15.f);
+    r.p.setStateInformation(state.getData(), (int)state.getSize());
+    check(waitReady(r.p, 30) && r.p.getMovementPath(0).lookAt && approx(getRaw("s1az"), 50.0, 0.01),
+          "R062 project-state reload keeps Look at and s1az 50");
+
+    r.reset("R062-A end");
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI init;
@@ -2713,6 +2926,7 @@ int main() {
         timed("0.6 P2 echo portals", testP2PortalCommands);
         timed("0.6.1 R061-D4 FX portal modules", testR061FxPortalCommands);
         timed("W2 0.5.2 Decca/AB, clutter material, A/B compare", testWave2Commands);
+        timed("0.6.2 R062-A orientation resetAzimuth undo", testR062OrientationAzimuthUndo);
     } catch (const std::exception& e) { std::printf("  [FAIL] unexpected exception: %s\n", e.what()); ++fails; }
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::printf("\neditor_commands: %d PASS, %d FAIL, %.1f s\n", passes, fails, sec);

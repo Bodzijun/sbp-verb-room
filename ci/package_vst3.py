@@ -88,7 +88,7 @@ def main():
             "   A synthetic example is in tools/examples/example_directivity.csv.\n"
             "   See tools/VerbDirConverter.md for requirements and steps.\n"
             "Requirements: Windows 10/11 64-bit with AVX2/FMA.\n"
-            "The web interface requires the Microsoft WebView2 Runtime. Without it the classic interface opens.\n"
+            "No Visual C++ Redistributable is needed. WebView2 Runtime is required for the new interface; without it the classic editor opens.\n"
             "To use the classic interface: open Theme -> Classic UI or set VERB_UI=classic.\n"
         )
         archive = output / f"{name}.zip"

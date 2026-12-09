@@ -13,6 +13,7 @@
 
 #include "EditorSession.h"
 #include "InputOrder.h"
+#include "bake_pool.hpp"
 #include "tail.hpp"
 #include "PluginEditor.h"
 #if JUCE_WINDOWS
@@ -473,7 +474,7 @@ void VerbProcessor::processorLayoutsChanged() {
         if (changed & (1u << bus)) stemPeaks[(size_t)bus].store(0.f, std::memory_order_relaxed);
         for (auto& peak : stemChannelPeaks[(size_t)bus]) peak.store(0.f, std::memory_order_relaxed);
     }
-    if (changed) rebuild();
+    if (changed) requestStemRoutingUpdate();
 }
 
 void VerbProcessor::prepareToPlay(double sr, int block) {
@@ -2496,6 +2497,45 @@ void VerbProcessor::rebuild() {
     queueScene(t, n, false, true, true, edits);
 }
 
+void VerbProcessor::requestStemRoutingUpdate() {
+    bool hasPending = false;
+    {
+        juce::ScopedLock rl(reqLock);
+        hasPending = hasReq;
+    }
+    std::vector<verbp::SourceCfg> cfgSnap;
+    bool roomPending = false;
+    {
+        juce::ScopedLock dl(dispLock);
+        roomPending = roomLoadPendingLocked();
+        if (!roomPending) cfgSnap = srcCfg;
+    }
+    bool canFast = false;
+    const int mainOut = std::max(1, getMainBusNumOutputChannels());
+    if (!hasPending && !roomPending && builtForHostCh.load() == mainOut && builtSr.load() > 0.0) {
+        juce::SpinLock::ScopedLockType el(engineLock);
+        if (bundle && bundle->engine && bundle->cfg.size() == cfgSnap.size()) {
+            canFast = true;
+            for (size_t i = 0; i < cfgSnap.size(); ++i) {
+                const auto& a = bundle->cfg[i];
+                const auto& b = cfgSnap[i];
+                if (a.format != b.format || a.channels != b.channels || a.sum != b.sum || a.firstIn != b.firstIn) {
+                    canFast = false;
+                    break;
+                }
+            }
+        }
+    }
+    if (!canFast) {
+        rebuild();
+        return;
+    }
+    stemRoutingDirty.store(true, std::memory_order_release);
+    int expected = 2;
+    state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel);
+    wake.signal();
+}
+
 void VerbProcessor::setParamValue(const juce::String& id, double v) {
     if (auto* p = apvts.getParameter(id)) p->setValueNotifyingHost(p->convertTo0to1((float)v));
 }
@@ -2841,7 +2881,7 @@ void VerbProcessor::setSourceStem(int index, int stem) {
         source.stem = stem;
         ++structRevision;
     }
-    if (routingChanged) rebuild();
+    if (routingChanged) requestStemRoutingUpdate();
     updateHostDisplay(juce::AudioProcessor::ChangeDetails().withNonParameterStateChanged(true));
 }
 
@@ -3795,6 +3835,7 @@ void VerbProcessor::publishWebDiagnostics() {
 
 // ---------- loader thread ----------
 void VerbProcessor::run() {
+    verb::BakePool::lowerCurrentThread(false);
     double appliedAbsorption = -1.;
     double observedScale = -1., observedSize=-1.;
     uint64_t observedEpoch = 0;
@@ -3855,6 +3896,77 @@ void VerbProcessor::run() {
             if (!pending) {
                 verb::scaleRoomGeometry(ps, sizeParam->load() * .01);  // the engine room is scaled by Size
                 bundle->engine->setPortals(ps.portals);
+            }
+        }
+        if (bundle && stemRoutingDirty.exchange(false, std::memory_order_acq_rel)) {
+            bool scenePendingNow = false;
+            { juce::ScopedLock rl(reqLock); scenePendingNow = hasReq; }
+            if (!scenePendingNow) {
+                std::vector<verbp::SourceCfg> cfg;
+                bool roomPending = false;
+                {
+                    juce::ScopedLock dl(dispLock);
+                    roomPending = roomLoadPendingLocked();
+                    if (!roomPending) cfg = srcCfg;
+                }
+                const int mainOut = std::max(1, getMainBusNumOutputChannels());
+                bool matches = !roomPending && builtForHostCh.load() == mainOut && bundle->cfg.size() == cfg.size();
+                for (size_t i = 0; matches && i < cfg.size(); ++i) {
+                    const auto& a = bundle->cfg[i];
+                    const auto& b = cfg[i];
+                    if (a.format != b.format || a.channels != b.channels || a.sum != b.sum || a.firstIn != b.firstIn)
+                        matches = false;
+                }
+                if (matches) {
+                    const auto stemMask = getStemBusMask();
+                    int newGroups = 1;
+                    std::array<int, kStemBusCount> busGroup{};
+                    std::array<int, kStemBusCount> newGroupBus{};
+                    for (int bus = 1; bus < kStemBusCount; ++bus) {
+                        if (!(stemMask & (1u << bus))) continue;
+                        busGroup[(size_t)bus] = newGroups;
+                        newGroupBus[(size_t)newGroups++] = bus;
+                    }
+                    std::vector<int> newSourceGroup;
+                    newSourceGroup.reserve(cfg.size());
+                    for (const auto& source : cfg)
+                        newSourceGroup.push_back(busGroup[(size_t)source.stem]);
+                    std::vector<int> newPointGroups;
+                    if (newGroups > 1) {
+                        newPointGroups.reserve(bundle->points.size());
+                        for (const auto& point : bundle->points)
+                            newPointGroups.push_back(newSourceGroup[(size_t)point.source]);
+                    }
+                    const bool changed = (newGroups != bundle->engine->numGroups())
+                        || (newGroupBus != bundle->groupBus)
+                        || (newSourceGroup != bundle->sourceGroup);
+                    if (changed) {
+                        auto upd = bundle->engine->prepareGroupRouting(newGroups, newPointGroups, newGroupBus, bundle->groupBus);
+                        if (upd) {
+                            std::vector<std::vector<float>> nextOut((size_t)(newGroups * bundle->R), std::vector<float>((size_t)bundle->maxBlock, 0.f));
+                            std::vector<std::vector<float>> nextLfe((size_t)newGroups, std::vector<float>((size_t)bundle->maxBlock, 0.f));
+                            std::vector<verbp::SourceCfg> nextCfg = cfg;
+                            bundle->engine->commitGroupRouting(upd, [&](const std::function<void()>& applyEngine) {
+                                juce::SpinLock::ScopedLockType el(engineLock);
+                                applyEngine();
+                                bundle->groupBus = newGroupBus;
+                                bundle->sourceGroup.swap(newSourceGroup);
+                                bundle->out.swap(nextOut);
+                                bundle->lfe.swap(nextLfe);
+                                bundle->cfg.swap(nextCfg);
+                                ++stemRoutingRevision;
+                            });
+                        }
+                    }
+                    bool moreWork = stemRoutingDirty.load(std::memory_order_acquire);
+                    if (!moreWork) { juce::ScopedLock rl(reqLock); moreWork = hasReq; }
+                    if (!moreWork) {
+                        int expected = 1;
+                        state.compare_exchange_strong(expected, 2, std::memory_order_acq_rel);
+                    }
+                } else if (!roomPending) {
+                    rebuild();
+                }
             }
         }
         const double scale = absorptionParam->load();
@@ -4175,7 +4287,9 @@ void VerbProcessor::run() {
                          juce::String((int)points.size()) + " point(s), output " + ln + " (" + juce::String((int)es.receivers.size()) + " ch)" +
                          (ec.sharedTail ? ", shared late field" : "");
             }
-            state = reqSerial.load() == myRequest ? 2 : 1;  // a newer request is already waiting: not ready yet
+            const bool pendingRouting = stemRoutingDirty.load(std::memory_order_acquire);
+            state = (reqSerial.load() == myRequest && !pendingRouting) ? 2 : 1;  // a newer request is already waiting: not ready yet
+            if (pendingRouting) wake.signal();
         } catch (const std::exception& ex) {
             if(threadShouldExit() || reqSerial.load()!=myRequest)continue;
             juce::ScopedLock l(dispLock);

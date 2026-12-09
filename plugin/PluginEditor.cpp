@@ -1685,13 +1685,26 @@ void VerbEditor::editSurface(std::function<void(verb::Material&)> fn) {
 }
 
 void VerbEditor::pushUndo() {
-    undoStack.push_back(proc.getDisplayScene());
+    undoStack.push_back({proc.getDisplayScene(), proc.getRevision()});
     if (undoStack.size() > 60) undoStack.erase(undoStack.begin());
 }
 
 void VerbEditor::undo() {
+    auto& session = proc.getEditorSession();
+    if (session.canUndo() && (undoStack.empty() || session.lastUndoRevision() > undoStack.back().revision)) {
+        if (session.undo().ok) {
+            const auto sc = proc.getDisplayScene();
+            selWalls.erase(std::remove_if(selWalls.begin(), selWalls.end(), [&](int i) { return i >= (int)sc.walls.size(); }), selWalls.end());
+            if ((selKind == SelKind::Wall && selWall >= (int)sc.walls.size()) || (selKind == SelKind::FloorZone && selWall >= (int)sc.floorZones.size()) ||
+                (selKind == SelKind::CeilZone && selWall >= (int)sc.ceilZones.size())) { selKind = SelKind::Object; selWall = -1; }
+            refreshSurface();
+            syncClassicPathControls();
+            repaint();
+        }
+        return;
+    }
     if (undoStack.empty()) return;
-    verb::Scene snap = undoStack.back();
+    verb::Scene snap = std::move(undoStack.back().scene);
     undoStack.pop_back();
     proc.editScene([snap](verb::Scene& s) { const auto layers = s.layerModes; s = snap; s.layerModes = layers; });  // view masks are not part of undo
     selWalls.erase(std::remove_if(selWalls.begin(), selWalls.end(), [&](int i) { return i >= (int)snap.walls.size(); }), selWalls.end());

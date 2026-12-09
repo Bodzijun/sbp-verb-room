@@ -128,6 +128,12 @@ set_tests_properties(wave2_052 PROPERTIES
 add_test(NAME fx_portal_modules_plugin COMMAND VerbPluginTest)
 set_tests_properties(fx_portal_modules_plugin PROPERTIES
     ENVIRONMENT "VERB_ONLY_R061_FX=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
+add_test(NAME r062_orientation_undo COMMAND VerbPluginTest)
+set_tests_properties(r062_orientation_undo PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R062_UNDO=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
+add_test(NAME r062b_transitions COMMAND VerbPluginTest)
+set_tests_properties(r062b_transitions PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R062B=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 360)
 add_test(NAME vsl_hall_presets COMMAND VerbPluginTest)
 set_tests_properties(vsl_hall_presets PROPERTIES
     ENVIRONMENT "VERB_VSL_HALL_ONLY=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 360)

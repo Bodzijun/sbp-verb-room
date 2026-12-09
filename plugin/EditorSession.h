@@ -8,6 +8,7 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -56,6 +57,7 @@ public:
     std::string redoLabel();
     int undoDepth();
     int redoDepth();
+    uint64_t lastUndoRevision();
     size_t historyBytes();  // estimate of the memory held by the history
     uint64_t revision();    // = the processor's structural revision (bumped by every accepted change, also by the native editor)
     // `history.redo` over JSON is `unsupported` (contract capability history.redo = false) until this is switched on.
@@ -85,6 +87,7 @@ private:
     struct HistoryEntry {
         std::string label, ckey;
         double timeMs = 0;
+        uint64_t revision = 0;
         std::vector<KeyChange> changes;
         size_t bytes = 0;
     };
@@ -141,6 +144,8 @@ private:
     juce::var viewStateVar;
     std::string viewStateText;
     friend struct EditorSessionAccess;
+    struct GestureWatch;  // R062: which Azimuth / Yaw parameters have an open change gesture (the user holds the knob)
+    std::unique_ptr<GestureWatch> gestureWatch;
 };
 
 }  // namespace verbp

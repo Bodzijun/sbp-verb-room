@@ -196,6 +196,7 @@ static int testVslHallSuite();
 #include "R040Test.h"
 #include "Wave2_052Test.h"
 #include "R061FxPortalTest.h"
+#include "R062BTransitionTest.h"
 
 static int testMotionTailPlugin() {
     using State = verb::Engine::MotionTailState;
@@ -450,6 +451,91 @@ static int testMotionTailPlugin() {
     return fails == before ? 0 : 1;
 }
 
+static int testR062NativeEditorUndo() {
+    std::printf("R062-A: Native editor (VerbEditor) Undo restores Azimuth / Yaw after WebView orientation step\n");
+    const int before = fails;
+    auto pStorage = std::make_unique<VerbProcessor>();
+    auto& p = *pStorage;
+    p.setPlayConfigDetails(4, 2, 48000, 256);
+    p.prepareToPlay(48000, 256);
+    check(waitReady(p, 60), "R062 native: built-in room ready");
+    auto& session = p.getEditorSession();
+    check(session.run(juce::JSON::parse(R"({"op":"source.add"})")).ok, "R062 native: add second source");
+    setP(p, "s1az", 137.0);
+    setP(p, "laz", -45.0);
+    check(std::fabs(p.apvts.getRawParameterValue("s1az")->load() - 137.f) < 0.05f
+              && std::fabs(p.apvts.getRawParameterValue("laz")->load() - (-45.f)) < 0.05f,
+          "R062 native: initial s1az=137 and laz=-45");
+
+    // Orientation changes executed on the processor session (as WebView does, with resetAzimuth: true)
+    check(session.run(juce::JSON::parse(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":1,"resetAzimuth":true})")).ok,
+          "R062 native: source 1 Look at + resetAzimuth");
+    check(session.run(juce::JSON::parse(R"({"op":"path.setFlags","object":32,"orientMode":"along","resetAzimuth":true})")).ok,
+          "R062 native: listener Along path + resetAzimuth");
+    check(p.getMovementPath(0).lookAt && std::fabs(p.apvts.getRawParameterValue("s1az")->load()) < 0.05f
+              && p.getMovementPath(verbp::kListener).orient && std::fabs(p.apvts.getRawParameterValue("laz")->load()) < 0.05f,
+          "R062 native: both objects entered orientation modes with Azimuth/Yaw zeroed");
+
+    // Open the native JUCE/Classic editor directly (NO WebView bridge) and invoke Undo via VerbEditor!
+    auto editor = std::make_unique<VerbEditor>(p);
+    editor->setBounds(0, 0, 1200, 800);
+    // 1) Undo via VerbEditor::undoEdit() -> undoes listener Along path and restores laz = -45
+    editor->undoEdit();
+    check(!p.getMovementPath(verbp::kListener).orient
+              && std::fabs(p.apvts.getRawParameterValue("laz")->load() - (-45.f)) < 0.05f,
+          "R062 native: VerbEditor::undoEdit() restores listener Manual mode and laz = -45");
+    // 2) Undo via Ctrl+Z keyPressed on VerbEditor -> undoes source 1 Look at and restores s1az = 137
+    const bool handled = editor->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 'z'));
+    check(handled && !p.getMovementPath(0).lookAt
+              && std::fabs(p.apvts.getRawParameterValue("s1az")->load() - 137.f) < 0.05f,
+          "R062 native: VerbEditor Ctrl+Z restores source 1 Manual mode and s1az = 137");
+
+    // 3) Interleaved Classic wall edit -> Session orientation step -> Classic Undo undoes in chronological order
+    const size_t wallsBefore = p.getDisplayScene().walls.size();
+    editor->selectWall(0);
+    editor->deleteSelection();
+    check(p.getDisplayScene().walls.size() + 1 == wallsBefore, "R062 native: Classic deleted wall 0");
+    setP(p, "s1az", 95.0);
+    check(session.run(juce::JSON::parse(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":1,"resetAzimuth":true})")).ok
+              && std::fabs(p.apvts.getRawParameterValue("s1az")->load()) < 0.05f,
+          "R062 native: Session Look at after Classic wall delete");
+    editor->undoEdit();  // newer step is Session orientation
+    check(!p.getMovementPath(0).lookAt && std::fabs(p.apvts.getRawParameterValue("s1az")->load() - 95.f) < 0.05f
+              && p.getDisplayScene().walls.size() + 1 == wallsBefore,
+          "R062 native: first Classic Undo reverts newer orientation step (s1az=95) without touching deleted wall");
+    editor->undoEdit();  // older step is Classic wall delete
+    check(p.getDisplayScene().walls.size() == wallsBefore,
+          "R062 native: second Classic Undo reverts Classic wall delete");
+
+    // 4) Preset reload preserves Look at + non-zero s1az
+    check(waitReady(p, 60), "R062 native: engine settled before preset save");
+    check(session.run(juce::JSON::parse(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":1,"resetAzimuth":false})")).ok,
+          "R062 native: set Look at before preset save");
+    setP(p, "s1az", 62.0);
+    const juce::String preset = p.getRoomPresetText();
+    setP(p, "s1az", 0.0);
+    session.run(juce::JSON::parse(R"({"op":"path.setFlags","object":0,"orientMode":"manual"})"));
+    juce::String err;
+    check(p.loadRoomPresetText(preset, err) && waitReady(p, 60)
+              && p.getMovementPath(0).lookAt && std::fabs(p.apvts.getRawParameterValue("s1az")->load() - 62.f) < 0.05f,
+          "R062 native: .verbroom reload preserves Look at and s1az = 62");
+
+    // 5) Held Azimuth knob (open gesture): resetAzimuth skips zeroing s1az, Classic Undo reverts only mode
+    session.run(juce::JSON::parse(R"({"op":"path.setFlags","object":0,"orientMode":"manual"})"));
+    setP(p, "s1az", 73.0);
+    auto* s1az = p.apvts.getParameter("s1az");
+    s1az->beginChangeGesture();
+    check(session.run(juce::JSON::parse(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":1,"resetAzimuth":true})")).ok
+              && p.getMovementPath(0).lookAt && std::fabs(p.apvts.getRawParameterValue("s1az")->load() - 73.f) < 0.05f,
+          "R062 native: held s1az gesture skips Azimuth reset while applying Look at");
+    setP(p, "s1az", 81.0);
+    s1az->endChangeGesture();
+    editor->undoEdit();
+    check(!p.getMovementPath(0).lookAt && std::fabs(p.apvts.getRawParameterValue("s1az")->load() - 81.f) < 0.05f,
+          "R062 native: Classic Undo after held-knob step restores Manual mode without altering s1az");
+    return fails == before ? 0 : 1;
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep the output even if something crashes
     juce::ScopedJuceInitialiser_GUI init;
@@ -466,6 +552,8 @@ int main() {
         {"VERB_ONLY_R040", testR040Stems},
         {"VERB_ONLY_W2_052", testWave2_052},
         {"VERB_ONLY_R061_FX", r061test::run},
+        {"VERB_ONLY_R062_UNDO", testR062NativeEditorUndo},
+        {"VERB_ONLY_R062B", r062btest::run},
         {"VERB_ONLY_V04B", testV04bPathWander},
         {"VERB_ONLY_V04C", testV04cZones},
         {"VERB_ONLY_V04E", testV04eMidiOut},
@@ -2859,6 +2947,8 @@ receiver R 0 0 1.5 0 0
     testR040Stems();
     testSourceStems();
     testWave2_052();
+    testR062NativeEditorUndo();
+    r062btest::run();
     std::printf(fails ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fails);
     return fails ? 1 : 0;
 }

@@ -12,12 +12,12 @@ export const PLUGIN_INFO = {
   license: 'AGPLv3 \u00b7 Built with JUCE',
 };
 
-export const WHATS_NEW_VERSION = '0.6.1';
+export const WHATS_NEW_VERSION = '0.6.2';
 
 export const WHATS_NEW = [
-  'Look at and Along path face the target or path on activation. Use Azimuth or Yaw to add an offset.',
-  'Path Shape controls use a responsive grid and sliders with live preview.',
-  'FX portal (Preview) combines Echo and Dispersion with module switches, ordering, and Build-up.',
+  'Orientation Undo/Redo restores both Look at / Along path and Azimuth/Yaw from WebView, Classic, or host Undo.',
+  'In-place stem bus rerouting and balanced FDL slicing cut block-time spikes on heavy AmbiX3 bus and route switches.',
+  'Windows build links the static C runtime (/MT), removing the Visual C++ Redistributable requirement.',
 ];
 
 export const TIPS = [

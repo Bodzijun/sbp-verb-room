@@ -159,7 +159,7 @@ export async function createMockBridge(options = {}) {
   let mockUpdate = null;
   let slotA = null, slotB = null, activeSlot = 'A';
   function buildMockUpdateEvent(override) {
-    const currentVersion = String(state?.capabilities?.pluginVersion || '0.6.1');
+    const currentVersion = String(state?.capabilities?.pluginVersion || '0.6.2');
     if (!override) {
       return {
         event: 'status.update',
@@ -196,8 +196,9 @@ export async function createMockBridge(options = {}) {
     state.capabilities.features = state.capabilities.features || {};
     state.capabilities.features['colours.source'] = { available: true, status: 'available' };
     state.capabilities.features['tail.motion'] = { available: true, status: 'available' };
-    state.capabilities.contractMinor = 4;
+    state.capabilities.contractMinor = 5;
     state.capabilities.features['portals.modules'] ??= { available: true, status: 'available', note: 'Preview: FX portal modules Echo and Dispersion, contract 1.4' };
+    state.capabilities.features['orientation.resetAzimuth'] ??= { available: true, status: 'available', note: 'Preview: path.setFlags resetAzimuth is one undo step with the Azimuth / Yaw parameter, contract 1.5' };
     if (state.document.portals) state.document.portals = state.document.portals.map(withPortalModules);
     for (const [key, feature] of Object.entries(featureOverrides)) state.capabilities.features[key] = clone(feature);
     state.capabilities.features['modulation.spatialRouting'] = { available: true, status: 'available' };
@@ -580,6 +581,11 @@ export async function createMockBridge(options = {}) {
           } else if (edit.timingEdit) {
             history.push({ ...edit, pathBefore: clone(state.document.paths[edit.pathObject]) });
             next.document.paths[edit.pathObject] = edit.pathBefore;
+          } else if ('pathObject' in edit && edit.paramsBefore) {
+            history.push(edit);
+            next.document.paths[edit.pathObject] = clone(edit.pathAfter);
+            Object.assign(next.parameters.values, edit.paramsAfter);
+            updateEffective(next);
           } else if ('motionBefore' in edit) {
             history.push({ motionBefore: !!state.document.motionTail, undoLabel: edit.undoLabel });
             applyMutation(next, { op: 'tail.setMotion', enabled: edit.motionBefore });
@@ -619,7 +625,7 @@ export async function createMockBridge(options = {}) {
             change(next, message.requestId);
             result = ack();
           }
-          else { redo.length = 0; const next = clone(state); const previous=history.pop(); if('makeupBefore' in previous) next.parameters.values.makeup=previous.makeupBefore; else if('pathObject' in previous) {next.document.paths[previous.pathObject]=previous.pathBefore;} else if(previous.transactionDocument) { next.document=previous.transactionDocument; if(previous.transactionParams) next.parameters.values=previous.transactionParams; syncDescriptorsWithRange(next); } else next.document.scene=previous; change(next, message.requestId); event({ event: 'resync.required', reason: 'undo', currentRevision: state.revision }); snapshot(); scheduleTail(35); result = ack(); }
+          else { const next = clone(state); const previous=history.pop(); if(!previous.paramsBefore) redo.length = 0; if('makeupBefore' in previous) next.parameters.values.makeup=previous.makeupBefore; else if('pathObject' in previous) {if(previous.paramsBefore){ /* R062: orientation step = path flags + Azimuth / Yaw, undone and redone together */ redo.push(previous); Object.assign(next.parameters.values, previous.paramsBefore); updateEffective(next);} next.document.paths[previous.pathObject]=clone(previous.pathBefore);} else if(previous.transactionDocument) { next.document=previous.transactionDocument; if(previous.transactionParams) next.parameters.values=previous.transactionParams; syncDescriptorsWithRange(next); } else next.document.scene=previous; change(next, message.requestId); event({ event: 'resync.required', reason: 'undo', currentRevision: state.revision }); snapshot(); scheduleTail(35); result = ack(); }
         } else {
           if (message.transactionId && tx?.id !== message.transactionId) reject('invalid', 'Unknown transaction');
           const next = clone(state), materials = [...data.values()].flatMap(f => f.messages?.find(m => m.kind === 'snapshot')?.payload.document.scene.materials || []);
@@ -664,7 +670,7 @@ export async function createMockBridge(options = {}) {
             if (!tx && op === 'tail.setMotion') history.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
             const rigOp=op==='path.link'||op==='path.setFollow'||op==='path.unlink'||(op==='path.clear'&&(state.document.paths||[]).some((q,i)=>i!==p.object&&q?.follow?.target===p.object));  // V04d: several paths change -> one document undo step
             if(!tx&&rigOp)history.push({transactionDocument:clone(state.document),transactionParams:clone(state.parameters.values),undoLabel:op==='path.link'?(Array.isArray(p.objects)&&p.objects.length>1?`Link ${p.objects.length} sources to path`:'Link to path'):op==='path.setFollow'?('offset'in p?'Edit link offset':'target'in p?'Change link target':'Follow wander'):op==='path.unlink'?'Unlink path':'Clear path'});
-            else if(!tx&&op.startsWith('path.'))history.push({pathObject:p.object,pathBefore:clone(state.document.paths?.[p.object]||{points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1}), ...(op === 'path.setPointTiming' ? { timingEdit: true, undoLabel: 'Set point timing' } : {})});
+            else if(!tx&&op.startsWith('path.'))history.push({pathObject:p.object,pathBefore:clone(state.document.paths?.[p.object]||{points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1}), ...(op === 'path.setPointTiming' ? { timingEdit: true, undoLabel: 'Set point timing' } : {}), ...(op === 'path.setFlags' && p.resetAzimuth === true ? { pathAfter: clone(next.document.paths?.[p.object]), paramsBefore: { [p.object === 32 ? 'laz' : `s${p.object + 1}az`]: state.parameters.values[p.object === 32 ? 'laz' : `s${p.object + 1}az`] }, paramsAfter: { [p.object === 32 ? 'laz' : `s${p.object + 1}az`]: next.parameters.values[p.object === 32 ? 'laz' : `s${p.object + 1}az`] }, undoLabel: 'Orientation' } : {})});
             if (!tx && op === 'output.autoMakeup') history.push({makeupBefore:state.parameters.values.makeup});
             if (!tx && op === 'output.set') {
               history.push(Object.keys(p).length === 2 && 'dryFoldDown' in p

@@ -5,6 +5,10 @@
             t.motionPreRe.resize(scratch);
             t.motionPreIm.resize(scratch);
         }
+        if (t.motionFreshPreRe.empty()) {
+            t.motionFreshPreRe.resize(scratch);
+            t.motionFreshPreIm.resize(scratch);
+        }
         if (shared) {
             slot.bakeEqGain.assign(1, {});
             for (auto& window : slot.bakeEqGain.front()) window.fill(1.f);

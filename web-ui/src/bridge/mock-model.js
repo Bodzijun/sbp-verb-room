@@ -701,7 +701,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
       p=d.paths[command.object??objs[0]];
     }
     else if(isFollower(p)&&op!=='path.clear'&&op!=='path.set'&&!['path.setAzimuthKey','path.removeAzimuthKey','path.setAzimuthKeys'].includes(op)
-      &&!(op==='path.setFlags'&&Object.keys(command).every(k=>['op','object','enabled','orient','orientMode','lookTarget','lookPos','orientOffset'].includes(k)))){
+      &&!(op==='path.setFlags'&&Object.keys(command).every(k=>['op','object','enabled','orient','orientMode','lookTarget','lookPos','orientOffset','resetAzimuth'].includes(k)))){
       reject('invalid',`Linked to ${objName(p.follow.target)}: this control comes from the target's path - unlink first`);
     }
     else if(op==='path.clear'){
@@ -856,6 +856,14 @@ export function applyMutation(state, command, original = state, presetMaterials 
         }
         if('lookPos'in command){next.lookPos=command.lookPos.slice(0,3);delete next.lookTarget;}
         if('orientOffset'in command){if(command.orientOffset===0)delete next.orientOffset;else next.orientOffset=command.orientOffset;}
+        if(op==='path.setFlags'&&'resetAzimuth'in command){
+          // R062: Azimuth / Yaw is zeroed in the same step (native: one undo step with Path + Param keys)
+          if(typeof command.resetAzimuth!=='boolean')reject('invalid','resetAzimuth must be a boolean');
+          if(command.resetAzimuth){
+            state.parameters.values[command.object===32?'laz':`s${command.object+1}az`]=0;
+            if(!('orientOffset'in command))delete next.orientOffset;
+          }
+        }
         if(op==='path.setFlags'&&'closed'in command&&!next.closed&&Array.isArray(next.times))next.times[next.times.length-1]=null;
         if('group' in command){if(command.group<0)delete next.group;else next.group=command.group;}
       }

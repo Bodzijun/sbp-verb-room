@@ -50,10 +50,10 @@ need testers.
 
 ## Where we are
 
-**Latest release: [0.6.1](Release_0.6.1_en.md)**, with the Windows x64 package verified locally. The macOS Universal and Linux x86_64 packages require CI. Previous release: [0.6.0](Release_0.6.0_en.md). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
+**Latest release: [0.6.2](Release_0.6.2_en.md)**, with the Windows x64 package verified locally. The macOS Universal and Linux x86_64 packages require CI. Previous release: [0.6.1](Release_0.6.1_en.md). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
 
 - **A new interface:** resizable, with a 3D room editor, material inspector, dimensions and scale, outliner, decay
-  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.6.1.
+  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.6.2.
 - **Stem buses and Dry Fold down:** four output stem buses (`Out 1–4`) with shared Duck, Motion-EQ, and Freeze for exact stem summation, up to 32 auxiliary input buses (`Sources`–`Sources 32`), and **Dry Fold down** mixing dry sources into the active output layout while keeping legacy projects in **Pass-through**.
 - **Movement paths:** draw a path for a source or the listener and automate one position parameter. Path timing
   (start / end, per-point time, easing), laps and closed paths, groups that move together, orientation (along the path
@@ -65,6 +65,7 @@ need testers.
 - **Echo Portals (Preview, 0.5.2):** up to 8 directional echo reflectors for cliffs, treelines and facades; plus Decca Tree and Spaced AB microphone arrays and outdoor starter presets.
 - **Spatial modulation (0.6.0):** **Height above floor**, **Angle off-axis**, **Source-to-source distance** and **Direct occlusion** drivers, and **Portal level Δ**, **Out bus level Δ** and **Directivity amount** targets. The directivity converter is included in the Windows, macOS and Linux packages.
 - **FX portal (Preview, 0.6.1):** Echo and Dispersion are switchable modules with ordering and optional Build-up. Pitch and Reverse are candidates for future FX portal modules.
+- **Done in 0.6.2:** Undo of orientation from any editor (WebView, Classic, or host Undo); fewer block-time spikes on bus/route switches; Windows static CRT (`/MT`) with no Visual C++ Redistributable required.
 - **Ambisonics:** AmbiX output in 1st, 2nd and 3rd order.
 - **Source directivity** from user-supplied data files, profile folders and aiming.
 - **New creative controls:** Size, Pre-delay, Stereo width, Ducking, and a Freeze that really holds the tail.
@@ -109,7 +110,7 @@ We would like to call the next major version 1.0 when the following is in place.
 
 **2. Lower CPU for big scenes**
 - **Done in 0.6.0.** Static Motion reuses its acoustic calculations while a pose does not change, early-path solving does less repeated work, and input gathering reads each input once. The output stays bit-identical.
-- Spreading the convolution work evenly across audio blocks.
+- **Partially done in 0.6.2.** In-place stem bus rerouting, balanced active-partition FDL slicing, pre-sliced legacy IR swaps and Motion Tail handovers, and a vectorized E4a handover feed cut transition spikes on bus/route switches (38–46 ms → 6–9 ms in Windows measurements). Steady-state 96 kHz 4-group AmbiX3 with 8 Echo portals remains above block budget.
 - A hybrid tail: ray-traced beginning, efficient feedback network for the long end.
 
 **3. More automation**

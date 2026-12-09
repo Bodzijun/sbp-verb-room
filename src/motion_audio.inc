@@ -521,24 +521,27 @@
         eqPending = true;
     }
 
-    void motionAccumulateSlice(TailConv& t, int r, int q) const {
-        const auto& slot = t.slot[t.cur];
-        int first = 1, last = 1;
-        sliceBounds(slot.partitions, q, first, last);
+    void motionAccumulateSlice(TailConv& t, int r, int q, bool fresh = false) const {
+        const auto& slot = t.slot[fresh ? t.hoSlot : t.cur];
+        const int first = fresh ? t.motionFreshSplit[q] : t.motionSplit[q];
+        const int last = fresh ? t.motionFreshSplit[q + 1] : t.motionSplit[q + 1];
         const int head = q == 3 ? t.head : (t.head + 1) % t.P;
+        const float* fdlRe = fresh ? t.freshRe.data() : t.fdlRe.data();
+        const float* fdlIm = fresh ? t.freshIm.data() : t.fdlIm.data();
+        const uint8_t* fdlNz = fresh ? t.freshNz.data() : t.fdlNz.data();
+        float* preRe = fresh ? t.motionFreshPreRe.data() : t.motionPreRe.data();
+        float* preIm = fresh ? t.motionFreshPreIm.data() : t.motionPreIm.data();
         int windowStart = 0;
         for (int w = 0; w < kBakeWinCount; ++w) {
             const int windowEnd = std::min(slot.partitions, eqWinEndK[(size_t)w]);
             const int lo = std::max(windowStart, first), hi = std::min(windowEnd, last);
             const size_t offset = ((size_t)r * kBakeWinCount + w) * t.bins;
-            float* re = t.motionPreRe.data() + offset;
-            float* im = t.motionPreIm.data() + offset;
+            float* re = preRe + offset;
+            float* im = preIm + offset;
             if (hi > lo)
-                accumulateFdlRangeAdd(t, slot, r, lo, hi, t.fdlRe.data(), t.fdlIm.data(),
-                                      t.fdlNz.data(), head, re, im);
+                accumulateFdlRangeAdd(t, slot, r, lo, hi, fdlRe, fdlIm, fdlNz, head, re, im);
             if (q == 3 && windowStart == 0 && windowEnd > 0)
-                accumulateFdlRangeAdd(t, slot, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(),
-                                      t.fdlNz.data(), head, re, im);
+                accumulateFdlRangeAdd(t, slot, r, 0, 1, fdlRe, fdlIm, fdlNz, head, re, im);
             windowStart = windowEnd;
         }
     }

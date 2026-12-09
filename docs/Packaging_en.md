@@ -2,7 +2,7 @@
 
 The primary README and installation instructions inside downloadable VST3 archives are English. Optional Ukrainian guides keep the `_uk.md` suffix; English guides use `_en.md`.
 
-`ci/package_vst3.py` generates the English README through `ci/binary_readme.py`, writes platform-specific requirements in `INSTALL.txt`, and produces an archive with a `.sha256` companion. It reads the release version from `CMakeLists.txt`, so the 0.6.1 archives are `VerbRoom-0.6.1-win64.zip`, `VerbRoom-0.6.1-macos-universal.zip` and `VerbRoom-0.6.1-linux-x86_64.tar.gz`.
+`ci/package_vst3.py` generates the English README through `ci/binary_readme.py`, writes platform-specific requirements in `INSTALL.txt`, and produces an archive with a `.sha256` companion. It reads the release version from `CMakeLists.txt`, so the 0.6.2 archives are `VerbRoom-0.6.2-win64.zip`, `VerbRoom-0.6.2-macos-universal.zip` and `VerbRoom-0.6.2-linux-x86_64.tar.gz`. The Windows x64 build links the static C runtime (`/MT`), so no Visual C++ Redistributable is required.
 
 All three packages include the directivity converter in `tools/`. Build `verbdir_tool` in the same Release build as the VST3, then package both together.
 

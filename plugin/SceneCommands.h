@@ -13,6 +13,7 @@
 #include <juce_core/juce_core.h>
 
 #include <array>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -97,7 +98,11 @@ bool snapsEqual(const Snap&, const Snap&);
 size_t snapBytes(const Snap&);
 // Writes the targets to the processor (scene keys in ONE editScene / editSceneMetadata call, then sources, output, tail and
 // parameters). `conflicts` counts targets whose index no longer exists (skipped).
-Fail applyTargets(VerbProcessor&, const std::vector<Target>&, int* conflicts = nullptr);
+// R062: an Azimuth / Yaw parameter (`s{n}az`, `laz`) is written inside an ordinary begin / change / end gesture (so Touch / Latch
+// automation records it like a knob move) unless `gestureOpen(id)` says a gesture on that parameter is already open (the user
+// holds the knob: the value is then written inside the user's gesture, never a nested one).
+Fail applyTargets(VerbProcessor&, const std::vector<Target>&, int* conflicts = nullptr, const std::function<bool(const std::string&)>& gestureOpen = {});
+bool isAzimuthParamId(const std::string& id);  // "laz" or "s<N>az" (N = 1..32)
 std::vector<std::string> changedPaths(const std::vector<KeyChange>&);
 bool indicesMoved(const std::vector<KeyChange>&);  // a list changed length (surfaces / sources): indices are unstable
 
@@ -105,6 +110,7 @@ struct Ctx {
     VerbProcessor& proc;
     const Model& start;  // the model a transaction started from (== the current model for a plain command)
     juce::var* details = nullptr;
+    std::function<bool(const std::string&)> gestureOpen = {};  // R062: true while user holds a parameter knob (open host gesture)
 };
 struct Descriptor {
     const char* op;

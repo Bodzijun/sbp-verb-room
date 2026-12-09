@@ -413,6 +413,7 @@ private:
     juce::String lastStatus;
     int lastState = -1;
     uint64_t lastSerial = ~0ull;
-    std::vector<verb::Scene> undoStack;
+    struct UndoSnap { verb::Scene scene; uint64_t revision = 0; };
+    std::vector<UndoSnap> undoStack;
     View view;
 };

@@ -494,6 +494,7 @@ private:
     void updateBounds(const verb::Scene&);
     void setParamValue(const juce::String& id, double v);
     void rebuild();
+    void requestStemRoutingUpdate();
     void queueScene(const juce::String& text, const juce::String& name, bool applyDefaults, bool keepPendingDefaults, bool isRebuild, uint64_t editsAtRequest);
 
     void publishWebDiagnostics(); // scene worker only, never the audio thread
@@ -577,6 +578,7 @@ private:
     std::atomic<float> duckReduction{0};
     std::atomic<bool> qualityDirty{false};
     std::atomic<bool> portalsDirty{false};  // display.portals changed: the loader thread hands them to the engine
+    std::atomic<bool> stemRoutingDirty{false};  // live stem bus mask / source stem changed: reconfigure engine groups without rebuild
     std::atomic<uint64_t> sceneSerial{0}, loadSerial{0}, reqSerial{0};
     std::atomic<uint64_t> structRevision{1};
     bool roomLoadPendingLocked() const { return roomGen != displayGen && state.load() != 3; }  // dispLock must be held

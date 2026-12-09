@@ -452,7 +452,18 @@ bool indicesMoved(const std::vector<KeyChange>& c) {
     return false;
 }
 
-Fail applyTargets(VerbProcessor& proc, const std::vector<Target>& targets, int* conflicts) {
+bool isAzimuthParamId(const std::string& id) {
+    if (id == "laz") return true;
+    if (id.size() < 4 || id[0] != 's' || id.compare(id.size() - 2, 2, "az") != 0) return false;
+    int n = 0;
+    for (size_t i = 1; i + 2 < id.size(); ++i) {
+        if (id[i] < '0' || id[i] > '9') return false;
+        n = n * 10 + (id[i] - '0');
+    }
+    return n >= 1 && n <= kMaxSources;
+}
+
+Fail applyTargets(VerbProcessor& proc, const std::vector<Target>& targets, int* conflicts, const std::function<bool(const std::string&)>& gestureOpen) {
     int skipped = 0;
     // 0. automationRange first so subsequent parameter updates convert against the target range
     for (const auto& t : targets)
@@ -463,7 +474,11 @@ Fail applyTargets(VerbProcessor& proc, const std::vector<Target>& targets, int* 
         if (t.key.type == KeyType::Param)
             if (auto* p = proc.apvts.getParameter(t.key.id)) {
                 if(t.key.id=="makeup")p->beginChangeGesture();
+                // R062: Azimuth / Yaw go through a normal host gesture (Touch / Latch), unless the user already holds that knob
+                const bool azGesture = isAzimuthParamId(t.key.id) && !(gestureOpen && gestureOpen(t.key.id));
+                if (azGesture) p->beginChangeGesture();
                 p->setValueNotifyingHost(p->convertTo0to1(std::get<float>(*t.snap)));
+                if (azGesture) p->endChangeGesture();
                 if(t.key.id=="makeup")p->endChangeGesture();
             }
     // 2. the scene, in one call
@@ -1826,7 +1841,7 @@ Fail opListenerSet(const juce::var& p, Model& m, const Ctx& c) {  // extension (
 }
 
 
-Fail opPath(const juce::var& p,Model& m,const Ctx&) {
+Fail opPath(const juce::var& p,Model& m,const Ctx& ctx) {
     Args a(p);const int o=a.integer("object",0,kMaxSources);
     if(a.bad())return a.f;
     if(o!=kListener && o>=(int)m.sources.size())return {"invalid","Source does not exist","object"};
@@ -2133,6 +2148,20 @@ Fail opPath(const juce::var& p,Model& m,const Ctx&) {
             next.lookPos={xyz[0],xyz[1],xyz[2]};next.lookPoint=true;
         }
         if(a.has("orientOffset")){double off=a.num("orientOffset",-360.0,360.0);if(a.bad())return a.f;next.orientOffset=off;}
+        // R062: resetAzimuth zeroes the host Azimuth / Yaw (and a legacy orientOffset not given explicitly) in the SAME step: the
+        // parameter is part of the model, so one undo step (Path + Param keys) restores / redoes both from any caller.
+        // While the user holds the Azimuth / Yaw knob (open host gesture), skip the reset (preserve 0.6.1 behaviour): mode and
+        // Look at target still apply, legacy orientOffset is left untouched unless explicitly supplied, and Undo pairs only what changed.
+        if(op=="path.setFlags" && a.has("resetAzimuth")){
+            const bool reset=a.boolean("resetAzimuth");if(a.bad())return a.f;
+            if(reset){
+                const std::string azId=paramId(o,3).toStdString();
+                if(!(ctx.gestureOpen && ctx.gestureOpen(azId))){
+                    setP(m,azId,0.0,ctx.proc);
+                    if(!a.has("orientOffset"))next.orientOffset=0.0;
+                }
+            }
+        }
         if(next.lookAt&&next.orient)next.orient=false;
         if(op=="path.setFlags" && !next.closed && !next.times.empty())next.times.back().reset();
         if(a.has("laps")){int laps=a.integer("laps",1,64);if(a.bad())return a.f;next.laps=laps;}
@@ -2747,7 +2776,7 @@ static const Descriptor kDescriptors[] = {
     {"path.addPoint",true,[](const juce::var&){return lbl("Add path point");},noKey,opPath},
     {"path.movePoint",true,[](const juce::var&){return lbl("Move path point");},[](const juce::var& p){return p.getProperty("object",{}).toString().toStdString()+"/"+p.getProperty("index",{}).toString().toStdString();},opPath},
     {"path.removePoint",true,[](const juce::var&){return lbl("Remove path point");},noKey,opPath},
-    {"path.setFlags",true,[](const juce::var&){return lbl("Path flags");},noKey,opPath},
+    {"path.setFlags",true,[](const juce::var& p){return lbl(p.getProperty("resetAzimuth",{})==juce::var(true)?"Orientation":"Path flags");},noKey,opPath},
     {"path.setPointTiming",true,[](const juce::var&){return lbl("Set point timing");},[](const juce::var& p){return p.getProperty("object",{}).toString().toStdString()+"/"+p.getProperty("index",{}).toString().toStdString();},opPath},
     {"path.setAzimuthKey",true,[](const juce::var&){return lbl("Set azimuth key");},[](const juce::var& p){return p.hasProperty("index")?p.getProperty("object",{}).toString().toStdString()+"/az/"+p.getProperty("index",{}).toString().toStdString():std::string();},opPath},
     {"path.removeAzimuthKey",true,[](const juce::var&){return lbl("Remove azimuth key");},noKey,opPath},

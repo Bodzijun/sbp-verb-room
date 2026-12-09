@@ -196,6 +196,13 @@ jobs:
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
           "${runner[@]}" ctest --test-dir build --output-on-failure -R '^fx_portal_modules(_plugin)?$'
 
+      - name: 0.6.2 orientation undo and transition suites (informational)
+        continue-on-error: true
+        run: |
+          runner=()
+          if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
+          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(r062_orientation_undo|r062b_transitions)$'
+
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v7

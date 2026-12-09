@@ -88,6 +88,10 @@
         "features": {
           "type": "object",
           "properties": {
+            "orientation.resetAzimuth": {
+              "description": "Contract 1.5: path.setFlags accepts resetAzimuth (boolean). The plug-in zeroes the Azimuth / Yaw host parameter (and a legacy orientOffset) in the same undo step, so Undo / Redo restores the parameter from the WebView, the native editor and the host.",
+              "$ref": "https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Feature"
+            },
             "portals.modules": {
               "description": "FX portal modules in contract 1.4: echo.enabled, dispersion {enabled, lengthMs, centreHz, widthOct, direction, buildUp} and order in portal.create / portal.set and state portals[].",
               "$ref": "https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Feature"
@@ -316,7 +320,7 @@
         "contractMinor": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 4
+          "maximum": 5
         }
       },
       "additionalProperties": false,

@@ -2436,6 +2436,10 @@
           "minimum": -360,
           "maximum": 360
         },
+        "resetAzimuth": {
+          "type": "boolean",
+          "description": "Contract 1.5 (capability orientation.resetAzimuth): also set the host Azimuth / Yaw of the object to 0 (and a legacy orientOffset not given in the same command) inside this undo step. Undo / Redo restore the parameter together with the path flags."
+        },
         "laps": {
           "type": "integer",
           "minimum": 1,

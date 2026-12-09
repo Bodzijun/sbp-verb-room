@@ -75,9 +75,14 @@ test('R061 Look at: choosing the target zeroes Azimuth in one step; offset stays
     const [x0, y0, x1, y1] = await page.evaluate(() => { const v = window.verbRoom.store.state.parameters.values; return [v.s1x, v.s1y, v.s2x, v.s2y]; });
     const bearing = Math.atan2(y1 - y0, x1 - x0) * 180 / Math.PI;
     near(await effective(page, 's1az'), bearing, 'object faces the target');
-    // the reset went through an ordinary host gesture (Touch / Latch see begin / change / end)
-    const relay = await page.evaluate(() => window.verbRoom.bridge.audit.filter(a => a.direction === 'relay-out' && a.message.id === 's1az').map(a => a.message.type + (a.message.value !== undefined ? ':' + a.message.value : '')));
-    assert.deepEqual(relay.slice(-3), ['begin', 'change:0', 'end']);
+    // R062: the reset is carried by path.setFlags (resetAzimuth: true) so the plug-in performs the host gesture
+    // and pairs the parameter with the same undo step (no WebView-side relay companion).
+    assert.equal(await page.evaluate(() => window.verbRoom.store.state.capabilities.contractMinor), 5);
+    assert.equal(await page.evaluate(() => window.verbRoom.store.state.capabilities.features['orientation.resetAzimuth']?.available), true);
+    const sentFlags = await page.evaluate(() => window.verbRoom.bridge.audit.filter(a => a.direction === 'out' && a.message.kind === 'command' && a.message.payload?.op === 'path.setFlags').map(a => a.message.payload));
+    assert.equal(sentFlags.at(-1)?.resetAzimuth, true, 'path.setFlags sends resetAzimuth: true');
+    const relay = await page.evaluate(() => window.verbRoom.bridge.audit.filter(a => a.direction === 'relay-out' && a.message.id === 's1az'));
+    assert.equal(relay.length, 0, 'WebView sends no separate relay gesture for orientation reset');
     // the host slider is labelled as the offset
     const label = page.locator('[data-parameter="s1az"] .parameter-name');
     assert.equal(await label.textContent(), 'Az offset, deg');
@@ -103,17 +108,12 @@ test('R061 Look at: choosing the target zeroes Azimuth in one step; offset stays
     await run({ op: 'history.undo' });
     await page.waitForFunction(() => !window.verbRoom.store.state.document.paths?.[0]?.lookAt && window.verbRoom.store.state.parameters.values.s1az === 137);
     near(await effective(page, 's1az'), 137, 'manual azimuth restored');
-    // Redo (the native session supports it; the mock drops redo for path steps): Look at again with 0
-    if (await page.evaluate(() => window.verbRoom.store.telemetry['history.changed']?.canRedo)) {
-      await run({ op: 'history.redo' });
-      await page.waitForFunction(() => window.verbRoom.store.state.document.paths?.[0]?.lookAt === true && window.verbRoom.store.state.parameters.values.s1az === 0);
-    } else {
-      await page.evaluate(() => window.verbRoom.store.setView({ selection: [{ kind: 'source', index: 0 }] }, false));
-      await page.waitForSelector('[data-orientation-mode="0"]');
-      await pickOption(page, 'Orientation', 'Look at');
-      await pickOption(page, 'Look at target', target);
-      await page.waitForFunction(() => window.verbRoom.store.state.document.paths?.[0]?.lookTarget === 1 && window.verbRoom.store.state.parameters.values.s1az === 0);
-    }
+    // Redo: Look at again with 0 (now paired in history on both native and mock)
+    assert.equal(await page.evaluate(() => window.verbRoom.store.telemetry['history.changed']?.canRedo), true, 'orientation step is redoable');
+    await run({ op: 'history.redo' });
+    await page.waitForFunction(() => window.verbRoom.store.state.document.paths?.[0]?.lookAt === true && window.verbRoom.store.state.parameters.values.s1az === 0);
+    await page.evaluate(() => window.verbRoom.store.setView({ selection: [{ kind: 'source', index: 0 }] }, false));
+    await page.waitForSelector('[data-orientation-target="0"]');
     // A later target change resets again (Listener), Undo returns to the previous target and its azimuth
     await automate(page, 's1az', -20);
     await page.waitForFunction(() => window.verbRoom.store.state.parameters.values.s1az === -20);

@@ -1364,12 +1364,12 @@ int main() {
         UpdateManifest cleanMan;
         const juce::String longNote = juce::String::repeatedString("a", 220);
         const auto rawManifest = juce::JSON::toString(obj({
-            {"version", "v0.6.1"},
+            {"version", "v0.6.2"},
             {"url", "https://evil.example/download"},
             {"notes", array({" Note 1 ", longNote, "3", "4", "5", "6", "7", "8"})}
         }));
         check(parseUpdateManifest(rawManifest, cleanMan, manErr)
-              && cleanMan.version == "0.6.1"
+              && cleanMan.version == "0.6.2"
               && cleanMan.url == kDefaultReleasesUrl
               && cleanMan.notes.size() == 6
               && cleanMan.notes[1].length() == 180,

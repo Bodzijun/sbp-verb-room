@@ -8,6 +8,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <limits>
 
@@ -108,6 +109,19 @@ public:
     int groupOf(int source) const; // source in [0, numSources())
     double sampleRate() const;
     double tailSeconds() const;  // length of the late tail the engine renders (at least the scene length, longer for a long decay)
+
+    // Live group-routing update (control thread only): updates group count (1..maxGroups) and per-source group
+    // assignments without re-tracing the room or tail or discarding early paths. `prepareGroupRouting` allocates
+    // any needed scratch/group buffers off the audio thread; `commitGroupRouting` acquires internal worker locks
+    // and invokes `withAudioLock(apply)` so the caller can synchronize with process() in O(1) with zero allocations.
+    struct GroupRoutingUpdate;
+    std::shared_ptr<GroupRoutingUpdate> prepareGroupRouting(
+        int groups, const std::vector<int>& sourceGroups,
+        const std::array<int, EngineConfig::maxGroups>& newGroupBus,
+        const std::array<int, EngineConfig::maxGroups>& oldGroupBus);
+    void commitGroupRouting(
+        std::shared_ptr<GroupRoutingUpdate>& update,
+        const std::function<void(const std::function<void()>&)>& withAudioLock);
 
     // Replaces walls, surface materials, floor/ceiling and height while the engine runs (sources, receivers and the
     // topology are kept; IR length is recomputed). Early paths follow within one control period; the late field is re-traced in the
@@ -305,6 +319,17 @@ public:
     // Hash of the late-field state that decides the sound from now on: the IR spectra each shared convolver uses and
     // the gains applied. Equal hashes = the same late field for the same input. Control thread, process() not running.
     uint64_t lateStateHash() const;
+
+    struct TailWorkStats {
+        uint64_t processCalls = 0;
+        uint64_t lastParts = 0;    // active FDL partition MACs in the last process() call
+        uint64_t maxParts = 0;     // peak active FDL partition MACs in any single process() call
+        uint64_t totalParts = 0;
+        int activeChannels = 0;    // current shared tail channels (groupRows) or S*R
+        int slotPartitions = 0;    // current IR partitions in active slot
+    };
+    TailWorkStats tailWorkStats() const noexcept;
+    void resetTailWorkStats() noexcept;
 
     // P7 Step 2 profiler (zero cost when VERB_P7_PROFILE != 1).
     struct P7ProfileStats {

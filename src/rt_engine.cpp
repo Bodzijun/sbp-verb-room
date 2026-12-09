@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <map>
@@ -272,9 +273,14 @@ struct TailConv {
     std::vector<float> cleanRe, cleanIm, cleanPrev, cleanIn;
     std::vector<uint8_t> fdlNz, freshNz, cleanNz;
     std::vector<float> preRe, preIm, preFreshRe, preFreshIm;
-    std::vector<float> motionPreRe, motionPreIm;
+    std::vector<float> motionPreRe, motionPreIm, motionFreshPreRe, motionFreshPreIm;
     int motionSlices = 0;
-    int preCurSlot = -1, preHoSlot = -1, preDoneQ = 0;
+    int motionActivePre = -1, motionIncomingPre = -1;
+    int preCurSlot = -1, preHoSlot = -1, prePendingSlot = -1, preDoneQ = 0;
+    int preSplit[5] = {1, 1, 1, 1, 1};
+    int preFreshSplit[5] = {1, 1, 1, 1, 1};
+    int motionSplit[5] = {1, 1, 1, 1, 1};
+    int motionFreshSplit[5] = {1, 1, 1, 1, 1};
     std::atomic<int> cleanSynced{0};
     uint64_t inputStart=0; int inputFadeBlocks=0;
     std::atomic<int> publishedHandover{-1};
@@ -552,6 +558,8 @@ struct Engine::Impl {
     std::atomic<bool> sharedBusy{false};
     // [active group][receiver]. Group 0 owns the IR spectra and publishes slot swaps.
     std::vector<std::unique_ptr<TailConv>> sconv;
+    std::vector<std::unique_ptr<TailConv>> sconvPool;  // retained inactive group convolvers to avoid reallocating FDL on live stem switches
+    int tailPartitionsMax = 0;
     std::array<std::vector<float>, 2> lateGbuf;    // [r][s][8] target gains, double-buffered by the worker
     std::atomic<int> lateGcur{0};
     std::atomic<uint64_t> lateGserial{0};
@@ -723,6 +731,8 @@ struct Engine::Impl {
     FFTf fft;
     int tapsActive = 0;
     std::atomic<int> refreshCount{0};
+    mutable uint64_t tailWorkCur = 0;
+    uint64_t tailWorkCalls = 0, tailWorkLast = 0, tailWorkMax = 0, tailWorkTotal = 0;
 
     bool p7Enabled = false;
     struct P7Prof {
@@ -954,6 +964,7 @@ struct Engine::Impl {
         if (N <= (size_t)B * 2) throw std::runtime_error("scene length too short for the tail block size");
         const int initialP = cfg.motionTail ? 0 : (int)((N - 1) / B);
         const int P = (int)std::ceil(20. * sr / B); // retain input history for later longer worker IRs
+        tailPartitionsMax = P;
         activePartitions.resize((size_t)P);
         activeFdlSlots.resize((size_t)P);
         auto initConv = [&](TailConv& t, int channels, bool ownsIR = true) {
@@ -990,6 +1001,8 @@ struct Engine::Impl {
             srcs.push_back(std::move(sp));
         }
         if (shared) {
+            sconv.reserve((size_t)EngineConfig::maxGroups * (size_t)R);
+            sconvPool.reserve((size_t)EngineConfig::maxGroups * (size_t)R);
             for (int row = 0; row < groupRows; ++row) {
                 sconv.push_back(std::make_unique<TailConv>());
                 auto& t = *sconv.back();
@@ -1968,7 +1981,7 @@ struct Engine::Impl {
             worlds.erase(std::remove_if(worlds.begin(), worlds.end(), [&](const std::shared_ptr<World>& w) { return w->serial <= ack && w != latest && w.get()!=audioWorld.load(std::memory_order_acquire); }), worlds.end());
         }
         if (motionWorkerStep()) return;
-        for (auto& c : sconv) if (c->pending.load() >= 0) { sharedTailHandoverWaiting = true; return; }
+        for (int r = 0; r < R; ++r) if (sconv[(size_t)r]->pending.load() >= 0) { sharedTailHandoverWaiting = true; return; }
         const uint64_t jser = jumpSerial.load(std::memory_order_acquire);
         const bool jumpPending = (jser != workerJumpSeen.load(std::memory_order_relaxed));
         const auto now = std::chrono::steady_clock::now();
@@ -2447,6 +2460,22 @@ struct Engine::Impl {
         const float a = buf[(size_t)i0 & mask], b = buf[(size_t)(i0 + 1) & mask];
         return a + fr * (b - a);
     }
+    PortalSlot::Group makePortalGroup(const PortalSlot& sl) const {
+        PortalSlot::Group g;
+        g.line.assign(sl.lineMask + 1, 0.f);
+        g.ap.assign((sl.apMask + 1) * kPortalAp, 0.f);
+        g.outL.assign(sl.outMask + 1, 0.f);
+        g.outR.assign(sl.outMask + 1, 0.f);
+        g.feedG0.assign((size_t)S * 8, 0.f); g.feedG1 = g.feedG0;
+        g.feedD0.assign((size_t)S, 1.0); g.feedD1 = g.feedD0;
+        return g;
+    }
+    PortalFx::Byp makePortalFxGroup(const PortalFx& fx) const {
+        PortalFx::Byp g;
+        g.line.assign(fx.lineMask + 1, 0.f);
+        g.feedD0.assign((size_t)S, 1.0); g.feedD1 = g.feedD0;
+        return g;
+    }
     std::shared_ptr<PortalSlot> makePortalSlot() const {
         auto sl = std::make_shared<PortalSlot>();
         const int ctrl = cfg.ctrlInterval;
@@ -2461,15 +2490,9 @@ struct Engine::Impl {
         }
         const size_t apSize = nextPow2((size_t)apMax + 2);
         sl->lineMask = lineLen - 1; sl->outMask = outLen - 1; sl->apMask = apSize - 1;
+        sl->grp.reserve((size_t)EngineConfig::maxGroups);
         sl->grp.resize(groupIds.size());
-        for (auto& g : sl->grp) {
-            g.line.assign(lineLen, 0.f);
-            g.ap.assign(apSize * kPortalAp, 0.f);
-            g.outL.assign(outLen, 0.f);
-            g.outR.assign(outLen, 0.f);
-            g.feedG0.assign((size_t)S * 8, 0.f); g.feedG1 = g.feedG0;
-            g.feedD0.assign((size_t)S, 1.0); g.feedD1 = g.feedD0;
-        }
+        for (auto& g : sl->grp) g = makePortalGroup(*sl);
         sl->outG0.assign((size_t)R * 2, 0.f); sl->outG1 = sl->outG0;
         sl->outD0.assign((size_t)R * 2, 0.0); sl->outD1 = sl->outD0;
         sl->outDist.assign((size_t)R * 2, 0.0);
@@ -2480,11 +2503,9 @@ struct Engine::Impl {
         const int ctrl = cfg.ctrlInterval;
         const size_t lineLen = nextPow2((size_t)std::ceil(4.0 * sr) + (size_t)ctrl * 4);
         fx->lineMask = lineLen - 1;
+        fx->grp.reserve((size_t)EngineConfig::maxGroups);
         fx->grp.resize(groupIds.size());
-        for (auto& g : fx->grp) {
-            g.line.assign(lineLen, 0.f);
-            g.feedD0.assign((size_t)S, 1.0); g.feedD1 = g.feedD0;
-        }
+        for (auto& g : fx->grp) g = makePortalFxGroup(*fx);
         fx->bG0.assign((size_t)R, 0.f); fx->bG1 = fx->bG0;
         fx->bD0.assign((size_t)R, 0.0); fx->bD1 = fx->bD0; fx->bDist = fx->bD0;
         fx->echoD.st.assign(groupIds.size() * kFxChainGroupStride, 0.0);
@@ -2598,7 +2619,7 @@ struct Engine::Impl {
     void portalFxPeriod(const PortalRun& run, PortalSlot& sl, bool first) {
         PortalFx& fx = *run.fx;
         const Portal& p = run.p;
-        const size_t ng = sl.grp.size();
+        const size_t ng = std::min(groupIds.size(), sl.grp.size());
         const float step = (float)std::min(1.0, cfg.ctrlInterval / (0.03 * sr));
         auto zeroChain = [&](PortalFx::Chain& c) {
             std::fill(c.st.begin(), c.st.end(), 0.0);
@@ -2840,7 +2861,8 @@ struct Engine::Impl {
             const double delaySmp = e.delayMs * 1e-3 * sr;
             const double lineCap = (double)(sl.lineMask + 1) - 4.0 * ctrl - maxTapOff - modSmp - 8.0;
             const double loopT = std::min(lineCap, std::max(1.0, std::max(0.02 * sr, timeMode ? delaySmp : delaySmp + 2.0 * norm(p.pos - L0) / c * sr) - sl.apTotal));
-            for (size_t gi = 0; gi < sl.grp.size(); ++gi) {
+            const size_t ng = std::min(groupIds.size(), sl.grp.size());
+            for (size_t gi = 0; gi < ng; ++gi) {
                 auto& g = sl.grp[gi];
                 double excess = 0.0;  // travel the source ring cannot hold moves into the portal's own line
                 if (!timeMode)
@@ -2978,7 +3000,8 @@ struct Engine::Impl {
             PortalFx::Chain* ce = fx && eLive && fx->echoD.on() ? &fx->echoD : nullptr;
             PortalFx::Chain* cb = bLive && fx->bypD.on() ? &fx->bypD : nullptr;
             const int cePos = ce ? ce->pos : -1;
-            for (size_t gi = 0; gi < sl.grp.size(); ++gi) {
+            const size_t ng = std::min(groupIds.size(), sl.grp.size());
+            for (size_t gi = 0; gi < ng; ++gi) {
                 auto& g = sl.grp[gi];
                 if (eLive) portalFeed(g, g.feedD0, g.feedD1, gi, x, ph, m);
                 if (bLive) portalFeed(g, fx->grp[gi].feedD0, fx->grp[gi].feedD1, gi, xb, ph, m);
@@ -3073,8 +3096,8 @@ struct Engine::Impl {
                     }
                 }
             }
-            if (ce) ce->samples[cePos] += (uint64_t)m * sl.grp.size() * (cePos == kFxPost ? 2u : 1u);
-            if (cb) cb->samples[kFxPre] += (uint64_t)m * sl.grp.size();
+            if (ce) ce->samples[cePos] += (uint64_t)m * ng * (cePos == kFxPost ? 2u : 1u);
+            if (cb) cb->samples[kFxPre] += (uint64_t)m * ng;
         }
     }
 
@@ -3860,9 +3883,14 @@ struct Engine::Impl {
                     // Estimates outside a settle still follow the existing slew-limited easing.
                     if (motionExact) {
                         std::memcpy(glide0.data(), lateGuse.data(), sizeof(float) * glide0.size()); glideAt=0;glideN=1;gainMode=2;
+                        const int minSteps = std::max(1, (int)std::ceil(.5 * sr / cfg.ctrlInterval));
                         for(size_t i=0;i<glide0.size();++i) {
-                            const double mismatch=std::abs(20.*std::log10(std::max(1e-12f,lateGlocal[i])/std::max(1e-12f,glide0[i])));
-                            glideSteps[i]=std::max(1,(int)std::ceil(std::clamp(.5+mismatch/24.,.5,.75)*sr/cfg.ctrlInterval));
+                            if (lateGlocal[i] == glide0[i]) {
+                                glideSteps[i] = minSteps;
+                            } else {
+                                const double mismatch=std::abs(20.*std::log10(std::max(1e-12f,lateGlocal[i])/std::max(1e-12f,glide0[i])));
+                                glideSteps[i]=std::max(1,(int)std::ceil(std::clamp(.5+mismatch/24.,.5,.75)*sr/cfg.ctrlInterval));
+                            }
                             glideN=std::max(glideN,glideSteps[i]);
                         }
                     }
@@ -3920,24 +3948,62 @@ struct Engine::Impl {
                 }
             } else {
                 const uint64_t elapsedPeriods = (gcount >= handoverStart) ? (gcount - handoverStart) : 0;
-                for(int r=0;r<R;++r)if(sconv[r]->hoSlot>=0)for(int s=0;s<S;++s)for(int b=0;b<7;++b) {
-                    const size_t i=((size_t)r*S+s)*8+b;
-                    const float g=handoverLegacy?lateGuse[i]:(motionExact?trans.gNew[i]:lateGuse[i]*trans.cmul[(size_t)r*8+b]);
-                    if (handoverLegacy || elapsedPeriods >= (uint64_t)glideSteps[i] * (uint64_t)cfg.ctrlInterval) {
-                        feedA0[i]=0.f;feedAd[i]=0.f;
-                        feedB0[i]=g;feedBd[i]=0.f;
-                        continue;
+                const float invCtrl = 1.f / (float)std::max(1, cfg.ctrlInterval - 1);
+                for (int r = 0; r < R; ++r) {
+                    if (sconv[(size_t)r]->hoSlot < 0) continue;
+                    const auto& bandRho = sconv[(size_t)r]->bandRho;
+                    for (int b = 0; b < 7; ++b) {
+                        const float rho = bandRho[(size_t)b];
+                        const float cmulRB = trans.cmul[(size_t)r * 8 + b];
+                        int minSteps = std::numeric_limits<int>::max();
+                        for (int s = 0; s < S; ++s) {
+                            const int st = glideSteps[((size_t)r * S + s) * 8 + b];
+                            if (st < minSteps) minSteps = st;
+                        }
+                        uint8_t stepHit[256] = {};
+                        float stepC[256][4];
+                        int cachedSteps = -1;
+                        float cA0 = 0.f, cA1 = 0.f, cN0 = 0.f, cN1 = 0.f;
+                        for (int s = 0; s < S; ++s) {
+                            const size_t i = ((size_t)r * S + s) * 8 + b;
+                            const float g = handoverLegacy ? lateGuse[i] : (motionExact ? trans.gNew[i] : lateGuse[i] * cmulRB);
+                            const int steps = glideSteps[i];
+                            if (handoverLegacy || elapsedPeriods >= (uint64_t)steps * (uint64_t)cfg.ctrlInterval) {
+                                feedA0[i] = 0.f; feedAd[i] = 0.f;
+                                feedB0[i] = g;   feedBd[i] = 0.f;
+                                continue;
+                            }
+                            const int off = steps - minSteps;
+                            if (off >= 0 && off < 256) {
+                                if (!stepHit[off]) {
+                                    const double denom = (double)steps * (double)cfg.ctrlInterval;
+                                    for (int endpoint = 0; endpoint < 2; ++endpoint) {
+                                        const double u = std::clamp(double(gcount + (uint64_t)(endpoint * (cfg.ctrlInterval - 1)) - handoverStart) / denom, 0., 1.);
+                                        const float w = (float)(.5 - .5 * std::cos(kPi * u));
+                                        const float norm = std::pow((1.f - w) * (1.f - w) + w * w + 2.f * rho * w * (1.f - w), -.28f);
+                                        if (endpoint == 0) { stepC[off][0] = norm * (1.f - w); stepC[off][2] = norm * w; }
+                                        else               { stepC[off][1] = norm * (1.f - w); stepC[off][3] = norm * w; }
+                                    }
+                                    stepHit[off] = 1;
+                                }
+                                cA0 = stepC[off][0]; cA1 = stepC[off][1]; cN0 = stepC[off][2]; cN1 = stepC[off][3];
+                            } else if (steps != cachedSteps) {
+                                cachedSteps = steps;
+                                const double denom = (double)steps * (double)cfg.ctrlInterval;
+                                for (int endpoint = 0; endpoint < 2; ++endpoint) {
+                                    const double u = std::clamp(double(gcount + (uint64_t)(endpoint * (cfg.ctrlInterval - 1)) - handoverStart) / denom, 0., 1.);
+                                    const float w = (float)(.5 - .5 * std::cos(kPi * u));
+                                    const float norm = std::pow((1.f - w) * (1.f - w) + w * w + 2.f * rho * w * (1.f - w), -.28f);
+                                    if (endpoint == 0) { cA0 = norm * (1.f - w); cN0 = norm * w; }
+                                    else               { cA1 = norm * (1.f - w); cN1 = norm * w; }
+                                }
+                            }
+                            const float a0 = glide0[i] * cA0, a1 = glide0[i] * cA1;
+                            const float n0 = g * cN0,         n1 = g * cN1;
+                            feedA0[i] = a0; feedAd[i] = (a1 - a0) * invCtrl;
+                            feedB0[i] = n0; feedBd[i] = (n1 - n0) * invCtrl;
+                        }
                     }
-                    float a[2],n[2];
-                    for(int endpoint=0;endpoint<2;++endpoint) {
-                        const double u=std::clamp(double(gcount+endpoint*(cfg.ctrlInterval-1)-handoverStart)/(glideSteps[i]*cfg.ctrlInterval),0.,1.);
-                        const float w=(float)(.5-.5*std::cos(kPi*u));
-                        const float norm=std::pow((1-w)*(1-w)+w*w+2*sconv[r]->bandRho[b]*w*(1-w),-.28f);
-                        a[endpoint]=glide0[i]*norm*(1-w);
-                        n[endpoint]=g*norm*w;
-                    }
-                    feedA0[i]=a[0];feedAd[i]=(a[1]-a[0])/std::max(1,cfg.ctrlInterval-1);
-                    feedB0[i]=n[0];feedBd[i]=(n[1]-n[0])/std::max(1,cfg.ctrlInterval-1);
                 }
             }
         }
@@ -4741,6 +4807,7 @@ struct Engine::Impl {
             ++nAct;
         }
         if (nAct == 0) return;
+        tailWorkCur += (uint64_t)nAct;
         const auto& ir = sl.spectrum();
         const size_t base = (size_t)r * sl.partitions * t.bins;
         int idx = 0;
@@ -4976,34 +5043,120 @@ struct Engine::Impl {
         accumulateRange(t, t.slot[old], r, age, t.slot[old].partitions, ar, ai);
     }
 
-    void convSlice(TailConv& t, int q) {
-        if (motionActive >= 0 || motionIncoming >= 0) {
-            t.preDoneQ = 0;
-            if (motionIncoming >= 0 || t.hoSlot >= 0 ||
-                (!shared && t.cleanSynced.load(std::memory_order_relaxed) < t.P)) {
-                t.motionSlices = 0;
-            } else if (q == 0 || t.motionSlices == q) {
-                if (q == 0) {
-                    std::fill(t.motionPreRe.begin(), t.motionPreRe.end(), 0.f);
-                    std::fill(t.motionPreIm.begin(), t.motionPreIm.end(), 0.f);
-                }
-                for (int r = 0; r < t.R; ++r) motionAccumulateSlice(t, r, q);
-                t.motionSlices = q + 1;
-            }
+    // Partition [1, partitions) into 4 contiguous ascending intervals carrying balanced active (non-zero)
+    // FDL entries (3:3:3:2 ratio to leave headroom for FFT + k=0 + IFFT in slice q=3). Preserves exact
+    // ascending accumulation order over k=1..partitions-1, so IEEE-754 output is bit-identical.
+    static void computeActiveSplits(int partitions, int P, int head, const uint8_t* nz, int outSplit[5]) noexcept {
+        outSplit[0] = 1;
+        if (partitions <= 1) {
+            outSplit[1] = outSplit[2] = outSplit[3] = outSplit[4] = 1;
             return;
         }
-        const bool canPre = (t.pending.load(std::memory_order_relaxed) < 0)
-            && (t.longN == 0)
+        int totalNz = 0;
+        for (int k = 1; k < partitions; ++k) {
+            int e = head - k;
+            if (e < 0) e += P;
+            totalNz += (nz[(size_t)e] != 0) ? 1 : 0;
+        }
+        if (totalNz == 0) {
+            outSplit[1] = outSplit[2] = outSplit[3] = outSplit[4] = partitions;
+            return;
+        }
+        static constexpr int num[5] = {0, 3, 6, 9, 11};
+        const int target[4] = {0, (totalNz * num[1]) / 11, (totalNz * num[2]) / 11, (totalNz * num[3]) / 11};
+        int seen = 0, q = 1;
+        for (int k = 1; k < partitions && q < 4; ++k) {
+            int e = head - k;
+            if (e < 0) e += P;
+            if (nz[(size_t)e]) {
+                ++seen;
+                while (q < 4 && seen > target[q]) {
+                    outSplit[q++] = k;
+                }
+            }
+        }
+        while (q < 4) outSplit[q++] = partitions;
+        outSplit[4] = partitions;
+    }
+
+    void convSlice(TailConv& t, int q, int pending = -1) {
+        const int nextHead = (t.head + 1) % t.P;
+        if (motionActive >= 0 || motionIncoming >= 0) {
+            if (!shared && t.cleanSynced.load(std::memory_order_relaxed) < t.P) {
+                t.motionSlices = 0;
+                t.preDoneQ = 0;
+                return;
+            }
+            const bool haveFreshPre = motionIncoming >= 0 && t.hoSlot >= 0 && !t.motionFreshPreRe.empty();
+            const bool haveActiveMotion = motionActive >= 0 && !t.motionPreRe.empty();
+            const bool haveActivePlain = motionActive < 0 && motionIncoming >= 0 && t.hoSlot >= 0;
+            if (motionIncoming >= 0 && !haveFreshPre) {
+                t.motionSlices = 0;
+                t.preDoneQ = 0;
+                return;
+            }
+            if (q == 0) {
+                t.motionSlices = 0;
+                t.preDoneQ = 0;
+                t.preCurSlot = t.cur;
+                t.preHoSlot = t.hoSlot;
+                t.prePendingSlot = -1;
+                t.motionActivePre = motionActive;
+                t.motionIncomingPre = motionIncoming;
+                if (haveActiveMotion) {
+                    computeActiveSplits(t.slot[t.cur].partitions, t.P, nextHead, t.fdlNz.data(), t.motionSplit);
+                    std::fill(t.motionPreRe.begin(), t.motionPreRe.end(), 0.f);
+                    std::fill(t.motionPreIm.begin(), t.motionPreIm.end(), 0.f);
+                } else if (haveActivePlain) {
+                    computeActiveSplits(t.slot[t.cur].partitions, t.P, nextHead, t.fdlNz.data(), t.preSplit);
+                    std::fill(t.preRe.begin(), t.preRe.end(), 0.f);
+                    std::fill(t.preIm.begin(), t.preIm.end(), 0.f);
+                }
+                if (haveFreshPre) {
+                    computeActiveSplits(t.slot[t.hoSlot].partitions, t.P, nextHead, t.freshNz.data(), t.motionFreshSplit);
+                    std::fill(t.motionFreshPreRe.begin(), t.motionFreshPreRe.end(), 0.f);
+                    std::fill(t.motionFreshPreIm.begin(), t.motionFreshPreIm.end(), 0.f);
+                }
+            } else if (t.motionSlices != q || t.cur != t.preCurSlot || t.hoSlot != t.preHoSlot
+                       || motionActive != t.motionActivePre || motionIncoming != t.motionIncomingPre) {
+                t.motionSlices = 0;
+                t.preDoneQ = 0;
+                return;
+            }
+            if (haveActiveMotion) {
+                for (int r = 0; r < t.R; ++r) motionAccumulateSlice(t, r, q, false);
+            } else if (haveActivePlain) {
+                const Slot& sl = t.slot[t.cur];
+                const int k0 = t.preSplit[q], k1 = t.preSplit[q + 1];
+                for (int r = 0; r < t.R; ++r)
+                    accumulateFdlRangeAdd(t, sl, r, k0, k1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(),
+                                          nextHead, &t.preRe[(size_t)r * t.bins], &t.preIm[(size_t)r * t.bins]);
+            }
+            if (haveFreshPre) {
+                for (int r = 0; r < t.R; ++r) motionAccumulateSlice(t, r, q, true);
+            }
+            t.motionSlices = q + 1;
+            return;
+        }
+        t.motionSlices = 0;
+        const bool canPre = (t.longN == 0)
             && !bakeEnabled.load(std::memory_order_relaxed)
             && (shared || t.cleanSynced.load(std::memory_order_relaxed) >= t.P);
         if (!canPre) { t.preDoneQ = 0; return; }
         if (q == 0) {
             t.preCurSlot = t.cur;
             t.preHoSlot = t.hoSlot;
+            t.prePendingSlot = (pending >= 0 && t.hoSlot < 0 && t.longReq == 0 && pending != t.cur) ? pending : -1;
             t.preDoneQ = 0;
+            computeActiveSplits(t.slot[t.cur].partitions, t.P, nextHead, t.fdlNz.data(), t.preSplit);
             std::fill(t.preRe.begin(), t.preRe.end(), 0.f);
             std::fill(t.preIm.begin(), t.preIm.end(), 0.f);
             if (t.hoSlot >= 0) {
+                computeActiveSplits(t.slot[t.hoSlot].partitions, t.P, nextHead, t.freshNz.data(), t.preFreshSplit);
+                std::fill(t.preFreshRe.begin(), t.preFreshRe.end(), 0.f);
+                std::fill(t.preFreshIm.begin(), t.preFreshIm.end(), 0.f);
+            } else if (t.prePendingSlot >= 0) {
+                computeActiveSplits(t.slot[t.prePendingSlot].partitions, t.P, nextHead, t.fdlNz.data(), t.preFreshSplit);
                 std::fill(t.preFreshRe.begin(), t.preFreshRe.end(), 0.f);
                 std::fill(t.preFreshIm.begin(), t.preFreshIm.end(), 0.f);
             }
@@ -5011,10 +5164,8 @@ struct Engine::Impl {
             t.preDoneQ = 0;
             return;
         }
-        const int nextHead = (t.head + 1) % t.P;
         const Slot& sl = t.slot[t.cur];
-        int k0 = 1, k1 = 1;
-        sliceBounds(sl.partitions, q, k0, k1);
+        const int k0 = t.preSplit[q], k1 = t.preSplit[q + 1];
         for (int r = 0; r < t.R; ++r) {
             float* pr = &t.preRe[(size_t)r * t.bins];
             float* pi = &t.preIm[(size_t)r * t.bins];
@@ -5022,12 +5173,19 @@ struct Engine::Impl {
         }
         if (t.hoSlot >= 0) {
             const Slot& hsl = t.slot[t.hoSlot];
-            int hk0 = 1, hk1 = 1;
-            sliceBounds(hsl.partitions, q, hk0, hk1);
+            const int hk0 = t.preFreshSplit[q], hk1 = t.preFreshSplit[q + 1];
             for (int r = 0; r < t.R; ++r) {
                 float* pr = &t.preFreshRe[(size_t)r * t.bins];
                 float* pi = &t.preFreshIm[(size_t)r * t.bins];
                 accumulateFdlRangeAdd(t, hsl, r, hk0, hk1, t.freshRe.data(), t.freshIm.data(), t.freshNz.data(), nextHead, pr, pi);
+            }
+        } else if (t.prePendingSlot >= 0) {
+            const Slot& psl = t.slot[t.prePendingSlot];
+            const int pk0 = t.preFreshSplit[q], pk1 = t.preFreshSplit[q + 1];
+            for (int r = 0; r < t.R; ++r) {
+                float* pr = &t.preFreshRe[(size_t)r * t.bins];
+                float* pi = &t.preFreshIm[(size_t)r * t.bins];
+                accumulateFdlRangeAdd(t, psl, r, pk0, pk1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), nextHead, pr, pi);
             }
         }
         t.preDoneQ = q + 1;
@@ -5125,32 +5283,56 @@ struct Engine::Impl {
                 }
             }
         }
-        const bool usePre = (!fade && t.longN == 0 && t.preDoneQ == 3 && t.cur == t.preCurSlot && t.hoSlot == t.preHoSlot
-                             && !bakeEnabled.load(std::memory_order_relaxed)
-                             && motionActive < 0 && motionIncoming < 0
-                             && gcount > motionNeutralUntil
-                             && (shared || t.cleanSynced.load(std::memory_order_relaxed) >= t.P));
+        const bool preBaseOk = (t.longN == 0 && t.preDoneQ == 3
+                                && !bakeEnabled.load(std::memory_order_relaxed)
+                                && motionActive < 0 && motionIncoming < 0
+                                && gcount > motionNeutralUntil
+                                && (shared || t.cleanSynced.load(std::memory_order_relaxed) >= t.P));
+        const bool usePre = !fade && preBaseOk && t.cur == t.preCurSlot && t.hoSlot == t.preHoSlot;
+        const bool usePreCurOnly = !fade && preBaseOk && t.hoSlot >= 0 && t.preHoSlot < 0 && t.cur == t.preCurSlot;
+        const bool useFadePrePrev = fade && !fromSplit && preBaseOk && t.prev == t.preCurSlot;
+        const bool useFadePreCur = useFadePrePrev && t.cur == t.prePendingSlot;
         t.preDoneQ = 0;
-        const bool useMotionPre = motionActive >= 0 && motionIncoming < 0 && t.motionSlices == 3;
+        const bool useMotionPre = motionActive >= 0 && motionIncoming < 0 && t.motionSlices == 3
+                                  && t.cur == t.preCurSlot && t.motionActivePre == motionActive;
+        const bool useMotionHoPre = motionIncoming >= 0 && t.hoSlot >= 0 && t.motionSlices == 3
+                                    && t.cur == t.preCurSlot && t.hoSlot == t.preHoSlot
+                                    && t.motionActivePre == motionActive && t.motionIncomingPre == motionIncoming;
         t.motionSlices = 0;
         if (t.hoSlot >= 0) ++t.hoAge;
         double ab = 0, aa = 0, bb = 0;  // products of the two outputs of a long crossfade, all channels
         for (int r = 0; r < t.R; ++r) {
             float* dst = &tailTmp[(size_t)(firstRow + r) * B];
             if (fade) {
-                if(fromSplit && shared && !jumpHandoverAbort)accumulateFresh(t,t.slot[t.cur],r,accRe.data(),accIm.data());
-                else if(fromSplit && !shared && t.slot[t.cur].isJump) {
-                    accumulateClean(t,t.slot[t.cur],r,accRe.data(),accIm.data());
-                } else if(fromSplit && !shared) {
-                    accumulate(t,t.slot[t.cur],r,accRe.data(),accIm.data());
-                    accumulateFresh(t,t.slot[t.cur],r,accRe2.data(),accIm2.data());
-                    if(eqPending){inverseRaw(accRe2.data(),accIm2.data(),eqFreshOut.data());eqHasFresh=true;}
-                    else for(int b=0;b<t.bins;++b){accRe[b]+=accRe2[b];accIm[b]+=accIm2[b];}
-                } else accumulate(t, t.slot[t.cur], r, accRe.data(), accIm.data());
-                inverse(accRe.data(), accIm.data(), blkA.data());
+                if (useFadePreCur) {
+                    const Slot& sl = t.slot[t.cur];
+                    float* fpr = &t.preFreshRe[(size_t)r * t.bins];
+                    float* fpi = &t.preFreshIm[(size_t)r * t.bins];
+                    accumulateFdlRangeAdd(t, sl, r, t.preFreshSplit[3], t.preFreshSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, fpr, fpi);
+                    accumulateFdlRangeAdd(t, sl, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, fpr, fpi);
+                    inverseRaw(fpr, fpi, blkA.data());
+                } else {
+                    if(fromSplit && shared && !jumpHandoverAbort)accumulateFresh(t,t.slot[t.cur],r,accRe.data(),accIm.data());
+                    else if(fromSplit && !shared && t.slot[t.cur].isJump) {
+                        accumulateClean(t,t.slot[t.cur],r,accRe.data(),accIm.data());
+                    } else if(fromSplit && !shared) {
+                        accumulate(t,t.slot[t.cur],r,accRe.data(),accIm.data());
+                        accumulateFresh(t,t.slot[t.cur],r,accRe2.data(),accIm2.data());
+                        if(eqPending){inverseRaw(accRe2.data(),accIm2.data(),eqFreshOut.data());eqHasFresh=true;}
+                        else for(int b=0;b<t.bins;++b){accRe[b]+=accRe2[b];accIm[b]+=accIm2[b];}
+                    } else accumulate(t, t.slot[t.cur], r, accRe.data(), accIm.data());
+                    inverse(accRe.data(), accIm.data(), blkA.data());
+                }
                 if (fromSplit) {
                     accumulateHandover(t,oldCur,r,accRe.data(),accIm.data());
                     inverse(accRe.data(),accIm.data(),blkB.data());
+                } else if (useFadePrePrev) {
+                    const Slot& psl = t.slot[t.prev];
+                    float* pr = &t.preRe[(size_t)r * t.bins];
+                    float* pi = &t.preIm[(size_t)r * t.bins];
+                    accumulateFdlRangeAdd(t, psl, r, t.preSplit[3], t.preSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    accumulateFdlRangeAdd(t, psl, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    inverseRaw(pr, pi, blkB.data());
                 } else {
                     accumulate(t,t.slot[t.prev],r,accRe2.data(),accIm2.data());
                     inverse(accRe2.data(),accIm2.data(),blkB.data());
@@ -5180,21 +5362,57 @@ struct Engine::Impl {
             } else if (t.hoSlot >= 0) {
                 if (usePre) {
                     const Slot& sl = t.slot[t.cur];
-                    int k0 = 1, k1 = 1;
-                    sliceBounds(sl.partitions, 3, k0, k1);
                     float* pr = &t.preRe[(size_t)r * t.bins];
                     float* pi = &t.preIm[(size_t)r * t.bins];
-                    accumulateFdlRangeAdd(t, sl, r, k0, k1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    accumulateFdlRangeAdd(t, sl, r, t.preSplit[3], t.preSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
                     accumulateFdlRangeAdd(t, sl, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
                     const Slot& hsl = t.slot[t.hoSlot];
-                    int hk0 = 1, hk1 = 1;
-                    sliceBounds(hsl.partitions, 3, hk0, hk1);
                     float* fpr = &t.preFreshRe[(size_t)r * t.bins];
                     float* fpi = &t.preFreshIm[(size_t)r * t.bins];
-                    accumulateFdlRangeAdd(t, hsl, r, hk0, hk1, t.freshRe.data(), t.freshIm.data(), t.freshNz.data(), t.head, fpr, fpi);
+                    accumulateFdlRangeAdd(t, hsl, r, t.preFreshSplit[3], t.preFreshSplit[4], t.freshRe.data(), t.freshIm.data(), t.freshNz.data(), t.head, fpr, fpi);
                     accumulateFdlRangeAdd(t, hsl, r, 0, 1, t.freshRe.data(), t.freshIm.data(), t.freshNz.data(), t.head, fpr, fpi);
                     for (int b = 0; b < t.bins; ++b) { pr[b] += fpr[b]; pi[b] += fpi[b]; }
                     inverseRaw(pr, pi, blkA.data());
+                } else if (usePreCurOnly) {
+                    const Slot& sl = t.slot[t.cur];
+                    float* pr = &t.preRe[(size_t)r * t.bins];
+                    float* pi = &t.preIm[(size_t)r * t.bins];
+                    accumulateFdlRangeAdd(t, sl, r, t.preSplit[3], t.preSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    accumulateFdlRangeAdd(t, sl, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    accumulateFresh(t, t.slot[t.hoSlot], r, accRe2.data(), accIm2.data());
+                    for (int b = 0; b < t.bins; ++b) { pr[b] += accRe2[b]; pi[b] += accIm2[b]; }
+                    inverseRaw(pr, pi, blkA.data());
+                } else if (useMotionHoPre) {
+                    const auto& fresh = t.slot[t.hoSlot];
+                    motionEqualize(t, fresh, r, motionIncoming);
+                    motionAccumulateSlice(t, r, 3, true);
+                    for (int w = 0; w < kBakeWinCount; ++w) {
+                        const size_t from = ((size_t)r * kBakeWinCount + w) * t.bins;
+                        const size_t to = (size_t)w * (B + 1);
+                        std::copy_n(t.motionFreshPreRe.data() + from, B + 1, eqWinRe.data() + to);
+                        std::copy_n(t.motionFreshPreIm.data() + from, B + 1, eqWinIm.data() + to);
+                    }
+                    inverse(accRe.data(), accIm.data(), eqFreshOut.data());
+                    const auto& active = t.slot[t.cur];
+                    if (motionActive >= 0) {
+                        motionEqualize(t, active, r, motionActive);
+                        motionAccumulateSlice(t, r, 3, false);
+                        for (int w = 0; w < kBakeWinCount; ++w) {
+                            const size_t from = ((size_t)r * kBakeWinCount + w) * t.bins;
+                            const size_t to = (size_t)w * (B + 1);
+                            std::copy_n(t.motionPreRe.data() + from, B + 1, eqWinRe.data() + to);
+                            std::copy_n(t.motionPreIm.data() + from, B + 1, eqWinIm.data() + to);
+                        }
+                        eqHasFresh = true;
+                        inverse(accRe.data(), accIm.data(), blkA.data());
+                    } else {
+                        float* pr = &t.preRe[(size_t)r * t.bins];
+                        float* pi = &t.preIm[(size_t)r * t.bins];
+                        accumulateFdlRangeAdd(t, active, r, t.preSplit[3], t.preSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                        accumulateFdlRangeAdd(t, active, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                        eqHasFresh = true;
+                        inverse(pr, pi, blkA.data());
+                    }
                 } else {
                     accumulateHandover(t,t.cur,r,accRe.data(),accIm.data());
                     inverse(accRe.data(),accIm.data(),blkA.data());
@@ -5203,17 +5421,15 @@ struct Engine::Impl {
             } else {
                 if (usePre) {
                     const Slot& sl = t.slot[t.cur];
-                    int k0 = 1, k1 = 1;
-                    sliceBounds(sl.partitions, 3, k0, k1);
                     float* pr = &t.preRe[(size_t)r * t.bins];
                     float* pi = &t.preIm[(size_t)r * t.bins];
-                    accumulateFdlRangeAdd(t, sl, r, k0, k1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    accumulateFdlRangeAdd(t, sl, r, t.preSplit[3], t.preSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
                     accumulateFdlRangeAdd(t, sl, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
                     inverseRaw(pr, pi, blkA.data());
                 } else if (useMotionPre) {
                     const auto& slot = t.slot[t.cur];
                     motionEqualize(t, slot, r, motionActive);
-                    motionAccumulateSlice(t, r, 3);
+                    motionAccumulateSlice(t, r, 3, false);
                     for (int w = 0; w < kBakeWinCount; ++w) {
                         const size_t from = ((size_t)r * kBakeWinCount + w) * t.bins;
                         const size_t to = (size_t)w * (B + 1);
@@ -5282,9 +5498,16 @@ struct Engine::Impl {
     void tailSlice(int q) {
         if (q < 0 || q >= 3) return;
         if (shared) {
-            for (auto& t : sconv) convSlice(*t, q);
+            for (int r = 0; r < R; ++r) {
+                const int pending = sconv[(size_t)r]->pending.load(std::memory_order_acquire);
+                for (int row = r; row < groupRows; row += R)
+                    convSlice(*sconv[(size_t)row], q, pending);
+            }
         } else {
-            for (int s = 0; s < S; ++s) convSlice(srcs[(size_t)s]->tail, q);
+            for (int s = 0; s < S; ++s) {
+                auto& t = srcs[(size_t)s]->tail;
+                convSlice(t, q, t.pending.load(std::memory_order_acquire));
+            }
         }
     }
 
@@ -5293,7 +5516,16 @@ struct Engine::Impl {
         if (shared) {
             for (int r = 0; r < R; ++r) {
                 auto& owner = *sconv[(size_t)r];
-                const int pending = owner.pending.load();
+                int pending = owner.pending.load(std::memory_order_acquire);
+                // Live audio: if a legacy IR swap arrived mid-block (after q=0), align it to the next
+                // tail block (+10.7 ms at 48 kHz) so all 4 slices pre-accumulate both slots evenly.
+                if (!cfg.manualWorker && B == 4 * cfg.ctrlInterval && pending >= 0
+                    && owner.hoSlot < 0 && owner.longReq == 0 && pending != owner.cur
+                    && owner.prePendingSlot != pending
+                    && motionActive < 0 && motionIncoming < 0 && gcount > motionNeutralUntil
+                    && !bakeEnabled.load(std::memory_order_relaxed)) {
+                    pending = -1;
+                }
                 // All groups consume the same publication. The owner ACKs last so the
                 // worker cannot reuse an IR slot while another group still reads it.
                 for (int row = r + R; row < groupRows; row += R)
@@ -5339,6 +5571,7 @@ struct Engine::Impl {
     void process(const float* const* in, float* const* out, int n, const float* dryDetector,
                  double portalAllDb, const PortalLevelDelta* portalLevels, int portalLevelCount,
                  bool resetOverlays, const DirectivityAmountOverlay* directivityAmounts) {
+        tailWorkCur = 0;
         portalLevelResetPending |= resetOverlays;
         directivityResetPending |= resetOverlays;
         const auto tp0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -5414,22 +5647,88 @@ struct Engine::Impl {
                         }
                     }
                     }
-                    if(t.hoSlot>=0) {
-                        for(int j=0;j<m;++j) {
-                            float oldValue=0,newValue=0;
-                            for(int s : sources) {
-                                const float* f=srcs[s]->ring.data()+(((size_t)(gcount+j)&ringMask)*8);
-                                float go[7],gn[7];for(int b=0;b<7;++b) {
-                                    const size_t i=((size_t)r*S+s)*8+b;
-                                    go[b]=feedA0[i]+feedAd[i]*(float)(ph+j);
-                                    gn[b]=feedB0[i]+feedBd[i]*(float)(ph+j);
-                                }
-                                oldValue+=go[0]*f[0]+go[1]*f[1]+go[2]*f[2]+go[3]*f[3]+go[4]*f[4]+go[5]*f[5]+go[6]*f[6];
-                                newValue+=gn[0]*f[0]+gn[1]*f[1]+gn[2]*f[2]+gn[3]*f[3]+gn[4]*f[4]+gn[5]*f[5]+gn[6]*f[6];
+                    if (t.hoSlot >= 0) {
+                        float* oldY = lateY.data();
+                        float* newY = motionFeedScratch.data();
+                        std::fill_n(oldY, m, 0.f);
+                        std::fill_n(newY, m, 0.f);
+                       #if VERB_REQUIRE_AVX2
+                        const size_t idx0 = (size_t)gcount & ringMask;
+                        const bool ringContig = (idx0 + (size_t)m <= ringMask + 1);
+                       #endif
+                        const float phF = (float)ph;
+                        for (int s : sources) {
+                            const size_t base = ((size_t)r * S + s) * 8;
+                            float go0[7], god[7], gn0[7], gnd[7];
+                            bool anyOld = false, anyNew = false;
+                            for (int b = 0; b < 7; ++b) {
+                                god[b] = feedAd[base + b];
+                                go0[b] = feedA0[base + b] + god[b] * phF;
+                                anyOld |= (go0[b] != 0.f || god[b] != 0.f);
+                                gnd[b] = feedBd[base + b];
+                                gn0[b] = feedB0[base + b] + gnd[b] * phF;
+                                anyNew |= (gn0[b] != 0.f || gnd[b] != 0.f);
                             }
-                            const bool frozen=requestedFreeze.load(std::memory_order_relaxed);
-                            t.inAcc[(gcount+j)%B]=frozen?0.f:oldValue;
-                            t.freshIn[(gcount+j)%B]=frozen?0.f:newValue;
+                            if (!anyOld && !anyNew) continue;
+                            const float* fr = srcs[(size_t)s]->ring.data();
+                            int j = 0;
+                           #if VERB_REQUIRE_AVX2
+                            if (ringContig) {
+                                const __m256 vgo = _mm256_setr_ps(go0[0], go0[1], go0[2], go0[3], go0[4], go0[5], go0[6], 0.f);
+                                const __m256 vgod = _mm256_setr_ps(god[0], god[1], god[2], god[3], god[4], god[5], god[6], 0.f);
+                                const __m256 vgn = _mm256_setr_ps(gn0[0], gn0[1], gn0[2], gn0[3], gn0[4], gn0[5], gn0[6], 0.f);
+                                const __m256 vgnd = _mm256_setr_ps(gnd[0], gnd[1], gnd[2], gnd[3], gnd[4], gnd[5], gnd[6], 0.f);
+                                const float* f = fr + idx0 * 8;
+                                for (; j + 4 <= m; j += 4, f += 32) {
+                                    const __m256 f0 = _mm256_loadu_ps(f);
+                                    const __m256 f1 = _mm256_loadu_ps(f + 8);
+                                    const __m256 f2 = _mm256_loadu_ps(f + 16);
+                                    const __m256 f3 = _mm256_loadu_ps(f + 24);
+                                    const __m256 vj0 = _mm256_set1_ps((float)j);
+                                    const __m256 vj1 = _mm256_set1_ps((float)(j + 1));
+                                    const __m256 vj2 = _mm256_set1_ps((float)(j + 2));
+                                    const __m256 vj3 = _mm256_set1_ps((float)(j + 3));
+                                    if (anyOld) {
+                                        const __m256 h01 = _mm256_hadd_ps(_mm256_mul_ps(_mm256_fmadd_ps(vgod, vj0, vgo), f0),
+                                                                          _mm256_mul_ps(_mm256_fmadd_ps(vgod, vj1, vgo), f1));
+                                        const __m256 h23 = _mm256_hadd_ps(_mm256_mul_ps(_mm256_fmadd_ps(vgod, vj2, vgo), f2),
+                                                                          _mm256_mul_ps(_mm256_fmadd_ps(vgod, vj3, vgo), f3));
+                                        const __m256 sv = _mm256_hadd_ps(h01, h23);
+                                        const __m128 sum4 = _mm_add_ps(_mm256_castps256_ps128(sv), _mm256_extractf128_ps(sv, 1));
+                                        _mm_storeu_ps(oldY + j, _mm_add_ps(_mm_loadu_ps(oldY + j), sum4));
+                                    }
+                                    if (anyNew) {
+                                        const __m256 h01 = _mm256_hadd_ps(_mm256_mul_ps(_mm256_fmadd_ps(vgnd, vj0, vgn), f0),
+                                                                          _mm256_mul_ps(_mm256_fmadd_ps(vgnd, vj1, vgn), f1));
+                                        const __m256 h23 = _mm256_hadd_ps(_mm256_mul_ps(_mm256_fmadd_ps(vgnd, vj2, vgn), f2),
+                                                                          _mm256_mul_ps(_mm256_fmadd_ps(vgnd, vj3, vgn), f3));
+                                        const __m256 sv = _mm256_hadd_ps(h01, h23);
+                                        const __m128 sum4 = _mm_add_ps(_mm256_castps256_ps128(sv), _mm256_extractf128_ps(sv, 1));
+                                        _mm_storeu_ps(newY + j, _mm_add_ps(_mm_loadu_ps(newY + j), sum4));
+                                    }
+                                }
+                            }
+                           #endif
+                            for (; j < m; ++j) {
+                                const float* f = fr + (((size_t)(gcount + j)) & ringMask) * 8;
+                                const float jf = (float)j;
+                                if (anyOld) {
+                                    float v = 0.f;
+                                    for (int b = 0; b < 7; ++b) v += (go0[b] + god[b] * jf) * f[b];
+                                    oldY[j] += v;
+                                }
+                                if (anyNew) {
+                                    float v = 0.f;
+                                    for (int b = 0; b < 7; ++b) v += (gn0[b] + gnd[b] * jf) * f[b];
+                                    newY[j] += v;
+                                }
+                            }
+                        }
+                        const bool frozen = requestedFreeze.load(std::memory_order_relaxed);
+                        for (int j = 0; j < m; ++j) {
+                            const size_t dstIdx = (gcount + j) % B;
+                            t.inAcc[dstIdx] = frozen ? 0.f : oldY[j];
+                            t.freshIn[dstIdx] = frozen ? 0.f : newY[j];
                         }
                     } else for (int j = 0; j < m; ++j) t.inAcc[(gcount + j) % B] = requestedFreeze.load(std::memory_order_relaxed) ? 0.f : y[j];
                 }
@@ -5612,9 +5911,505 @@ struct Engine::Impl {
         }
         publishedDiffractionMisses.store(diffractionScratch.capacityMisses + quickScratch.capacityMisses,std::memory_order_relaxed);
         streamPos.store(gcount, std::memory_order_release);
+        ++tailWorkCalls;
+        tailWorkLast = tailWorkCur;
+        tailWorkTotal += tailWorkCur;
+        if (tailWorkCur > tailWorkMax) tailWorkMax = tailWorkCur;
         if (p7Enabled) p7.processTotalNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tp0).count();
     }
 };
+
+struct Engine::GroupRoutingUpdate {
+    int groups = 1;
+    std::vector<int> sourceGroups;
+    std::vector<int> groupIds, sourceGroupIndex, emptyGroups;
+    std::array<std::vector<int>, EngineConfig::maxGroups> groupSources;
+    int groupRows = 0;
+    std::array<int, EngineConfig::maxGroups> carryOldDense{{-1, -1, -1, -1}};
+    std::vector<float> vHist, creativeTail, creativeDirect, creativeHeld, creativeFrame;
+    std::vector<float> tmpEarly, tmpOut, tailTmp, tailRing;
+    bool swapPredelay = false, swapFreeze = false;
+    WetPredelay wetPredelay;
+    TailFreeze tailFreeze;
+    std::vector<std::unique_ptr<TailConv>> extraSconv;
+    std::vector<std::vector<float>> extraMotionPreRe, extraMotionPreIm, extraMotionFreshPreRe, extraMotionFreshPreIm;
+    struct EqScratch {
+        std::vector<std::array<std::array<float, NB>, kBakeWinCount>> gain;
+        std::vector<std::array<std::array<float, NB - 1>, kBakeWinCount>> lp;
+        std::vector<uint64_t> seen;
+    };
+    std::vector<std::array<EqScratch, 3>> extraSlotEq;
+    struct PortalRunUpdate {
+        std::shared_ptr<Engine::Impl::PortalSlot> slot;
+        std::shared_ptr<Engine::Impl::PortalFx> fx;
+        std::vector<Engine::Impl::PortalSlot::Group> freshGroups;
+        std::vector<Engine::Impl::PortalFx::Byp> freshFxGroups;
+        std::vector<double> nextEchoSt, nextBypSt;
+    };
+    uint64_t portalSerial = 0;
+    std::vector<PortalRunUpdate> portalRuns;
+    std::vector<float> portalMix;
+};
+
+std::shared_ptr<Engine::GroupRoutingUpdate> Engine::prepareGroupRouting(
+    int groups, const std::vector<int>& sourceGroups,
+    const std::array<int, EngineConfig::maxGroups>& newGroupBus,
+    const std::array<int, EngineConfig::maxGroups>& oldGroupBus)
+{
+    auto& q = *p_;
+    if (groups < 1 || groups > EngineConfig::maxGroups) return {};
+    if (!sourceGroups.empty() && sourceGroups.size() != (size_t)q.S) return {};
+    auto upd = std::make_shared<GroupRoutingUpdate>();
+    upd->groups = groups;
+    upd->sourceGroups = sourceGroups;
+    std::array<std::vector<int>, EngineConfig::maxGroups> sourcesByGroup;
+    for (int s = 0; s < q.S; ++s) {
+        const int g = sourceGroups.empty() ? 0 : sourceGroups[(size_t)s];
+        if (g < 0 || g >= groups) return {};
+        sourcesByGroup[(size_t)g].push_back(s);
+    }
+    upd->sourceGroupIndex.resize((size_t)q.S);
+    for (int g = 0; g < groups; ++g) {
+        if (sourcesByGroup[(size_t)g].empty() && groups > 1) {
+            upd->emptyGroups.push_back(g);
+            continue;
+        }
+        const size_t dense = upd->groupIds.size();
+        upd->groupIds.push_back(g);
+        upd->groupSources[dense] = std::move(sourcesByGroup[(size_t)g]);
+        for (int s : upd->groupSources[dense]) upd->sourceGroupIndex[(size_t)s] = (int)dense;
+    }
+    upd->groupRows = (int)upd->groupIds.size() * q.R;
+    const size_t newDenseCount = upd->groupIds.size();
+
+    // Snapshot current topology and resource capacities under control locks (never blocks process()).
+    std::vector<int> oldGroupIds;
+    std::array<std::vector<int>, EngineConfig::maxGroups> oldGroupSources;
+    size_t curSconvTotal = 0;
+    bool needMotionScratch = false;
+    std::shared_ptr<const Engine::Impl::PortalSet> portalSnap;
+    {
+        std::lock_guard<std::mutex> plk(q.portalMx);
+        std::lock_guard<std::mutex> ilk(q.irSnapshotMx);
+        oldGroupIds = q.groupIds;
+        oldGroupSources = q.groupSources;
+        if (q.shared) {
+            curSconvTotal = q.sconv.size() + q.sconvPool.size();
+            needMotionScratch = !q.sconv.empty() && !q.sconv[0]->motionPreRe.empty();
+        }
+        portalSnap = q.portalLatest;
+    }
+
+    const size_t oldDenseCount = oldGroupIds.size();
+    std::array<bool, EngineConfig::maxGroups> oldUsed{};
+    for (size_t nd = 0; nd < newDenseCount; ++nd) {
+        const int nb = newGroupBus[(size_t)upd->groupIds[nd]];
+        for (size_t od = 0; od < oldDenseCount; ++od) {
+            if (oldUsed[od]) continue;
+            if (oldGroupBus[(size_t)oldGroupIds[od]] != nb) continue;
+            // Carry live history only if no source left this bus (newSources is a superset of oldSources).
+            const auto& oldS = oldGroupSources[od];
+            const auto& newS = upd->groupSources[nd];
+            if (std::includes(newS.begin(), newS.end(), oldS.begin(), oldS.end())) {
+                upd->carryOldDense[nd] = (int)od;
+                oldUsed[od] = true;
+                break;
+            }
+        }
+    }
+
+    // Prepare lightweight per-row audio scratch off the audio thread.
+    const size_t rows = (size_t)upd->groupRows;
+    const int ctrl = q.cfg.ctrlInterval;
+    upd->vHist.assign(rows * (q.vMask + 1), 0.f);
+    upd->creativeTail.assign(rows * (size_t)ctrl, 0.f);
+    upd->creativeDirect.assign(rows * (size_t)ctrl, 0.f);
+    upd->creativeHeld.assign(rows * (size_t)ctrl, 0.f);
+    upd->creativeFrame.assign(rows, 0.f);
+    upd->tmpEarly.assign(rows * (size_t)ctrl, 0.f);
+    upd->tmpOut.assign(rows * (size_t)ctrl, 0.f);
+    upd->tailTmp.assign(rows * (size_t)q.B, 0.f);
+    upd->tailRing.assign(rows * (q.tailMask + 1), 0.f);
+
+    if (newDenseCount != oldDenseCount) {
+        upd->swapPredelay = true;
+        upd->wetPredelay.prepare(q.sr, upd->groupRows);
+        upd->swapFreeze = true;
+        upd->tailFreeze.prepare(q.sr, q.R, ctrl, (int)newDenseCount);
+        std::array<double, 7> rt{};
+        for (int b = 0; b < 7; ++b) rt[(size_t)b] = q.freezeRt60[(size_t)b].load(std::memory_order_relaxed);
+        upd->tailFreeze.setRoomDecay(rt);
+    }
+
+    // Allocate missing shared-tail convolvers only if capacity grows above previously pooled maximum.
+    if (q.shared) {
+        const int P = q.tailPartitionsMax;
+        const int bins = (q.B + 1 + 15) & ~15;
+        const size_t needTotal = (size_t)upd->groupRows;
+        if (needTotal > curSconvTotal) {
+            const size_t extra = needTotal - curSconvTotal;
+            upd->extraSconv.reserve(extra);
+            for (size_t k = 0; k < extra; ++k) {
+                auto conv = std::make_unique<TailConv>();
+                auto& t = *conv;
+                t.B = q.B; t.P = P; t.R = 1; t.bins = bins;
+                t.fdlRe.assign((size_t)P * (size_t)bins, 0.f);
+                t.fdlIm.assign((size_t)P * (size_t)bins, 0.f);
+                t.prevIn.assign((size_t)q.B, 0.f);
+                t.inAcc.assign((size_t)q.B, 0.f);
+                t.freshRe.assign(t.fdlRe.size(), 0.f);
+                t.freshIm.assign(t.fdlIm.size(), 0.f);
+                t.freshPrev.assign((size_t)q.B, 0.f);
+                t.freshIn.assign((size_t)q.B, 0.f);
+                t.fdlNz.assign((size_t)P, 0);
+                t.freshNz.assign((size_t)P, 0);
+                t.preRe.assign((size_t)bins, 0.f);
+                t.preIm.assign((size_t)bins, 0.f);
+                t.preFreshRe.assign((size_t)bins, 0.f);
+                t.preFreshIm.assign((size_t)bins, 0.f);
+                t.preCurSlot = -1; t.preHoSlot = -1; t.preDoneQ = 0;
+                upd->extraSconv.push_back(std::move(conv));
+            }
+        }
+        // Always prepare enough lightweight motion scratch in case MotionTail is active/preparing.
+        if (needMotionScratch || (q.motionRequest.load(std::memory_order_relaxed) & 1)) {
+            const size_t scratch = (size_t)kBakeWinCount * (size_t)bins;
+            const size_t count = (size_t)upd->groupRows;
+            upd->extraMotionPreRe.resize(count);
+            upd->extraMotionPreIm.resize(count);
+            upd->extraMotionFreshPreRe.resize(count);
+            upd->extraMotionFreshPreIm.resize(count);
+            upd->extraSlotEq.resize(count);
+            for (size_t i = 0; i < count; ++i) {
+                upd->extraMotionPreRe[i].assign(scratch, 0.f);
+                upd->extraMotionPreIm[i].assign(scratch, 0.f);
+                upd->extraMotionFreshPreRe[i].assign(scratch, 0.f);
+                upd->extraMotionFreshPreIm[i].assign(scratch, 0.f);
+                for (int sl = 0; sl < 3; ++sl) {
+                    auto& eq = upd->extraSlotEq[i][(size_t)sl];
+                    eq.gain.assign(1, {});
+                    for (auto& w : eq.gain.front()) w.fill(1.f);
+                    eq.lp.assign(1, {});
+                    eq.seen.assign(1, ~0ull);
+                }
+            }
+        }
+    }
+
+    // Prepare portal group buffers off the audio thread. When shrinking (e.g. 15 -> 9) and carrying
+    // active buses, zero fresh portal delay lines are allocated.
+    if (portalSnap && !portalSnap->runs.empty()) {
+        upd->portalSerial = portalSnap->serial;
+        if (portalSnap->mix.size() < rows * (size_t)ctrl)
+            upd->portalMix.assign(rows * (size_t)ctrl, 0.f);
+        size_t freshCount = 0;
+        for (size_t nd = 0; nd < newDenseCount; ++nd)
+            if (upd->carryOldDense[nd] < 0) ++freshCount;
+        upd->portalRuns.reserve(portalSnap->runs.size());
+        for (const auto& run : portalSnap->runs) {
+            GroupRoutingUpdate::PortalRunUpdate pru;
+            pru.slot = run.slot;
+            pru.fx = run.fx;
+            const size_t curGrpSize = run.slot ? run.slot->grp.size() : 0;
+            const size_t extraGrow = newDenseCount > curGrpSize ? (newDenseCount - curGrpSize) : 0;
+            const size_t makeCount = std::max(freshCount, extraGrow);
+            if (run.slot && makeCount > 0) {
+                pru.freshGroups.reserve(makeCount);
+                for (size_t k = 0; k < makeCount; ++k)
+                    pru.freshGroups.push_back(q.makePortalGroup(*run.slot));
+            }
+            if (run.fx) {
+                if (makeCount > 0) {
+                    pru.freshFxGroups.reserve(makeCount);
+                    for (size_t k = 0; k < makeCount; ++k)
+                        pru.freshFxGroups.push_back(q.makePortalFxGroup(*run.fx));
+                }
+                const size_t stGroups = std::max(newDenseCount, run.fx->grp.size());
+                pru.nextEchoSt.assign(stGroups * Engine::Impl::kFxChainGroupStride, 0.0);
+                pru.nextBypSt.assign(stGroups * Engine::Impl::kFxChainGroupStride, 0.0);
+            }
+            upd->portalRuns.push_back(std::move(pru));
+        }
+    }
+    return upd;
+}
+
+void Engine::commitGroupRouting(
+    std::shared_ptr<GroupRoutingUpdate>& update,
+    const std::function<void(const std::function<void()>&)>& withAudioLock)
+{
+    if (!update) return;
+    auto& q = *p_;
+    auto& upd = *update;
+    // Strict lock hierarchy: portalMx -> irSnapshotMx -> caller's audio lock (engineLock).
+    std::lock_guard<std::mutex> plk(q.portalMx);
+    std::lock_guard<std::mutex> ilk(q.irSnapshotMx);
+
+    auto apply = [&]() noexcept {
+        const size_t newDenseCount = upd.groupIds.size();
+        const int newGroupRows = upd.groupRows;
+
+        q.cfg.groups = upd.groups;
+        q.cfg.sourceGroups.swap(upd.sourceGroups);
+        q.groupIds.swap(upd.groupIds);
+        q.sourceGroupIndex.swap(upd.sourceGroupIndex);
+        q.emptyGroups.swap(upd.emptyGroups);
+        for (int g = 0; g < EngineConfig::maxGroups; ++g)
+            q.groupSources[(size_t)g].swap(upd.groupSources[(size_t)g]);
+        q.groupRows = newGroupRows;
+
+        const size_t vStride = q.vMask + 1;
+        const size_t tStride = q.tailMask + 1;
+        for (size_t nd = 0; nd < newDenseCount; ++nd) {
+            const int od = upd.carryOldDense[nd];
+            if (od < 0) continue;
+            const size_t srcRows = (size_t)od * (size_t)q.R;
+            const size_t dstRows = nd * (size_t)q.R;
+            const size_t copyV = (size_t)q.R * vStride;
+            const size_t copyT = (size_t)q.R * tStride;
+            if ((srcRows + (size_t)q.R) * vStride <= q.vHist.size() && (dstRows + (size_t)q.R) * vStride <= upd.vHist.size())
+                std::memcpy(upd.vHist.data() + dstRows * vStride, q.vHist.data() + srcRows * vStride, copyV * sizeof(float));
+            if ((srcRows + (size_t)q.R) * tStride <= q.tailRing.size() && (dstRows + (size_t)q.R) * tStride <= upd.tailRing.size())
+                std::memcpy(upd.tailRing.data() + dstRows * tStride, q.tailRing.data() + srcRows * tStride, copyT * sizeof(float));
+        }
+
+        q.vHist.swap(upd.vHist);
+        q.creativeTail.swap(upd.creativeTail);
+        q.creativeDirect.swap(upd.creativeDirect);
+        q.creativeHeld.swap(upd.creativeHeld);
+        q.creativeFrame.swap(upd.creativeFrame);
+        q.tmpEarly.swap(upd.tmpEarly);
+        q.tmpOut.swap(upd.tmpOut);
+        q.tailTmp.swap(upd.tailTmp);
+        q.tailRing.swap(upd.tailRing);
+        if (upd.swapPredelay) std::swap(q.wetPredelay, upd.wetPredelay);
+        if (upd.swapFreeze) {
+            std::swap(q.tailFreeze, upd.tailFreeze);
+            q.tailFreeze.setArmed(q.freezeAvailable.load(std::memory_order_relaxed));
+        }
+
+        // Build bijective permutation over max(oldDenseCount, newDenseCount) so pairwise swaps never lose storage.
+        const auto buildPerm = [&](size_t cap) {
+            std::array<int, EngineConfig::maxGroups> perm{};
+            std::array<bool, EngineConfig::maxGroups> used{};
+            for (size_t i = 0; i < cap; ++i) perm[i] = -1;
+            for (size_t nd = 0; nd < newDenseCount; ++nd) {
+                const int od = upd.carryOldDense[nd];
+                if (od >= 0 && (size_t)od < cap && !used[(size_t)od]) {
+                    perm[nd] = od;
+                    used[(size_t)od] = true;
+                }
+            }
+            size_t nextFree = 0;
+            for (size_t i = 0; i < cap; ++i) {
+                if (perm[i] >= 0) continue;
+                while (nextFree < cap && used[nextFree]) ++nextFree;
+                perm[i] = (int)nextFree;
+                used[nextFree] = true;
+            }
+            return perm;
+        };
+
+        if (q.shared && q.R > 0) {
+            // Pull enough pre-allocated TailConvs from pool / update so sconv covers max(old, new).
+            const size_t targetCapRows = std::max(q.sconv.size(), (size_t)newGroupRows);
+            while (q.sconv.size() < targetCapRows && !q.sconvPool.empty()) {
+                q.sconv.push_back(std::move(q.sconvPool.back()));
+                q.sconvPool.pop_back();
+            }
+            while (q.sconv.size() < targetCapRows && !upd.extraSconv.empty()) {
+                q.sconv.push_back(std::move(upd.extraSconv.back()));
+                upd.extraSconv.pop_back();
+            }
+            const size_t availDense = q.sconv.size() / (size_t)q.R;
+            auto perm = buildPerm(availDense);
+            // Apply permutation to FDL & pre-slice buffers via pairwise swaps (never moves Slot ownership in sconv[0..R-1]).
+            auto swapFdl = [](TailConv& a, TailConv& b) noexcept {
+                a.fdlRe.swap(b.fdlRe); a.fdlIm.swap(b.fdlIm); a.fdlNz.swap(b.fdlNz);
+                a.prevIn.swap(b.prevIn); a.inAcc.swap(b.inAcc);
+                a.freshRe.swap(b.freshRe); a.freshIm.swap(b.freshIm); a.freshNz.swap(b.freshNz);
+                a.freshPrev.swap(b.freshPrev); a.freshIn.swap(b.freshIn);
+                a.preRe.swap(b.preRe); a.preIm.swap(b.preIm);
+                a.preFreshRe.swap(b.preFreshRe); a.preFreshIm.swap(b.preFreshIm);
+                a.motionPreRe.swap(b.motionPreRe); a.motionPreIm.swap(b.motionPreIm);
+                a.motionFreshPreRe.swap(b.motionFreshPreRe); a.motionFreshPreIm.swap(b.motionFreshPreIm);
+                std::swap(a.preCurSlot, b.preCurSlot);
+                std::swap(a.preHoSlot, b.preHoSlot);
+                std::swap(a.prePendingSlot, b.prePendingSlot);
+                std::swap(a.preDoneQ, b.preDoneQ);
+                std::swap(a.preSplit, b.preSplit);
+                std::swap(a.preFreshSplit, b.preFreshSplit);
+                std::swap(a.motionSlices, b.motionSlices);
+                std::swap(a.motionActivePre, b.motionActivePre);
+                std::swap(a.motionIncomingPre, b.motionIncomingPre);
+                std::swap(a.motionSplit, b.motionSplit);
+                std::swap(a.motionFreshSplit, b.motionFreshSplit);
+            };
+            std::array<int, EngineConfig::maxGroups> curAt{};
+            for (size_t i = 0; i < availDense; ++i) curAt[i] = (int)i;
+            for (size_t dst = 0; dst < availDense; ++dst) {
+                const int want = perm[dst];
+                size_t src = dst;
+                while (src < availDense && curAt[src] != want) ++src;
+                if (src < availDense && src != dst) {
+                    for (int r = 0; r < q.R; ++r)
+                        swapFdl(*q.sconv[dst * (size_t)q.R + (size_t)r], *q.sconv[src * (size_t)q.R + (size_t)r]);
+                    std::swap(curAt[dst], curAt[src]);
+                }
+            }
+            // Park excess group convolvers in sconvPool (no deallocation under audio lock).
+            while (q.sconv.size() > (size_t)newGroupRows) {
+                q.sconvPool.push_back(std::move(q.sconv.back()));
+                q.sconv.pop_back();
+            }
+            // Sync metadata & clear FDL nonzero flags for any non-carried group.
+            size_t motionIdx = 0;
+            for (size_t d = 0; d < newDenseCount; ++d) {
+                const bool carried = upd.carryOldDense[d] >= 0;
+                for (int r = 0; r < q.R; ++r) {
+                    const size_t row = d * (size_t)q.R + (size_t)r;
+                    TailConv& conv = *q.sconv[row];
+                    const TailConv& owner = *q.sconv[(size_t)r];
+                    conv.group = (int)d;
+                    conv.bakeSource = r;
+                    if (d > 0) {
+                        conv.head = owner.head;
+                        conv.cur = owner.cur;
+                        conv.prev = owner.prev;
+                        conv.curAtomic.store(owner.curAtomic.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                        conv.appliedRevision.store(owner.appliedRevision.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                        conv.appliedScene.store(owner.appliedScene.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                        conv.hoSlot = owner.hoSlot;
+                        conv.hoAge = owner.hoAge;
+                        conv.inputStart = owner.inputStart;
+                        conv.inputFadeBlocks = owner.inputFadeBlocks;
+                        conv.legacyHandover = owner.legacyHandover;
+                        conv.longN = owner.longN;
+                        conv.longAt = owner.longAt;
+                        conv.longFromPending = owner.longFromPending;
+                        conv.bandRho = owner.bandRho;
+                        conv.publishedHandover.store(owner.publishedHandover.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                        for (int sl = 0; sl < 3; ++sl) {
+                            conv.slot[sl].shareImpulse(owner.slot[sl]);
+                            if (!owner.slot[sl].bakeEqGain.empty() && conv.slot[sl].bakeEqGain.empty() && motionIdx < upd.extraSlotEq.size()) {
+                                conv.slot[sl].bakeEqGain.swap(upd.extraSlotEq[motionIdx][(size_t)sl].gain);
+                                conv.slot[sl].bakeEqLp.swap(upd.extraSlotEq[motionIdx][(size_t)sl].lp);
+                                conv.slot[sl].bakeEqSeen.swap(upd.extraSlotEq[motionIdx][(size_t)sl].seen);
+                            }
+                        }
+                        if (!owner.motionPreRe.empty() && conv.motionPreRe.empty() && motionIdx < upd.extraMotionPreRe.size()) {
+                            conv.motionPreRe.swap(upd.extraMotionPreRe[motionIdx]);
+                            conv.motionPreIm.swap(upd.extraMotionPreIm[motionIdx]);
+                            conv.motionFreshPreRe.swap(upd.extraMotionFreshPreRe[motionIdx]);
+                            conv.motionFreshPreIm.swap(upd.extraMotionFreshPreIm[motionIdx]);
+                        }
+                        ++motionIdx;
+                    }
+                    if (!carried) {
+                        conv.preDoneQ = 0;
+                        conv.motionSlices = 0;
+                        conv.prePendingSlot = -1;
+                        std::fill(conv.fdlNz.begin(), conv.fdlNz.end(), uint8_t(0));
+                        std::fill(conv.freshNz.begin(), conv.freshNz.end(), uint8_t(0));
+                        std::fill(conv.prevIn.begin(), conv.prevIn.end(), 0.f);
+                        std::fill(conv.inAcc.begin(), conv.inAcc.end(), 0.f);
+                        std::fill(conv.freshPrev.begin(), conv.freshPrev.end(), 0.f);
+                        std::fill(conv.freshIn.begin(), conv.freshIn.end(), 0.f);
+                    } else if (conv.motionPreRe.size() != owner.motionPreRe.size()) {
+                        conv.motionSlices = 0;
+                    }
+                }
+            }
+        }
+
+        // Update live portal buffers in lock-step with groupIds.
+        if (const Engine::Impl::PortalSet* ps = q.portalPending.exchange(nullptr, std::memory_order_acq_rel)) {
+            q.portalCur = ps;
+            q.portalAck.store(ps->serial, std::memory_order_release);
+        }
+        if (q.portalLatest && q.portalLatest->serial == upd.portalSerial) {
+            if (!upd.portalMix.empty()) q.portalLatest->mix.swap(upd.portalMix);
+            for (auto& pru : upd.portalRuns) {
+                if (pru.slot) {
+                    auto& grp = pru.slot->grp;
+                    const size_t oldSize = grp.size();
+                    size_t freshIdx = 0;
+                    while (grp.size() < newDenseCount && freshIdx < pru.freshGroups.size())
+                        grp.push_back(std::move(pru.freshGroups[freshIdx++]));
+                    const size_t cap = grp.size();
+                    std::array<bool, EngineConfig::maxGroups> isFresh{};
+                    for (size_t i = oldSize; i < cap; ++i) isFresh[i] = true;
+                    auto perm = buildPerm(cap);
+                    std::array<int, EngineConfig::maxGroups> curAt{};
+                    for (size_t i = 0; i < cap; ++i) curAt[i] = (int)i;
+                    for (size_t dst = 0; dst < cap; ++dst) {
+                        const int want = perm[dst];
+                        size_t src = dst;
+                        while (src < cap && curAt[src] != want) ++src;
+                        if (src < cap && src != dst) {
+                            std::swap(grp[dst], grp[src]);
+                            std::swap(isFresh[dst], isFresh[src]);
+                            std::swap(curAt[dst], curAt[src]);
+                        }
+                    }
+                    for (size_t nd = 0; nd < newDenseCount && nd < grp.size(); ++nd) {
+                        if (upd.carryOldDense[nd] < 0 && !isFresh[nd] && freshIdx < pru.freshGroups.size())
+                            std::swap(grp[nd], pru.freshGroups[freshIdx++]);
+                    }
+                }
+                if (pru.fx) {
+                    auto& fgrp = pru.fx->grp;
+                    const size_t oldSize = fgrp.size();
+                    size_t freshIdx = 0;
+                    while (fgrp.size() < newDenseCount && freshIdx < pru.freshFxGroups.size())
+                        fgrp.push_back(std::move(pru.freshFxGroups[freshIdx++]));
+                    const size_t cap = fgrp.size();
+                    std::array<bool, EngineConfig::maxGroups> isFresh{};
+                    for (size_t i = oldSize; i < cap; ++i) isFresh[i] = true;
+                    auto perm = buildPerm(cap);
+                    std::array<int, EngineConfig::maxGroups> curAt{};
+                    for (size_t i = 0; i < cap; ++i) curAt[i] = (int)i;
+                    for (size_t dst = 0; dst < cap; ++dst) {
+                        const int want = perm[dst];
+                        size_t src = dst;
+                        while (src < cap && curAt[src] != want) ++src;
+                        if (src < cap && src != dst) {
+                            std::swap(fgrp[dst], fgrp[src]);
+                            std::swap(isFresh[dst], isFresh[src]);
+                            std::swap(curAt[dst], curAt[src]);
+                        }
+                    }
+                    for (size_t nd = 0; nd < newDenseCount && nd < fgrp.size(); ++nd) {
+                        if (upd.carryOldDense[nd] < 0 && !isFresh[nd] && freshIdx < pru.freshFxGroups.size())
+                            std::swap(fgrp[nd], pru.freshFxGroups[freshIdx++]);
+                    }
+                    const size_t stride = Engine::Impl::kFxChainGroupStride;
+                    for (size_t nd = 0; nd < newDenseCount; ++nd) {
+                        const int od = upd.carryOldDense[nd];
+                        if (od >= 0 && ((size_t)od + 1) * stride <= pru.fx->echoD.st.size()
+                            && (nd + 1) * stride <= pru.nextEchoSt.size()) {
+                            std::copy_n(pru.fx->echoD.st.data() + (size_t)od * stride, stride,
+                                        pru.nextEchoSt.data() + nd * stride);
+                        }
+                        if (od >= 0 && ((size_t)od + 1) * stride <= pru.fx->bypD.st.size()
+                            && (nd + 1) * stride <= pru.nextBypSt.size()) {
+                            std::copy_n(pru.fx->bypD.st.data() + (size_t)od * stride, stride,
+                                        pru.nextBypSt.data() + nd * stride);
+                        }
+                    }
+                    pru.fx->echoD.st.swap(pru.nextEchoSt);
+                    pru.fx->bypD.st.swap(pru.nextBypSt);
+                }
+            }
+            if (q.portalCur != q.portalLatest.get()) {
+                q.portalCur = q.portalLatest.get();
+                q.portalAck.store(q.portalLatest->serial, std::memory_order_release);
+            }
+        }
+    };
+
+    withAudioLock(apply);
+}
 
 Engine::Engine(const Scene& scene, const EngineConfig& cfg) : p_(new Impl(scene, cfg)) {}
 Engine::~Engine() = default;
@@ -5807,6 +6602,7 @@ bool Engine::tailIsCurrent() const {
         return false;
     if (p_->shared) {
         if (p_->sharedBusy.load(std::memory_order_acquire)) return false;
+        std::lock_guard<std::mutex> lock(p_->irSnapshotMx);
         for (const auto& c : p_->sconv) if (c->pending.load()>=0 || c->appliedRevision.load(std::memory_order_acquire)!=revision || c->appliedScene.load(std::memory_order_acquire)!=scene) return false;
     } else for (const auto& s : p_->srcs) if (s->tail.workerBusy.load(std::memory_order_acquire) || s->tail.pending.load()>=0 || s->tail.appliedRevision.load(std::memory_order_acquire)!=revision || s->tail.appliedScene.load(std::memory_order_acquire)!=scene) return false;
     return true;
@@ -5884,6 +6680,8 @@ bool Engine::copyTailForOffline(const Engine& reference) {
             const size_t scratch = (size_t)to.R * kBakeWinCount * to.bins;
             to.motionPreRe.resize(scratch);
             to.motionPreIm.resize(scratch);
+            to.motionFreshPreRe.resize(scratch);
+            to.motionFreshPreIm.resize(scratch);
         } else target=active;
         target.revision=dst.qualitySerial.load();target.sceneRevision=dst.geomSerial.load();
         to.pending=-1;to.appliedRevision=target.revision;to.appliedScene=target.sceneRevision;
@@ -6254,6 +7052,35 @@ std::vector<std::shared_ptr<const BakedTable>> Engine::bakedTablesSnapshot() con
     auto list=std::atomic_load(&p_->bakeDiagnosticList);
     if(list)for(const auto&t:*list)out.push_back(std::make_shared<BakedTable>(t));
     return out;
+}
+
+Engine::TailWorkStats Engine::tailWorkStats() const noexcept {
+    TailWorkStats s{};
+    const auto& q = *p_;
+    s.processCalls = q.tailWorkCalls;
+    s.lastParts = q.tailWorkLast;
+    s.maxParts = q.tailWorkMax;
+    s.totalParts = q.tailWorkTotal;
+    s.activeChannels = q.shared ? q.groupRows : (q.S * q.R);
+    if (q.shared && !q.sconv.empty()) {
+        const auto& t = *q.sconv.front();
+        const int cur = t.curAtomic.load(std::memory_order_relaxed);
+        if (cur >= 0 && cur < 3) s.slotPartitions = t.slot[cur].partitions;
+    } else if (!q.shared && !q.srcs.empty()) {
+        const auto& t = q.srcs.front()->tail;
+        const int cur = t.curAtomic.load(std::memory_order_relaxed);
+        if (cur >= 0 && cur < 3) s.slotPartitions = t.slot[cur].partitions;
+    }
+    return s;
+}
+
+void Engine::resetTailWorkStats() noexcept {
+    auto& q = *p_;
+    q.tailWorkCur = 0;
+    q.tailWorkCalls = 0;
+    q.tailWorkLast = 0;
+    q.tailWorkMax = 0;
+    q.tailWorkTotal = 0;
 }
 
 Engine::P7ProfileStats Engine::p7ProfileStats() const {

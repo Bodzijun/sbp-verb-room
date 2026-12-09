@@ -1,4 +1,4 @@
-# Verb Room 0.6.1 user manual
+# Verb Room 0.6.2 user manual
 
 [Українська версія](Manual_uk.md)
 
@@ -22,7 +22,7 @@
 
 ## 1. What Verb Room is
 
-Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.6.1 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
+Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.6.2 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
 
 <a name="quick-start"></a>
 
@@ -242,7 +242,7 @@ In hosts where auxiliary VST3 effect outputs are unavailable or ignored (such as
 2. Turn on **Enabled** to follow the path. **Closed** joins the end back to the start. **Smooth** curves through the points. With a closed path, **Laps** sets the number of circuits across the movement window, or turn on **Endless (∞)** to circulate continuously at a constant speed for as long as the transport runs.
 3. Drag **Position** to check the movement. **Start %** and **End %** define the window within the 0–100% control range, with the object held at either end outside that window. Point **Time %** keys set when specific points are reached within the window. Easing shapes travel between points. The **Path timeline** button opens the timeline panel, where you can see windows, keys, and playheads together. Its horizontal axis is Position percent. Put the timing in seconds or beats on the REAPER envelope.
 4. To couple paths, assign each enabled path to the same **Group** under **Coupling**. Each object keeps its own route, time window, and easing, and the group shares one **Position** driver. Read **Drives Group …** or **Driven by …** in the inspector. A follower's own Path position envelope does not drive the group.
-5. Choose **Orientation**. **Manual** follows the source's **Azimuth** or listener's **Yaw**. **Along path** follows path direction, and **Look at** faces a source, the listener, or a fixed **Point…**. In WebView, activating **Along path** or choosing a **Look at** target sets Azimuth/Yaw to zero in the same Undo step. Later changes to the angle act as an offset. Loading a project or preset preserves the saved angles. Undo from the native editor does not restore a source’s azimuth. **Profile aim** remains an additional adjustment for the source profile.
+5. Choose **Orientation**. **Manual** follows the source's **Azimuth** or listener's **Yaw**. **Along path** follows path direction, and **Look at** faces a source, the listener, or a fixed **Point…**. In WebView, activating **Along path** or choosing a **Look at** target sets Azimuth/Yaw to zero in the same Undo step, unless you are holding the Azimuth/Yaw knob at that moment (in which case the reset is skipped and only the orientation mode or target changes). Later changes to the angle act as an offset. Loading a project or preset preserves the saved angles. Undo and Redo restore both the orientation mode and the source's Azimuth or listener's Yaw from WebView, the native/Classic editor, or host-key undo commands. **Profile aim** remains an additional adjustment for the source profile.
 
 ![Timeline panel with the listener and a source on different windows in Group 1](images/manual/group-timeline.png)
 
@@ -728,7 +728,7 @@ xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Verb Room.vst3
 
 With more than four sources, early reflections update in batches and glide between updates during motion. The geometry is **2.5D**, with vertical walls and horizontal surfaces. Low-frequency wave modes are outside this model. The late tail is a statistical estimate, and the Energy analyzer shows modeled coverage with unit excitation. Treat the readouts as model diagnostics and audition the scene in the session.
 
-The owner tested the pre-release 0.6.1 build in REAPER on Windows. Earlier REAPER verification covers the 0.5.3 timeline and automation changes and releases through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.6.1 release notes](Release_0.6.1_en.md)
+The owner tested the pre-release 0.6.1 build in REAPER on Windows, and 0.6.2 is verified through isolated Windows x64 regression and real-time transition suites. Earlier REAPER verification covers the 0.5.3 timeline and automation changes and releases through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.6.2 release notes](Release_0.6.2_en.md)
 
 <a name="reporting"></a>
 

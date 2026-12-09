@@ -710,4 +710,15 @@ Project state and .verbroom format 2 store the optional record as a `Follow` chi
 
 **Журнал 1.4 · 2026-12-08.** У прототипі R061-D1 були `type: "dispersive"` + `dispersive{amount, cornerHz, direction}` + `portals.dispersive`; до випуску замінено (R061-D4) на модулі `echo.enabled` / `dispersion` / `order` і `portals.modules`. Щодо 1.3 зміни лише додають поля.
 
+## Verb Room 0.6.2 · Спільний Undo орієнтації й азимута (WebView 1.5)
+
+`schemaVersion: 1` і `contractVersion: 1` збережено. У цьому релізі `capabilities.contractMinor: 5`, `capabilities.pluginVersion: "0.6.2"`, а прапорець `capabilities.features["orientation.resetAzimuth"]` (`available: true`) оголошує підтримку необов'язкового булевого поля `resetAzimuth` у команді `path.setFlags`.
+
+- **Команда `path.setFlags`:** із `resetAzimuth: true` плагін у межах того самого кроку Undo встановлює host-параметр `s{n}az` (для джерела) або `laz` (для слухача) у `0`, а також обнуляє застарілий `orientOffset`, якщо його не передано явно в тій самій команді. Якщо в цей момент користувач уже утримує ручку Azimuth/Yaw (відкритий жест за `EditorSession::GestureWatch`), скидання `s{n}az`/`laz` і застарілого `orientOffset` пропускається (поведінка 0.6.1): застосовується лише режим/ціль орієнтації, а крок Undo містить тільки фактично змінений `Path`. Небулеве значення повертає `invalid` (`field: "resetAzimuth"`).
+- **Undo / Redo:** попереднє й нове значення `Path` і (коли скидання виконано) `Param` зберігаються в одному записі `EditorSession` (мітка `"Orientation"`). Undo і Redo однаково відновлюють фактично змінені ключі незалежно від джерела виклику — з WebView (`history.undo` / `history.redo`), із нативного редактора Classic (`VerbEditor::undo()` / `Ctrl+Z`) або прямого C++ API `EditorSession::undo()/redo()`.
+- **Автоматизація хоста й жести:** запис параметра Azimuth/Yaw під час виконання команди, Undo та Redo проходить через стандартний host-жест (`beginChangeGesture` / `setValueNotifyingHost` / `endChangeGesture`), тому режими Touch / Latch фіксують зміну як звичайний поворот ручки. Якщо користувач утримує ручку під час Undo/Redo, `applyTargets()` записує значення всередині вже відкритого жесту без вкладених `begin`/`end`. Відтворення автоматизації хоста не проходить через `EditorSession` і не створює кроків Undo.
+- **Сумісність:** WebView-клієнт без capability 1.5 (старіший плагін) не надсилає `resetAzimuth` і зберігає попередню сумісну поведінку; завантаження проєкту, стану чи `.verbroom` нічого не скидає. Формати сцени, стану та кількість параметрів не змінюються.
+
+**Журнал 1.5 · 2026-12-09.** Додано `capabilities.features["orientation.resetAzimuth"]` і необов'язкове поле `resetAzimuth` у `path.setFlags` для парного Undo/Redo режиму орієнтації та Azimuth/Yaw у C++ плагіні з пропуском скидання під час утримання ручки. Щодо 1.4 зміни лише додають поля.
+
 [Схема capability](../web-ui/schema/capabilities.schema.json) · [Схема стану](../web-ui/schema/state.schema.json) · [Схема команд](../web-ui/schema/command.schema.json) · [Нативний контракт](../plugin/WebContractDefaults.h)

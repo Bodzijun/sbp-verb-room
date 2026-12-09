@@ -9,8 +9,9 @@ def write_binary_readme(stage: Path, version: str, target: str) -> None:
             "Windows x64",
             "Copy the entire `Verb Room.vst3` folder to "
             "`C:\\Program Files\\Common Files\\VST3\\`.\n\n"
-            "The Windows build requires an AVX2/FMA-capable CPU. The new web interface uses the Microsoft WebView2 "
-            "Runtime (normally present on Windows 10/11); without it the classic interface opens.\n\n"
+            "The Windows build requires an AVX2/FMA-capable CPU. No Visual C++ Redistributable is needed. "
+            "WebView2 Runtime is required for the new interface (normally present on Windows 10/11); "
+            "without it the classic editor opens.\n\n"
             "To convert directivity profiles, open the extracted `tools/` folder and run `VerbDir Converter.cmd`.",
         ),
         "macos-universal": (

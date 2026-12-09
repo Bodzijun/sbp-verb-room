@@ -31,7 +31,7 @@ test('R061-D5 FX portal fixtures and contract 1.3 document defaults', async t =>
   const store = createStore(bridge);
   t.after(() => { store.dispose(); bridge.dispose(); });
   await store.start();
-  assert.equal(store.state.capabilities.contractMinor, 4);
+  assert.ok(store.state.capabilities.contractMinor >= 4);
   assert.equal(store.state.capabilities.features['portals.modules'].available, true);
   const [legacy] = store.state.document.portals;
   assert.equal(legacy.echo.enabled, true);
