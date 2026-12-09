@@ -1,9 +1,9 @@
 {
-  "version": "0.6.1",
+  "version": "0.6.2",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "FX portal (Preview): portals are now blocks of Echo and Dispersion modules with Enabled switches, order and Build-up; Echo off gives a geometry-only arrival; Dispersion has Length, Frequency, Width and Direction.",
-    "Look at and Along path zero Azimuth/Yaw when activated, so objects face the target or path immediately; manual edits then act as an offset.",
-    "Tidier Path → Shape layout with live preview. Echo-only scenes and projects are unchanged; 0.6.0 reads an FX portal as plain Echo."
+    "Undo from any editor restores both the orientation mode and Azimuth/Yaw in one step; a held Azimuth/Yaw knob is not reset.",
+    "Fewer audio spikes when switching stem buses and routes: in-place rerouting, worst block 6–9 ms instead of 38–46 ms in our heavy-scene Windows tests.",
+    "Windows: static C runtime, so no Visual C++ Redistributable is needed. WebView2 Runtime is still required for the new interface."
   ]
 }
