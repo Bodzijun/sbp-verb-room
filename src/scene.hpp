@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -134,6 +135,8 @@ inline const std::vector<Material>& surfacePresets() {
         v.push_back(mk("Plants",             SC_Furniture, {.08, .12, .20, .30, .40, .45, .45}, {3, 3, 4, 4, 5, 5, 5}, .60, .90));
         v.push_back(mk("Furniture_clutter",  SC_Furniture, {.20, .25, .30, .35, .35, .35, .35}, {4, 5, 6, 7, 8, 9, 9}, .50, .90));
         v.push_back(mk("Tree_bark",          SC_Outdoor,   {.60, .48, .22, .16, .20, .32, .44}, OP, .45, .90));
+        v.push_back(mk("Curtain_heavy_wall", SC_Fabric,    {.35, .55, .72, .80, .82, .80, .75}, OP, .20, .60));
+        v.push_back(mk("Curtain_light_wall", SC_Fabric,    {.15, .25, .35, .42, .46, .48, .45}, OP, .15, .50));
         return v;
     }();
     return p;
@@ -336,6 +339,125 @@ inline std::string sanitizePortalName(std::string n) {
     return n.empty() ? std::string("Echo portal") : n;
 }
 
+// Scene states (0.7 stage 1, Preview): one axis (x in [0, 1]) with 2..3 keys whose overrides replace surface
+// materials (group -> material, or material -> material) on top of the base scene (key 0 at pos 0). Written as
+// `#@verbroom-editor-v2 stateAxis / stateKey / stateSet` lines (only when present); older builds ignore them
+// as unknown v2 records and play key 0 unchanged.
+constexpr int kMaxStateAxes = 1;
+constexpr int kMinStateKeys = 2;
+constexpr int kMaxStateKeys = 3;
+constexpr int kMaxStateOverrides = 32;
+constexpr double kStateMinMsDefault = 50.0;
+constexpr double kStateMinMsMin = 0.0;
+constexpr double kStateMinMsMax = 2000.0;
+constexpr double kStatePosEps = 1e-6;
+
+enum class StateInterp : int { Linear = 0, Smooth = 1 };
+inline const char* stateInterpName(StateInterp m) { return m == StateInterp::Smooth ? "smooth" : "linear"; }
+inline bool stateInterpFromName(const std::string& n, StateInterp& out) {
+    if (n == "linear") { out = StateInterp::Linear; return true; }
+    if (n == "smooth") { out = StateInterp::Smooth; return true; }
+    return false;
+}
+
+enum class StateOverrideTarget : int { Group = 0, Material = 1 };
+inline const char* stateOverrideTargetName(StateOverrideTarget t) {
+    return t == StateOverrideTarget::Material ? "material" : "group";
+}
+inline bool stateOverrideTargetFromName(const std::string& n, StateOverrideTarget& out) {
+    if (n == "group") { out = StateOverrideTarget::Group; return true; }
+    if (n == "material") { out = StateOverrideTarget::Material; return true; }
+    return false;
+}
+
+inline std::string sanitizeStateName(std::string n, const char* fallback = "State") {
+    n.erase(std::remove_if(n.begin(), n.end(), [](char ch) { return ch == '\r' || ch == '\n' || ch == '\t'; }), n.end());
+    if (n.size() > 64) {
+        size_t cut = 64;
+        while (cut > 0 && ((unsigned char)n[cut] & 0xC0) == 0x80) --cut;  // never split a UTF-8 sequence
+        n.resize(cut);
+    }
+    return n.empty() ? std::string(fallback ? fallback : "State") : n;
+}
+inline std::string sanitizeStateGroup(std::string g) {
+    for (char& ch : g) if (ch == '\r' || ch == '\n' || ch == '\t') ch = ' ';
+    return g;
+}
+
+struct StateOverride {
+    StateOverrideTarget targetKind = StateOverrideTarget::Group;
+    std::string targetGroup;  // used when targetKind == Group (matches SurfaceTag.group)
+    int targetMat = -1;       // used when targetKind == Material (index into Scene::mats)
+    int mat = -1;             // replacement material (index into Scene::mats)
+};
+inline bool operator==(const StateOverride& a, const StateOverride& b) {
+    return a.targetKind == b.targetKind
+        && (a.targetKind == StateOverrideTarget::Group ? a.targetGroup == b.targetGroup : a.targetMat == b.targetMat)
+        && a.mat == b.mat;
+}
+inline bool operator!=(const StateOverride& a, const StateOverride& b) { return !(a == b); }
+
+struct StateKey {
+    int index = 0;         // 0 is always the base scene at pos 0; non-base keys carry material overrides
+    double pos = 0.0;      // position along the axis in [0, 1]
+    std::string name;      // display label (<= 64 UTF-8 bytes, single line)
+    std::vector<StateOverride> overrides;  // empty for base key 0; at most kMaxStateOverrides
+};
+inline bool operator==(const StateKey& a, const StateKey& b) {
+    return a.index == b.index && a.pos == b.pos && a.name == b.name && a.overrides == b.overrides;
+}
+inline bool operator!=(const StateKey& a, const StateKey& b) { return !(a == b); }
+
+struct StateAxis {
+    int id = 1;                         // 1..kMaxStateAxes
+    std::string name = "State";         // display label (<= 64 UTF-8 bytes, single line)
+    StateInterp interp = StateInterp::Linear;
+    double minMs = kStateMinMsDefault;  // 0..2000 ms slew time
+    std::vector<StateKey> keys;         // 2..kMaxStateKeys sorted by pos (key 0 at pos 0)
+};
+inline bool operator==(const StateAxis& a, const StateAxis& b) {
+    return a.id == b.id && a.name == b.name && a.interp == b.interp && a.minMs == b.minMs && a.keys == b.keys;
+}
+inline bool operator!=(const StateAxis& a, const StateAxis& b) { return !(a == b); }
+
+struct StateValidationResult {
+    bool ok = true;
+    std::string reasonCode;
+    std::string message;
+    explicit operator bool() const noexcept { return ok; }
+};
+
+struct SceneStateError : std::runtime_error {
+    std::string reasonCode;
+    SceneStateError(std::string code, const std::string& msg)
+        : std::runtime_error(msg), reasonCode(std::move(code)) {}
+};
+
+struct ParseSceneOptions {
+    bool parseStates = true;  // false emulates pre-0.7 parsers that ignore stateAxis/stateKey/stateSet v2 lines
+};
+
+struct StateEvalWeights {
+    int keyA = 0;       // index into axis.keys (sorted by pos)
+    int keyB = 0;       // index into axis.keys
+    double weightA = 1.0;
+    double weightB = 0.0;
+};
+
+struct StateSurfaceMask {
+    bool active = false;
+    std::vector<uint8_t> walls;
+    std::vector<uint8_t> wallNoShell;  // 1 if wall i is overridden and has tau[3] >= 0.48 in at least one key (incl. base key 0)
+    std::vector<uint8_t> floorZones;
+    std::vector<uint8_t> ceilZones;
+    bool floor = false;
+    bool ceil = false;
+    bool wallOverridden(int i) const noexcept { return active && i >= 0 && (size_t)i < walls.size() && walls[(size_t)i] != 0; }
+    bool wallExcludedFromShells(int i) const noexcept { return active && i >= 0 && (size_t)i < wallNoShell.size() && wallNoShell[(size_t)i] != 0; }
+    bool floorZoneOverridden(int i) const noexcept { return active && i >= 0 && (size_t)i < floorZones.size() && floorZones[(size_t)i] != 0; }
+    bool ceilZoneOverridden(int i) const noexcept { return active && i >= 0 && (size_t)i < ceilZones.size() && ceilZones[(size_t)i] != 0; }
+};
+
 struct Scene {
     double sr = 48000;
     double length = 2.0;  // rendered IR length, seconds
@@ -366,6 +488,7 @@ struct Scene {
     bool hasAutomationRange = false;
     std::array<double, 6> automationRange{-200.0, 200.0, -200.0, 200.0, 0.0, 30.0};
     std::vector<Portal> portals;  // echo portals, at most kMaxPortals; no effect on the traced world
+    std::vector<StateAxis> stateAxes;  // scene state axes (0.7 Preview), at most kMaxStateAxes
 };
 
 inline bool pointInZone(const Zone& z, double x, double y) {  // even-odd rule
@@ -458,6 +581,399 @@ inline void sanitizePortals(std::vector<Portal>& portals) {
         if (bad) keep[i].id = ++maxId;
     }
     portals = std::move(keep);
+}
+
+inline bool sceneHasStates(const Scene& s) noexcept { return !s.stateAxes.empty(); }
+
+inline bool sceneHasStateOverrides(const Scene& s) noexcept {
+    for (const auto& ax : s.stateAxes)
+        for (const auto& k : ax.keys)
+            if (k.index != 0 && !k.overrides.empty()) return true;
+    return false;
+}
+
+inline const StateAxis* findStateAxis(const Scene& s, int axisId) noexcept {
+    for (const auto& ax : s.stateAxes) if (ax.id == axisId) return &ax;
+    return nullptr;
+}
+inline StateAxis* findStateAxis(Scene& s, int axisId) noexcept {
+    for (auto& ax : s.stateAxes) if (ax.id == axisId) return &ax;
+    return nullptr;
+}
+
+inline const StateKey* findStateKey(const StateAxis& ax, int keyIndex) noexcept {
+    for (const auto& k : ax.keys) if (k.index == keyIndex) return &k;
+    return nullptr;
+}
+inline StateKey* findStateKey(StateAxis& ax, int keyIndex) noexcept {
+    for (auto& k : ax.keys) if (k.index == keyIndex) return &k;
+    return nullptr;
+}
+
+inline bool sceneHasSurfaceGroup(const Scene& s, const std::string& group) {
+    if (group.empty()) return false;
+    if (s.floorEditor.group == group || s.ceilEditor.group == group) return true;
+    for (const auto& w : s.walls) if (w.editor.group == group) return true;
+    for (const auto& z : s.floorZones) if (z.editor.group == group) return true;
+    for (const auto& z : s.ceilZones) if (z.editor.group == group) return true;
+    return false;
+}
+
+inline bool stateOverrideSameTarget(const StateOverride& a, const StateOverride& b) {
+    if (a.targetKind != b.targetKind) return false;
+    return a.targetKind == StateOverrideTarget::Group ? (a.targetGroup == b.targetGroup) : (a.targetMat == b.targetMat);
+}
+
+// Marks every surface targeted by at least one override across all state keys.
+// Empty / inactive when the scene has no state axes (zero allocations on ordinary scenes).
+inline StateSurfaceMask computeStateSurfaceMask(const Scene& s) {
+    StateSurfaceMask mask;
+    if (s.stateAxes.empty()) return mask;
+    mask.active = true;
+    mask.walls.assign(s.walls.size(), 0);
+    mask.wallNoShell.assign(s.walls.size(), 0);
+    mask.floorZones.assign(s.floorZones.size(), 0);
+    mask.ceilZones.assign(s.ceilZones.size(), 0);
+    for (const auto& ax : s.stateAxes) {
+        for (const auto& k : ax.keys) {
+            if (k.index == 0) continue;
+            for (const auto& ov : k.overrides) {
+                if (ov.targetKind == StateOverrideTarget::Group) {
+                    if (ov.targetGroup.empty()) continue;
+                    for (size_t i = 0; i < s.walls.size(); ++i)
+                        if (s.walls[i].editor.group == ov.targetGroup) mask.walls[i] = 1;
+                    for (size_t i = 0; i < s.floorZones.size(); ++i)
+                        if (s.floorZones[i].editor.group == ov.targetGroup) mask.floorZones[i] = 1;
+                    for (size_t i = 0; i < s.ceilZones.size(); ++i)
+                        if (s.ceilZones[i].editor.group == ov.targetGroup) mask.ceilZones[i] = 1;
+                    if (s.floorEditor.group == ov.targetGroup) mask.floor = true;
+                    if (s.ceilEditor.group == ov.targetGroup) mask.ceil = true;
+                } else if (ov.targetKind == StateOverrideTarget::Material && ov.targetMat >= 0) {
+                    for (size_t i = 0; i < s.walls.size(); ++i)
+                        if (s.walls[i].mat == ov.targetMat) mask.walls[i] = 1;
+                    for (size_t i = 0; i < s.floorZones.size(); ++i)
+                        if (s.floorZones[i].mat == ov.targetMat) mask.floorZones[i] = 1;
+                    for (size_t i = 0; i < s.ceilZones.size(); ++i)
+                        if (s.ceilZones[i].mat == ov.targetMat) mask.ceilZones[i] = 1;
+                    if (s.floorMat == ov.targetMat) mask.floor = true;
+                    if (s.ceilMat == ov.targetMat) mask.ceil = true;
+                }
+            }
+        }
+    }
+    // Aperture rule (b): exclude an overridden wall from buildShells() if its effective material reaches
+    // tau[3] >= 0.48 in at least one key (including base key 0), matching buildShells()'s m.tau[3] < 0.48 threshold.
+    auto isHighTau = [&](int matIdx) {
+        return matIdx >= 0 && matIdx < (int)s.mats.size() && s.mats[(size_t)matIdx].tau[3] >= 0.48;
+    };
+    for (size_t i = 0; i < s.walls.size(); ++i) {
+        if (!mask.walls[i]) continue;
+        if (isHighTau(s.walls[i].mat)) { mask.wallNoShell[i] = 1; continue; }
+        for (const auto& ax : s.stateAxes) {
+            for (const auto& k : ax.keys) {
+                if (k.index == 0) continue;
+                int effMat = s.walls[i].mat;
+                for (const auto& ov : k.overrides)
+                    if (ov.targetKind == StateOverrideTarget::Material && s.walls[i].mat == ov.targetMat) effMat = ov.mat;
+                for (const auto& ov : k.overrides)
+                    if (ov.targetKind == StateOverrideTarget::Group && !ov.targetGroup.empty() && s.walls[i].editor.group == ov.targetGroup) effMat = ov.mat;
+                if (isHighTau(effMat)) { mask.wallNoShell[i] = 1; break; }
+            }
+            if (mask.wallNoShell[i]) break;
+        }
+    }
+    return mask;
+}
+
+// Evaluates piecewise-linear or smoothstep weights on a state axis for x in [0, 1].
+// Expects axis.keys to be sorted by ascending pos (as guaranteed by parseScene / sanitizeScene / addStateKey).
+inline StateEvalWeights evaluateStateAxis(const StateAxis& axis, double x) {
+    StateEvalWeights w;
+    if (axis.keys.empty()) return w;
+    const double xc = std::isfinite(x) ? std::min(std::max(x, 0.0), 1.0) : 0.0;
+    const int n = (int)axis.keys.size();
+    if (n == 1 || xc <= axis.keys.front().pos) {
+        w.keyA = w.keyB = 0;
+        w.weightA = 1.0; w.weightB = 0.0;
+        return w;
+    }
+    if (xc >= axis.keys.back().pos) {
+        w.keyA = w.keyB = n - 1;
+        w.weightA = 1.0; w.weightB = 0.0;
+        return w;
+    }
+    for (int i = 0; i + 1 < n; ++i) {
+        const double p0 = axis.keys[(size_t)i].pos;
+        const double p1 = axis.keys[(size_t)(i + 1)].pos;
+        if (xc >= p0 && xc <= p1) {
+            const double span = p1 - p0;
+            double t = span > 1e-12 ? (xc - p0) / span : 0.0;
+            t = std::min(std::max(t, 0.0), 1.0);
+            if (axis.interp == StateInterp::Smooth) t = t * t * (3.0 - 2.0 * t);
+            w.keyA = i;
+            w.keyB = i + 1;
+            w.weightA = 1.0 - t;
+            w.weightB = t;
+            return w;
+        }
+    }
+    w.keyA = w.keyB = n - 1;
+    w.weightA = 1.0; w.weightB = 0.0;
+    return w;
+}
+
+inline StateValidationResult validateSceneStates(const Scene& s) {
+    auto fail = [](const char* code, std::string msg) -> StateValidationResult {
+        return {false, code, std::move(msg)};
+    };
+    if (s.stateAxes.empty()) return {true, {}, {}};
+    if ((int)s.stateAxes.size() > kMaxStateAxes)
+        return fail("state-axis-limit", "Scene exceeds the maximum of " + std::to_string(kMaxStateAxes) + " state axis");
+    for (size_t ai = 0; ai < s.stateAxes.size(); ++ai) {
+        const StateAxis& ax = s.stateAxes[ai];
+        if (ax.id < 1 || ax.id > kMaxStateAxes)
+            return fail("state-axis-limit", "State axis id " + std::to_string(ax.id) + " is outside 1.." + std::to_string(kMaxStateAxes));
+        for (size_t aj = 0; aj < ai; ++aj)
+            if (s.stateAxes[aj].id == ax.id)
+                return fail("state-axis-duplicate", "Duplicate state axis id " + std::to_string(ax.id));
+        if (ax.interp != StateInterp::Linear && ax.interp != StateInterp::Smooth)
+            return fail("state-invalid-interp", "Invalid state interpolation mode");
+        if (!std::isfinite(ax.minMs) || ax.minMs < kStateMinMsMin || ax.minMs > kStateMinMsMax)
+            return fail("state-minms-out-of-range", "State axis minMs must be within 0..2000");
+        if ((int)ax.keys.size() > kMaxStateKeys)
+            return fail("state-key-limit", "State axis exceeds the maximum of " + std::to_string(kMaxStateKeys) + " keys");
+        bool hasBase = false;
+        for (size_t ki = 0; ki < ax.keys.size(); ++ki) {
+            const StateKey& k = ax.keys[ki];
+            if (k.index < 0)
+                return fail("state-invalid-syntax", "State key index must be non-negative");
+            for (size_t kj = 0; kj < ki; ++kj)
+                if (ax.keys[kj].index == k.index)
+                    return fail("state-key-duplicate", "Duplicate state key index " + std::to_string(k.index));
+            if (!std::isfinite(k.pos) || k.pos < 0.0 || k.pos > 1.0)
+                return fail("state-key-pos-out-of-range", "State key position must be within [0, 1]");
+            if (k.index == 0) {
+                hasBase = true;
+                if (std::fabs(k.pos) > kStatePosEps)
+                    return fail("state-base-key-pos-invalid", "Base state key 0 must have position 0");
+                if (!k.overrides.empty())
+                    return fail("state-base-key-override", "Base state key 0 cannot have material overrides");
+            }
+            for (size_t kj = 0; kj < ki; ++kj)
+                if (std::fabs(ax.keys[kj].pos - k.pos) <= kStatePosEps)
+                    return fail("state-key-pos-duplicate", "Duplicate state key position");
+            if ((int)k.overrides.size() > kMaxStateOverrides)
+                return fail("state-override-limit", "State key exceeds the maximum of " + std::to_string(kMaxStateOverrides) + " overrides");
+            for (size_t oi = 0; oi < k.overrides.size(); ++oi) {
+                const StateOverride& ov = k.overrides[oi];
+                if (ov.targetKind != StateOverrideTarget::Group && ov.targetKind != StateOverrideTarget::Material)
+                    return fail("state-invalid-syntax", "Invalid state override target kind");
+                if (ov.targetKind == StateOverrideTarget::Group) {
+                    if (!sceneHasSurfaceGroup(s, ov.targetGroup))
+                        return fail("state-unknown-group", "Unknown surface group '" + ov.targetGroup + "'");
+                } else {
+                    if (ov.targetMat < 0 || ov.targetMat >= (int)s.mats.size())
+                        return fail("state-unknown-material", "Unknown target material index " + std::to_string(ov.targetMat));
+                }
+                if (ov.mat < 0 || ov.mat >= (int)s.mats.size())
+                    return fail("state-unknown-material", "Unknown replacement material index " + std::to_string(ov.mat));
+                for (size_t oj = 0; oj < oi; ++oj)
+                    if (stateOverrideSameTarget(k.overrides[oj], ov))
+                        return fail("state-override-duplicate", "Duplicate override target on state key " + std::to_string(k.index));
+            }
+        }
+        if (!hasBase)
+            return fail("state-missing-base-key", "State axis must define base key 0 at position 0");
+        if ((int)ax.keys.size() < kMinStateKeys)
+            return fail("state-too-few-keys", "State axis must define at least " + std::to_string(kMinStateKeys) + " keys");
+    }
+    return {true, {}, {}};
+}
+
+inline void sanitizeStateAxes(Scene& s) {
+    if (s.stateAxes.empty()) return;
+    std::vector<StateAxis> keepAxes;
+    for (StateAxis ax : s.stateAxes) {
+        if ((int)keepAxes.size() >= kMaxStateAxes) break;
+        if (ax.id < 1 || ax.id > kMaxStateAxes) continue;
+        bool dupAxis = false;
+        for (const auto& existing : keepAxes) if (existing.id == ax.id) { dupAxis = true; break; }
+        if (dupAxis) continue;
+        ax.name = sanitizeStateName(ax.name, "State");
+        if (ax.interp != StateInterp::Linear && ax.interp != StateInterp::Smooth) ax.interp = StateInterp::Linear;
+        ax.minMs = clampTo(ax.minMs, kStateMinMsMin, kStateMinMsMax, kStateMinMsDefault);
+        std::vector<StateKey> keepKeys;
+        for (StateKey k : ax.keys) {
+            if ((int)keepKeys.size() >= kMaxStateKeys) break;
+            if (k.index < 0) continue;
+            bool dupIdx = false;
+            for (const auto& ek : keepKeys) if (ek.index == k.index) { dupIdx = true; break; }
+            if (dupIdx) continue;
+            k.name = sanitizeStateName(k.name, k.index == 0 ? "Base" : "Key");
+            k.pos = (k.index == 0) ? 0.0 : clampTo(k.pos, 0.0, 1.0, 1.0);
+            bool dupPos = false;
+            for (const auto& ek : keepKeys) if (std::fabs(ek.pos - k.pos) <= kStatePosEps) { dupPos = true; break; }
+            if (dupPos) continue;
+            if (k.index == 0) {
+                k.overrides.clear();
+            } else {
+                std::vector<StateOverride> keepOvs;
+                for (StateOverride ov : k.overrides) {
+                    if ((int)keepOvs.size() >= kMaxStateOverrides) break;
+                    if (ov.targetKind != StateOverrideTarget::Group && ov.targetKind != StateOverrideTarget::Material) continue;
+                    if (ov.mat < 0 || ov.mat >= (int)s.mats.size()) continue;
+                    if (ov.targetKind == StateOverrideTarget::Group) {
+                        ov.targetGroup = sanitizeStateGroup(ov.targetGroup);
+                        ov.targetMat = -1;
+                        if (!sceneHasSurfaceGroup(s, ov.targetGroup)) continue;
+                    } else {
+                        ov.targetGroup.clear();
+                        if (ov.targetMat < 0 || ov.targetMat >= (int)s.mats.size()) continue;
+                    }
+                    bool dupTgt = false;
+                    for (const auto& eov : keepOvs) if (stateOverrideSameTarget(eov, ov)) { dupTgt = true; break; }
+                    if (dupTgt) continue;
+                    keepOvs.push_back(std::move(ov));
+                }
+                k.overrides = std::move(keepOvs);
+            }
+            keepKeys.push_back(std::move(k));
+        }
+        std::stable_sort(keepKeys.begin(), keepKeys.end(), [](const StateKey& a, const StateKey& b) {
+            if (a.pos != b.pos) return a.pos < b.pos;
+            return a.index < b.index;
+        });
+        ax.keys = std::move(keepKeys);
+        keepAxes.push_back(std::move(ax));
+    }
+    s.stateAxes = std::move(keepAxes);
+}
+
+// Transactional state mutation helpers (on any error, `s` is left untouched and `reasonCode` is populated).
+inline StateValidationResult setStateAxis(Scene& s, int axisId, const std::string& name,
+                                          StateInterp interp = StateInterp::Linear, double minMs = kStateMinMsDefault) {
+    if (axisId < 1 || axisId > kMaxStateAxes)
+        return {false, "state-axis-limit", "State axis id " + std::to_string(axisId) + " is outside 1.." + std::to_string(kMaxStateAxes)};
+    if (interp != StateInterp::Linear && interp != StateInterp::Smooth)
+        return {false, "state-invalid-interp", "Invalid state interpolation mode"};
+    if (!std::isfinite(minMs) || minMs < kStateMinMsMin || minMs > kStateMinMsMax)
+        return {false, "state-minms-out-of-range", "State axis minMs must be within 0..2000"};
+    if (StateAxis* existing = findStateAxis(s, axisId)) {
+        existing->name = sanitizeStateName(name, "State");
+        existing->interp = interp;
+        existing->minMs = minMs;
+        return {true, {}, {}};
+    }
+    if ((int)s.stateAxes.size() >= kMaxStateAxes)
+        return {false, "state-axis-limit", "Scene already has the maximum of " + std::to_string(kMaxStateAxes) + " state axis"};
+    StateAxis ax;
+    ax.id = axisId;
+    ax.name = sanitizeStateName(name, "State");
+    ax.interp = interp;
+    ax.minMs = minMs;
+    s.stateAxes.push_back(std::move(ax));
+    return {true, {}, {}};
+}
+
+inline StateValidationResult addStateKey(Scene& s, int axisId, double pos, const std::string& name, int* outKeyIndex = nullptr) {
+    StateAxis* ax = findStateAxis(s, axisId);
+    if (!ax) return {false, "state-axis-not-found", "State axis " + std::to_string(axisId) + " does not exist"};
+    if (!std::isfinite(pos) || pos < 0.0 || pos > 1.0)
+        return {false, "state-key-pos-out-of-range", "State key position must be within [0, 1]"};
+    if ((int)ax->keys.size() >= kMaxStateKeys)
+        return {false, "state-key-limit", "State axis already has the maximum of " + std::to_string(kMaxStateKeys) + " keys"};
+    for (const auto& k : ax->keys)
+        if (std::fabs(k.pos - pos) <= kStatePosEps)
+            return {false, "state-key-pos-duplicate", "A state key already exists at this position"};
+    const bool hasBase = findStateKey(*ax, 0) != nullptr;
+    int assignedIdx = 0;
+    double assignedPos = pos;
+    if (!hasBase) {
+        if (std::fabs(pos) > kStatePosEps)
+            return {false, "state-missing-base-key", "Base key 0 at position 0 must be created before other keys"};
+        assignedIdx = 0;
+        assignedPos = 0.0;
+    } else {
+        assignedIdx = 1;
+        while (findStateKey(*ax, assignedIdx) != nullptr) ++assignedIdx;
+    }
+    StateKey k;
+    k.index = assignedIdx;
+    k.pos = assignedPos;
+    k.name = sanitizeStateName(name, assignedIdx == 0 ? "Base" : "Key");
+    ax->keys.push_back(std::move(k));
+    std::stable_sort(ax->keys.begin(), ax->keys.end(), [](const StateKey& a, const StateKey& b) {
+        if (a.pos != b.pos) return a.pos < b.pos;
+        return a.index < b.index;
+    });
+    if (outKeyIndex) *outKeyIndex = assignedIdx;
+    return {true, {}, {}};
+}
+
+inline StateValidationResult removeStateKey(Scene& s, int axisId, int keyIndex) {
+    StateAxis* ax = findStateAxis(s, axisId);
+    if (!ax) return {false, "state-axis-not-found", "State axis " + std::to_string(axisId) + " does not exist"};
+    if (keyIndex == 0) return {false, "state-base-key-immutable", "Base state key 0 cannot be removed"};
+    auto it = std::find_if(ax->keys.begin(), ax->keys.end(), [&](const StateKey& k) { return k.index == keyIndex; });
+    if (it == ax->keys.end()) return {false, "state-key-not-found", "State key " + std::to_string(keyIndex) + " does not exist"};
+    ax->keys.erase(it);
+    return {true, {}, {}};
+}
+
+inline StateValidationResult setStateOverride(Scene& s, int axisId, int keyIndex, const StateOverride& ov) {
+    StateAxis* ax = findStateAxis(s, axisId);
+    if (!ax) return {false, "state-axis-not-found", "State axis " + std::to_string(axisId) + " does not exist"};
+    StateKey* k = findStateKey(*ax, keyIndex);
+    if (!k) return {false, "state-key-not-found", "State key " + std::to_string(keyIndex) + " does not exist"};
+    if (keyIndex == 0) return {false, "state-base-key-override", "Base state key 0 cannot have material overrides"};
+    if (ov.targetKind != StateOverrideTarget::Group && ov.targetKind != StateOverrideTarget::Material)
+        return {false, "state-invalid-syntax", "Invalid state override target kind"};
+    if (ov.mat < 0 || ov.mat >= (int)s.mats.size())
+        return {false, "state-unknown-material", "Unknown replacement material index " + std::to_string(ov.mat)};
+    StateOverride clean = ov;
+    if (clean.targetKind == StateOverrideTarget::Group) {
+        clean.targetGroup = sanitizeStateGroup(clean.targetGroup);
+        clean.targetMat = -1;
+        if (!sceneHasSurfaceGroup(s, clean.targetGroup))
+            return {false, "state-unknown-group", "Unknown surface group '" + clean.targetGroup + "'"};
+    } else {
+        clean.targetGroup.clear();
+        if (clean.targetMat < 0 || clean.targetMat >= (int)s.mats.size())
+            return {false, "state-unknown-material", "Unknown target material index " + std::to_string(clean.targetMat)};
+    }
+    for (auto& existing : k->overrides) {
+        if (stateOverrideSameTarget(existing, clean)) {
+            existing.mat = clean.mat;
+            return {true, {}, {}};
+        }
+    }
+    if ((int)k->overrides.size() >= kMaxStateOverrides)
+        return {false, "state-override-limit", "State key already has the maximum of " + std::to_string(kMaxStateOverrides) + " overrides"};
+    k->overrides.push_back(std::move(clean));
+    return {true, {}, {}};
+}
+
+inline StateValidationResult removeStateOverride(Scene& s, int axisId, int keyIndex, StateOverrideTarget targetKind,
+                                                 const std::string& targetGroup, int targetMat) {
+    StateAxis* ax = findStateAxis(s, axisId);
+    if (!ax) return {false, "state-axis-not-found", "State axis " + std::to_string(axisId) + " does not exist"};
+    StateKey* k = findStateKey(*ax, keyIndex);
+    if (!k) return {false, "state-key-not-found", "State key " + std::to_string(keyIndex) + " does not exist"};
+    if (keyIndex == 0) return {false, "state-base-key-override", "Base state key 0 has no material overrides"};
+    StateOverride probe;
+    probe.targetKind = targetKind;
+    probe.targetGroup = sanitizeStateGroup(targetGroup);
+    probe.targetMat = targetMat;
+    auto it = std::remove_if(k->overrides.begin(), k->overrides.end(), [&](const StateOverride& ov) { return stateOverrideSameTarget(ov, probe); });
+    k->overrides.erase(it, k->overrides.end());
+    return {true, {}, {}};
+}
+
+inline StateValidationResult clearStateAxis(Scene& s, int axisId) {
+    auto it = std::find_if(s.stateAxes.begin(), s.stateAxes.end(), [&](const StateAxis& ax) { return ax.id == axisId; });
+    if (it == s.stateAxes.end()) return {false, "state-axis-not-found", "State axis " + std::to_string(axisId) + " does not exist"};
+    s.stateAxes.erase(it);
+    return {true, {}, {}};
 }
 
 // Makes any scene safe for the engine: finite, in range, no degenerate walls, consistent materials. Used for every
@@ -560,17 +1076,51 @@ inline void sanitizeScene(Scene& s) {
             }
         }
     sanitizePortals(s.portals);
+    if (!s.stateAxes.empty()) sanitizeStateAxes(s);
 }
 
 // `path` is only used in error messages.
-inline Scene parseScene(std::istream& in, const std::string& path) {
+inline Scene parseScene(std::istream& in, const std::string& path, ParseSceneOptions opts) {
     Scene s;
     std::map<std::string, int> matIdx;
     struct EditorEntry { std::string kind; int index; SurfaceTag tag; };
     std::vector<EditorEntry> editorEntries;
+    struct RawStateAxis { int ln = 0; int id = 0; std::string name; StateInterp interp = StateInterp::Linear; double minMs = kStateMinMsDefault; };
+    struct RawStateKey { int ln = 0; int axisId = 0; int index = -1; std::string name; bool hasPos = false; double pos = 0.0; };
+    struct RawStateSet {
+        int ln = 0; int axisId = 0; int keyIndex = -1;
+        StateOverrideTarget targetKind = StateOverrideTarget::Group;
+        std::string targetGroup, targetMatName, matName;
+    };
+    std::vector<RawStateAxis> rawStateAxes;
+    std::vector<RawStateKey> rawStateKeys;
+    std::vector<RawStateSet> rawStateSets;
     std::string line;
     int ln = 0;
     auto fail = [&](const std::string& m) { throw std::runtime_error(path + ":" + std::to_string(ln) + ": " + m); };
+    auto failState = [&](int errLn, const std::string& code, const std::string& m) {
+        throw SceneStateError(code, path + ":" + std::to_string(errLn) + ": " + m + " [" + code + "]");
+    };
+    auto parseIntTok = [](const std::string& tok, long long& out) {
+        if (tok.empty()) return false;
+        try {
+            size_t used = 0;
+            out = std::stoll(tok, &used);
+            return used == tok.size();
+        } catch (...) {
+            return false;
+        }
+    };
+    auto parseDoubleTok = [](const std::string& tok, double& out) {
+        if (tok.empty()) return false;
+        try {
+            size_t used = 0;
+            out = std::stod(tok, &used);
+            return used == tok.size();
+        } catch (...) {
+            return false;
+        }
+    };
     auto findMat = [&](const std::string& n) {
         auto it = matIdx.find(n);
         if (it == matIdx.end()) fail("unknown material '" + n + "'");
@@ -675,6 +1225,92 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
                     }
                     s.portals.push_back(std::move(p));
                 }
+            } else if (opts.parseStates && kind == "stateAxis") {
+                std::string idTok;
+                long long idVal = 0;
+                RawStateAxis ax;
+                ax.ln = ln;
+                if (!(meta >> idTok) || !parseIntTok(idTok, idVal) || !(meta >> std::quoted(ax.name)))
+                    failState(ln, "state-invalid-syntax", "invalid stateAxis record");
+                std::string kw;
+                while (meta >> kw) {
+                    if (kw == "interp") {
+                        std::string v;
+                        if (!(meta >> v)) failState(ln, "state-invalid-syntax", "missing value after 'interp'");
+                        if (!stateInterpFromName(v, ax.interp))
+                            failState(ln, "state-invalid-interp", "unknown state interpolation '" + v + "'");
+                    } else if (kw == "minMs") {
+                        std::string vTok;
+                        double v = 0.0;
+                        if (!(meta >> vTok) || !parseDoubleTok(vTok, v))
+                            failState(ln, "state-invalid-syntax", "invalid minMs value");
+                        if (!std::isfinite(v) || v < kStateMinMsMin || v > kStateMinMsMax)
+                            failState(ln, "state-minms-out-of-range", "stateAxis minMs must be within 0..2000");
+                        ax.minMs = v;
+                    } else {
+                        failState(ln, "state-invalid-syntax", "unexpected token '" + kw + "' in stateAxis");
+                    }
+                }
+                if (idVal < 1 || idVal > kMaxStateAxes)
+                    failState(ln, "state-axis-limit", "stateAxis id must be within 1.." + std::to_string(kMaxStateAxes));
+                ax.id = (int)idVal;
+                for (const auto& prev : rawStateAxes)
+                    if (prev.id == ax.id) failState(ln, "state-axis-duplicate", "duplicate stateAxis id " + std::to_string(ax.id));
+                if ((int)rawStateAxes.size() >= kMaxStateAxes)
+                    failState(ln, "state-axis-limit", "exceeds maximum of " + std::to_string(kMaxStateAxes) + " state axis");
+                rawStateAxes.push_back(std::move(ax));
+            } else if (opts.parseStates && kind == "stateKey") {
+                std::string axTok, keyTok;
+                long long axVal = 0, keyVal = 0;
+                RawStateKey rk;
+                rk.ln = ln;
+                if (!(meta >> axTok >> keyTok) || !parseIntTok(axTok, axVal) || !parseIntTok(keyTok, keyVal)
+                    || !(meta >> std::quoted(rk.name)))
+                    failState(ln, "state-invalid-syntax", "invalid stateKey record");
+                if (keyVal < 0 || keyVal > 1000000)
+                    failState(ln, "state-invalid-syntax", "invalid stateKey index");
+                rk.axisId = (axVal >= -1000000 && axVal <= 1000000) ? (int)axVal : -1;
+                rk.index = (int)keyVal;
+                std::string kw;
+                while (meta >> kw) {
+                    if (kw == "pos") {
+                        if (rk.hasPos) failState(ln, "state-invalid-syntax", "duplicate 'pos' in stateKey");
+                        std::string vTok;
+                        double v = 0.0;
+                        if (!(meta >> vTok) || !parseDoubleTok(vTok, v))
+                            failState(ln, "state-invalid-syntax", "invalid pos value in stateKey");
+                        if (!std::isfinite(v) || v < 0.0 || v > 1.0)
+                            failState(ln, "state-key-pos-out-of-range", "stateKey pos must be within [0, 1]");
+                        rk.hasPos = true;
+                        rk.pos = v;
+                    } else {
+                        failState(ln, "state-invalid-syntax", "unexpected token '" + kw + "' in stateKey");
+                    }
+                }
+                rawStateKeys.push_back(std::move(rk));
+            } else if (opts.parseStates && kind == "stateSet") {
+                std::string axTok, keyTok, targetTok;
+                long long axVal = 0, keyVal = 0;
+                RawStateSet rs;
+                rs.ln = ln;
+                if (!(meta >> axTok >> keyTok >> targetTok) || !parseIntTok(axTok, axVal) || !parseIntTok(keyTok, keyVal)
+                    || !stateOverrideTargetFromName(targetTok, rs.targetKind))
+                    failState(ln, "state-invalid-syntax", "invalid stateSet record");
+                if (keyVal < 0 || keyVal > 1000000)
+                    failState(ln, "state-invalid-syntax", "invalid stateSet key index");
+                rs.axisId = (axVal >= -1000000 && axVal <= 1000000) ? (int)axVal : -1;
+                rs.keyIndex = (int)keyVal;
+                if (rs.targetKind == StateOverrideTarget::Group) {
+                    if (!(meta >> std::quoted(rs.targetGroup) >> rs.matName))
+                        failState(ln, "state-invalid-syntax", "invalid stateSet group override");
+                } else {
+                    if (!(meta >> rs.targetMatName >> rs.matName))
+                        failState(ln, "state-invalid-syntax", "invalid stateSet material override");
+                }
+                std::string extra;
+                if (meta >> extra)
+                    failState(ln, "state-invalid-syntax", "unexpected trailing token '" + extra + "' in stateSet");
+                rawStateSets.push_back(std::move(rs));
             }
             continue;
         }
@@ -852,7 +1488,114 @@ inline Scene parseScene(std::istream& in, const std::string& path) {
     }
     sanitizeScene(s);
     if (s.floorMat < 0) throw std::runtime_error("scene needs a valid floor material");
+    if (opts.parseStates && (!rawStateAxes.empty() || !rawStateKeys.empty() || !rawStateSets.empty())) {
+        struct AxisBuild {
+            int ln = 0;
+            StateAxis ax;
+            std::vector<bool> keyHasPos;
+            std::vector<int> keyLn;
+        };
+        std::vector<AxisBuild> built;
+        built.reserve(rawStateAxes.size());
+        for (const auto& ra : rawStateAxes) {
+            AxisBuild ab;
+            ab.ln = ra.ln;
+            ab.ax.id = ra.id;
+            ab.ax.name = sanitizeStateName(ra.name, "State");
+            ab.ax.interp = ra.interp;
+            ab.ax.minMs = ra.minMs;
+            built.push_back(std::move(ab));
+        }
+        auto findBuilt = [&](int axisId) -> AxisBuild* {
+            for (auto& ab : built) if (ab.ax.id == axisId) return &ab;
+            return nullptr;
+        };
+        for (const auto& rk : rawStateKeys) {
+            AxisBuild* ab = findBuilt(rk.axisId);
+            if (!ab) failState(rk.ln, "state-axis-not-found", "stateKey references undeclared stateAxis " + std::to_string(rk.axisId));
+            for (const auto& ek : ab->ax.keys)
+                if (ek.index == rk.index) failState(rk.ln, "state-key-duplicate", "duplicate stateKey index " + std::to_string(rk.index));
+            if ((int)ab->ax.keys.size() >= kMaxStateKeys)
+                failState(rk.ln, "state-key-limit", "stateAxis exceeds maximum of " + std::to_string(kMaxStateKeys) + " keys");
+            StateKey k;
+            k.index = rk.index;
+            k.pos = rk.hasPos ? rk.pos : 0.0;
+            k.name = sanitizeStateName(rk.name, rk.index == 0 ? "Base" : "Key");
+            ab->ax.keys.push_back(std::move(k));
+            ab->keyHasPos.push_back(rk.hasPos);
+            ab->keyLn.push_back(rk.ln);
+        }
+        for (auto& ab : built) {
+            int baseIdx = -1;
+            for (size_t i = 0; i < ab.ax.keys.size(); ++i)
+                if (ab.ax.keys[i].index == 0) { baseIdx = (int)i; break; }
+            if (baseIdx < 0)
+                failState(ab.ln, "state-missing-base-key", "stateAxis " + std::to_string(ab.ax.id) + " is missing base key 0");
+            if (ab.keyHasPos[(size_t)baseIdx] && std::fabs(ab.ax.keys[(size_t)baseIdx].pos) > kStatePosEps)
+                failState(ab.keyLn[(size_t)baseIdx], "state-base-key-pos-invalid", "base stateKey 0 must have pos 0");
+            ab.ax.keys[(size_t)baseIdx].pos = 0.0;
+            if ((int)ab.ax.keys.size() < kMinStateKeys)
+                failState(ab.ln, "state-too-few-keys", "stateAxis " + std::to_string(ab.ax.id) + " needs at least " + std::to_string(kMinStateKeys) + " keys");
+            // Default positions for non-base keys that omitted `pos`: evenly spaced in (0, 1] by ascending key index.
+            std::vector<size_t> nonBase;
+            for (size_t i = 0; i < ab.ax.keys.size(); ++i)
+                if ((int)i != baseIdx) nonBase.push_back(i);
+            std::sort(nonBase.begin(), nonBase.end(), [&](size_t a, size_t b) { return ab.ax.keys[a].index < ab.ax.keys[b].index; });
+            const size_t denom = nonBase.size();
+            for (size_t rank = 0; rank < nonBase.size(); ++rank) {
+                const size_t ki = nonBase[rank];
+                if (!ab.keyHasPos[ki]) ab.ax.keys[ki].pos = (double)(rank + 1) / (double)denom;
+            }
+            for (size_t i = 0; i < ab.ax.keys.size(); ++i)
+                for (size_t j = 0; j < i; ++j)
+                    if (std::fabs(ab.ax.keys[i].pos - ab.ax.keys[j].pos) <= kStatePosEps)
+                        failState(ab.keyLn[i], "state-key-pos-duplicate", "duplicate stateKey position on axis " + std::to_string(ab.ax.id));
+        }
+        for (const auto& rs : rawStateSets) {
+            AxisBuild* ab = findBuilt(rs.axisId);
+            if (!ab) failState(rs.ln, "state-axis-not-found", "stateSet references undeclared stateAxis " + std::to_string(rs.axisId));
+            StateKey* k = findStateKey(ab->ax, rs.keyIndex);
+            if (!k) failState(rs.ln, "state-key-not-found", "stateSet references undeclared stateKey " + std::to_string(rs.keyIndex));
+            if (rs.keyIndex == 0)
+                failState(rs.ln, "state-base-key-override", "base stateKey 0 cannot have overrides");
+            if ((int)k->overrides.size() >= kMaxStateOverrides)
+                failState(rs.ln, "state-override-limit", "stateKey exceeds maximum of " + std::to_string(kMaxStateOverrides) + " overrides");
+            auto itMat = matIdx.find(rs.matName);
+            if (itMat == matIdx.end())
+                failState(rs.ln, "state-unknown-material", "unknown state replacement material '" + rs.matName + "'");
+            StateOverride ov;
+            ov.targetKind = rs.targetKind;
+            ov.mat = itMat->second;
+            if (rs.targetKind == StateOverrideTarget::Group) {
+                ov.targetGroup = sanitizeStateGroup(rs.targetGroup);
+                if (!sceneHasSurfaceGroup(s, ov.targetGroup))
+                    failState(rs.ln, "state-unknown-group", "unknown surface group '" + ov.targetGroup + "'");
+            } else {
+                auto itTarget = matIdx.find(rs.targetMatName);
+                if (itTarget == matIdx.end())
+                    failState(rs.ln, "state-unknown-material", "unknown state target material '" + rs.targetMatName + "'");
+                ov.targetMat = itTarget->second;
+            }
+            for (const auto& existing : k->overrides)
+                if (stateOverrideSameTarget(existing, ov))
+                    failState(rs.ln, "state-override-duplicate", "duplicate stateSet target on key " + std::to_string(rs.keyIndex));
+            k->overrides.push_back(std::move(ov));
+        }
+        for (auto& ab : built) {
+            std::stable_sort(ab.ax.keys.begin(), ab.ax.keys.end(), [](const StateKey& a, const StateKey& b) {
+                if (a.pos != b.pos) return a.pos < b.pos;
+                return a.index < b.index;
+            });
+            s.stateAxes.push_back(std::move(ab.ax));
+        }
+        const auto vres = validateSceneStates(s);
+        if (!vres) failState(ln, vres.reasonCode, vres.message);
+    }
     return s;
+}
+
+inline Scene parseScene(std::istream& in, const std::string& path) {
+    return parseScene(in, path, ParseSceneOptions{});
 }
 
 // Roughness: no two real surfaces are alike. Every wall, the floor and the ceiling get their own copy of their
@@ -973,7 +1716,7 @@ inline Scene withClutter(const Scene& s, int maxTotalWalls = 1 << 20) {
     return out;
 }
 
-// Drops materials no wall/floor/ceiling uses and renumbers the rest.
+// Drops materials no wall/floor/ceiling/state key uses and renumbers the rest.
 inline void compactMaterials(Scene& s) {
     std::vector<int> remap(s.mats.size(), -1);
     std::vector<Material> keep;
@@ -987,7 +1730,73 @@ inline void compactMaterials(Scene& s) {
     take(s.ceilMat);
     for (auto& z : s.floorZones) take(z.mat);
     for (auto& z : s.ceilZones) take(z.mat);
+    for (auto& ax : s.stateAxes)
+        for (auto& k : ax.keys)
+            for (auto& ov : k.overrides) {
+                if (ov.targetKind == StateOverrideTarget::Material) take(ov.targetMat);
+                take(ov.mat);
+            }
     s.mats = keep;
+}
+
+// Builds the effective static scene for a given state key: a copy of `s` with that key's material overrides applied
+// (material->material rules match the base key-0 materials first; group->material rules apply on top and take priority),
+// with `stateAxes` cleared in the copy. Used by StateBank (C1) and endpoint tests.
+inline bool tryBuildStateKeyScene(const Scene& s, int axisId, int keyIndex, Scene& out,
+                                  StateValidationResult* err = nullptr, bool compact = false) {
+    auto fail = [&](const char* code, std::string msg) {
+        if (err) *err = {false, code, std::move(msg)};
+        return false;
+    };
+    const StateAxis* ax = findStateAxis(s, axisId);
+    if (!ax) return fail("state-axis-not-found", "State axis " + std::to_string(axisId) + " does not exist");
+    const StateKey* key = findStateKey(*ax, keyIndex);
+    if (!key) return fail("state-key-not-found", "State key " + std::to_string(keyIndex) + " does not exist");
+    Scene res = s;
+    if (keyIndex != 0) {
+        // Pass 1: material -> material overrides (matched against base key 0 materials).
+        for (const auto& ov : key->overrides) {
+            if (ov.targetKind != StateOverrideTarget::Material) continue;
+            if (ov.targetMat < 0 || ov.targetMat >= (int)res.mats.size() || ov.mat < 0 || ov.mat >= (int)res.mats.size())
+                return fail("state-unknown-material", "Invalid material index in state override");
+            for (size_t i = 0; i < s.walls.size(); ++i)
+                if (s.walls[i].mat == ov.targetMat) res.walls[i].mat = ov.mat;
+            if (s.floorMat == ov.targetMat) res.floorMat = ov.mat;
+            if (s.ceilMat == ov.targetMat) res.ceilMat = ov.mat;
+            for (size_t i = 0; i < s.floorZones.size(); ++i)
+                if (s.floorZones[i].mat == ov.targetMat) res.floorZones[i].mat = ov.mat;
+            for (size_t i = 0; i < s.ceilZones.size(); ++i)
+                if (s.ceilZones[i].mat == ov.targetMat) res.ceilZones[i].mat = ov.mat;
+        }
+        // Pass 2: group -> material overrides (specific surface group takes priority over broad material swap).
+        for (const auto& ov : key->overrides) {
+            if (ov.targetKind != StateOverrideTarget::Group) continue;
+            if (ov.mat < 0 || ov.mat >= (int)res.mats.size())
+                return fail("state-unknown-material", "Invalid material index in state override");
+            if (ov.targetGroup.empty()) continue;
+            for (size_t i = 0; i < s.walls.size(); ++i)
+                if (s.walls[i].editor.group == ov.targetGroup) res.walls[i].mat = ov.mat;
+            if (s.floorEditor.group == ov.targetGroup) res.floorMat = ov.mat;
+            if (s.ceilEditor.group == ov.targetGroup) res.ceilMat = ov.mat;
+            for (size_t i = 0; i < s.floorZones.size(); ++i)
+                if (s.floorZones[i].editor.group == ov.targetGroup) res.floorZones[i].mat = ov.mat;
+            for (size_t i = 0; i < s.ceilZones.size(); ++i)
+                if (s.ceilZones[i].editor.group == ov.targetGroup) res.ceilZones[i].mat = ov.mat;
+        }
+    }
+    res.stateAxes.clear();
+    if (compact) compactMaterials(res);
+    out = std::move(res);
+    if (err) *err = {true, {}, {}};
+    return true;
+}
+
+inline Scene buildStateKeyScene(const Scene& s, int axisId, int keyIndex, bool compact = false) {
+    Scene out;
+    StateValidationResult err;
+    if (!tryBuildStateKeyScene(s, axisId, keyIndex, out, &err, compact))
+        throw SceneStateError(err.reasonCode, err.message + " [" + err.reasonCode + "]");
+    return out;
 }
 
 // Text form of a scene that parseScene() reads back (every referenced material is written once; names are tokens).
@@ -1003,13 +1812,19 @@ inline std::string serializeScene(const Scene& s,int significantDigits=6,int coo
       << "\norder " << s.order << "\nrays " << s.rays << "\nseed " << s.seed << "\ndetect_radius " << s.detectRadius << "\n";
     std::vector<int> used;
     auto use = [&](int m) {
-        if (m >= 0 && std::find(used.begin(), used.end(), m) == used.end()) used.push_back(m);
+        if (m >= 0 && m < (int)s.mats.size() && std::find(used.begin(), used.end(), m) == used.end()) used.push_back(m);
     };
     for (auto& w : s.walls) use(w.mat);
     use(s.floorMat);
     use(s.ceilMat);
     for (auto& z : s.floorZones) use(z.mat);
     for (auto& z : s.ceilZones) use(z.mat);
+    for (const auto& ax : s.stateAxes)
+        for (const auto& k : ax.keys)
+            for (const auto& ov : k.overrides) {
+                if (ov.targetKind == StateOverrideTarget::Material) use(ov.targetMat);
+                use(ov.mat);
+            }
     std::map<int, std::string> name;
     for (int m : used) {
         std::string n = tok(s.mats[(size_t)m].name);
@@ -1102,6 +1917,42 @@ inline std::string serializeScene(const Scene& s,int significantDigits=6,int coo
                 for (int k = 0; k < kPortalModules; ++k) o << (k ? "," : "") << portalModuleName(p.order[(size_t)k]);
             }
             o << "\n";
+        }
+        o.precision(keepPrecision);
+    }
+    if (!s.stateAxes.empty()) {  // nothing at all is written without state axes (older scene text stays byte-identical)
+        const std::streamsize keepPrecision = o.precision(std::numeric_limits<double>::max_digits10);
+        for (const StateAxis& ax : s.stateAxes) {
+            o << "#@verbroom-editor-v2 stateAxis " << ax.id << ' ' << std::quoted(sanitizeStateName(ax.name, "State"))
+              << " interp " << stateInterpName(ax.interp) << " minMs " << ax.minMs << "\n";
+            std::vector<const StateKey*> sortedKeys;
+            sortedKeys.reserve(ax.keys.size());
+            for (const auto& k : ax.keys) sortedKeys.push_back(&k);
+            std::stable_sort(sortedKeys.begin(), sortedKeys.end(), [](const StateKey* a, const StateKey* b) {
+                if (a->pos != b->pos) return a->pos < b->pos;
+                return a->index < b->index;
+            });
+            for (const StateKey* kp : sortedKeys) {
+                o << "#@verbroom-editor-v2 stateKey " << ax.id << ' ' << kp->index << ' '
+                  << std::quoted(sanitizeStateName(kp->name, kp->index == 0 ? "Base" : "Key"))
+                  << " pos " << kp->pos << "\n";
+            }
+            for (const StateKey* kp : sortedKeys) {
+                if (kp->index == 0) continue;
+                for (const StateOverride& ov : kp->overrides) {
+                    auto itMat = name.find(ov.mat);
+                    if (itMat == name.end()) continue;
+                    if (ov.targetKind == StateOverrideTarget::Group) {
+                        o << "#@verbroom-editor-v2 stateSet " << ax.id << ' ' << kp->index << " group "
+                          << std::quoted(sanitizeStateGroup(ov.targetGroup)) << ' ' << itMat->second << "\n";
+                    } else {
+                        auto itTarget = name.find(ov.targetMat);
+                        if (itTarget == name.end()) continue;
+                        o << "#@verbroom-editor-v2 stateSet " << ax.id << ' ' << kp->index << " material "
+                          << itTarget->second << ' ' << itMat->second << "\n";
+                    }
+                }
+            }
         }
         o.precision(keepPrecision);
     }

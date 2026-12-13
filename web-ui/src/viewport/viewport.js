@@ -23,6 +23,8 @@ import { viewportEvent } from '../state/render-policy.js';
 import { scaleIndicatorState, wallLengthM, formatMetres2 } from './room-metrics.js';
 import { sceneAutomationRange } from '../bridge/mock-model.js';
 import { zoneList, zoneColour, zoneOutline, zoneProblem, polygonSimple, liveOccupancy, computeZoneOccupancy, ZONE_MAX, ZONE_PALETTE, nextZoneId } from '../state/trigger-zones.js';
+import { layerShown } from './visibility.js';
+import { MOTION_TAIL_FIXED_BADGE, effectiveSurfaceDisplay, evaluateStateAxis, isOpenApertureMaterial, readSceneStateX } from '../state/scene-states.js';
 // Default material strokes stay inside the warm canvas palette. Explicit user
 // colours and theme overrides are preserved; alpha never depends on class/type.
 const same = (a, b) => a.kind === b.kind && a.index === b.index;
@@ -100,11 +102,29 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
   const scaleBarText = element('span', { className: 'viewport-scale-text' });
   const scaleIndicator = element('div', { className: 'viewport-scale', 'aria-label': 'Viewport grid scale' }, [scaleBarText, scaleBarLine]);
   const rebuildingBanner = preview ? null : element('div', { className: 'viewport-rebuilding', role: 'status', 'aria-live': 'polite', hidden: true }, [element('i', { className: 'viewport-rebuilding-dot', 'aria-hidden': 'true' }), element('span', { text: 'Rebuilding…' })]);
-  root.append(canvas, hover, badge, hint, rayLegend, drawingReadout, marquee, scale, scaleIndicator, ...(rebuildingBanner ? [rebuildingBanner] : []));
+  const stateBadgesBar = preview ? null : element('div', { className: 'viewport-state-badges', role: 'status', 'aria-live': 'polite', hidden: true });
+  root.append(canvas, hover, badge, hint, rayLegend, drawingReadout, marquee, scale, scaleIndicator, ...(rebuildingBanner ? [rebuildingBanner] : []), ...(stateBadgesBar ? [stateBadgesBar] : []));
   root.setRebuilding = on => { if (rebuildingBanner) rebuildingBanner.hidden = !on; };
+  root.setStateBadges = ({ motionTailFixed = false } = {}) => {
+    if (!stateBadgesBar) return;
+    if (!motionTailFixed) {
+      stateBadgesBar.hidden = true;
+      stateBadgesBar.replaceChildren();
+      return;
+    }
+    stateBadgesBar.hidden = false;
+    stateBadgesBar.replaceChildren(element('span', {
+      className: 'viewport-state-badge',
+      'data-viewport-state-badge': 'motion-tail-fixed',
+      title: 'Motion keeps the late tail fixed on Key 0 while direct sound, early reflections, and diffraction follow Scene State 1.',
+      text: MOTION_TAIL_FIXED_BADGE
+    }));
+  };
   root.currentSnapStep = () => snapStep();
   let width = 600, height = 300, camera = store.view.camera || createCamera(store.view.projection), hitCache = [], raf = null, disposed = false;
   let poseTimer=null,persistTimer=null,cursorLevel=null;
+  // R070-D4: what each switchable layer actually drew in the last frame (read by tests and shown in data-vis-layers).
+  let visCounts={};
   const mouseLocked=()=>store.view.page==='main' && !!store.state.preferences?.mainViewportLocked;
   const AZ_ROTATE_BLOCKED_HINT = 'Select a key or move the playhead onto a key to rotate; use + Key to add one';
   function resolveAzKeyForRotate(state, obj) {
@@ -247,13 +267,23 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     const wouldSelect=drag?.type==='box'?marqueeSelection():store.view.selection;
     const state = store.state, s = state.document.scene, preferences = state.preferences || {};
     const roles = viewportPalette(preferences);
+    // R070-D4: preview visibility. Missing preference = visible. Selected / edited items stay visible (see each layer).
+    const show = key => layerShown(preferences, key);
+    visCounts = { grid: 0, scale: show('scale') ? 1 : 0, info: show('info') ? 1 : 0, names: 0, orientation: 0, heightLines: 0, sources: 0, listener: 0, paths: 0, zones: 0, clutter: 0, portals: 0, stateLabels: 0, stateTint: 0 };
+    // The caption carries the Energy warnings and the hint carries the path drawing / lock instructions: they stay while those are active.
+    badge.classList.toggle('vis-hidden', !show('info') && !store.view.energy);
+    hint.classList.toggle('vis-hidden', !show('info') && store.view.pathDrawing == null && store.view.pathEditing == null && !mouseLocked());
+    scaleIndicator.classList.toggle('vis-hidden', !show('scale'));
     ctx.clearRect(0, 0, width, height); ctx.fillStyle = roles.background; ctx.fillRect(0, 0, width, height); hitCache = [];
     ctx.strokeStyle = roles.grid; ctx.lineWidth = 0.6;
     const bounds = boundsOf(scenePoints(state)), span = Math.max(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], 1);
     const gridKey = JSON.stringify([bounds,camera.view]);
     if (gridCache.key !== gridKey) gridCache = { key:gridKey, lines:finiteGrid(bounds,camera.view) };
-    for (const {a,b,alpha} of gridCache.lines) { ctx.globalAlpha=alpha; worldLine(a,b); }
-    drawFineGrid(bounds);
+    if (show('grid')) {
+      for (const {a,b,alpha} of gridCache.lines) { ctx.globalAlpha=alpha; worldLine(a,b); }
+      visCounts.grid = gridCache.lines.length;
+      drawFineGrid(bounds);
+    }
     ctx.globalAlpha = 1;
     drawMovementPaths(roles);
     publishSnapStep();
@@ -285,10 +315,47 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         ctx.beginPath(); quad.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
         ctx.globalAlpha = clutter?.stale ? 0.025 : 0.07; ctx.fill(); ctx.globalAlpha = (clutter?.stale?.valueOf() ? .3 : 1)*(camera.view === 'plan' ? 0.7 : 0.42); ctx.lineWidth = camera.view === 'plan' ? 2 : 1; ctx.stroke();
       }
-      ctx.globalAlpha = 1; ctx.lineWidth = 1; root.dataset.clutterDrawn = String(clutter?.objects?.length || 0);
+      ctx.globalAlpha = 1; ctx.lineWidth = 1; root.dataset.clutterDrawn = String(clutter?.objects?.length || 0); visCounts.clutter = clutter?.objects?.length || 0;
     } else root.dataset.clutterDrawn = '0';
     const d = activeDrag();
     const moving = movingSurfaceRefs(d);
+    const stateAxis = Array.isArray(s.stateAxes) && s.stateAxes.length ? s.stateAxes[0] : null;
+    const stateX = stateAxis ? readSceneStateX(authorStore.state, authorStore.telemetry).effective : 0;
+    const stateEval = stateAxis ? evaluateStateAxis(stateAxis, stateX) : null;
+    const stateEditKey = stateAxis && authorStore.view.page === 'edit' ? authorStore.view.stateKeyEdit : null;
+    // R070-D4: Scene State preview layers. Editing a state key always shows both (the user is looking at that key).
+    const stateTintOn = show('stateTint') || stateEditKey != null, stateLabelsOn = show('stateLabels') || stateEditKey != null;
+    let stateOverridesDrawn = 0, stateOpenDrawn = 0;
+    const statePlanHighlights = [];
+    const stateSurfaceBadges = new Map();
+    const drawClippedHatch = (poly, strokeStyle, alpha, spacing = 12) => {
+      if (poly.length < 3 || alpha <= 0.01) return;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of poly) {
+        if (p[0] < minX) minX = p[0];
+        if (p[0] > maxX) maxX = p[0];
+        if (p[1] < minY) minY = p[1];
+        if (p[1] > maxY) maxY = p[1];
+      }
+      if (maxX - minX < 3 || maxY - minY < 3) return;
+      ctx.save();
+      ctx.beginPath();
+      poly.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+      ctx.closePath();
+      ctx.clip();
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = alpha;
+      ctx.setLineDash([]);
+      const span = (maxX - minX) + (maxY - minY);
+      ctx.beginPath();
+      for (let d = -span; d <= span; d += spacing) {
+        ctx.moveTo(minX + d, maxY);
+        ctx.lineTo(minX + d + (maxY - minY), minY);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
     const faces = surfaceRefs(s).filter(r => !['floor', 'ceiling'].includes(r.kind)).map(ref => ({ ref, points: basePointsFor(ref, s) }));
     faces.sort((a, b) => b.points.reduce((n, p) => n + project(p, camera, width, height)[2], 0) / b.points.length - a.points.reduce((n, p) => n + project(p, camera, width, height)[2], 0) / a.points.length);
     faces.forEach(({ ref, points }) => {
@@ -299,16 +366,157 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       const clipped = visible !== points;
       const isMoving = moving.some(m => same(m, ref));
       const selected = !isMoving && wouldSelect.some(r => same(r, ref)), screen = visible.map(p => project(p, camera, width, height));
-      const material = s.materials[obj.material], role = surfaceRole(ref, obj), colour = materialColour(preferences, material, roles, role);
-      ctx.fillStyle = colour; ctx.setLineDash(obj.editor.locked || layer === 1 ? [5, 4] : []);
-      ctx.beginPath(); screen.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
-      ctx.globalAlpha = isMoving ? (role === 'wall' ? 0.02 : 0.04) : (role === 'wall' ? 0.05 : 0.11); ctx.fill();
+      const material = s.materials[obj.material], role = surfaceRole(ref, obj);
+      const sdAll = stateAxis
+        ? effectiveSurfaceDisplay(s, ref, { axis: stateAxis, evalState: stateEval, x: stateX, editKeyIndex: stateEditKey, preferences, roles, role })
+        : null;
+      const sd = stateTintOn ? sdAll : null;
+      const colour = sd ? sd.colour : materialColour(preferences, material, roles, role);
+      const openFactor = sd ? sd.openFactor : (material?.classId === 7 && isOpenApertureMaterial(material) ? 1 : 0);
+      const isPlanOpen = camera.view === 'plan' && openFactor > 0.01;
+      const hasStateDash = !!(sd?.hasOverride && sd.dashColour && !isMoving);
+      const traceFaceStroke = () => {
+        ctx.beginPath();
+        if (ref.kind === 'wall' && camera.view === 'plan' && !clipped && screen.length === 4) {
+          ctx.moveTo(screen[0][0], screen[0][1]); ctx.lineTo(screen[3][0], screen[3][1]);
+        } else {
+          screen.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
+        }
+      };
+      // R070-D4: the "Group · state" badge is its own layer (Scene State labels), independent of the tint.
+      const collectStateBadge = () => {
+        if (!stateLabelsOn || !sdAll?.hasOverride || !sdAll.dashColour || isMoving) return;
+        if (sdAll.targetKey && sdAll.badgeText && screen.length >= 2) {
+          let cx = 0, cy = 0, minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+          const ptsForCenter = (ref.kind === 'wall' && camera.view === 'plan' && !clipped && screen.length === 4)
+            ? [screen[0], screen[3]] : screen;
+          for (const p of ptsForCenter) {
+            cx += p[0]; cy += p[1];
+            if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+          }
+          cx /= ptsForCenter.length; cy /= ptsForCenter.length;
+          const extent = Math.hypot(maxX - minX, maxY - minY);
+          const prev = stateSurfaceBadges.get(sdAll.targetKey);
+          if (!prev || extent > prev.extent) {
+            stateSurfaceBadges.set(sdAll.targetKey, { x: cx, y: cy, extent, text: sdAll.badgeText, col: sdAll.dashColour, openFactor: sdAll.openFactor, overrideMix: sdAll.overrideMix || 0 });
+          }
+        }
+      };
+      const baseFillAlpha = isMoving ? (role === 'wall' ? 0.02 : 0.04) : (role === 'wall' ? 0.05 : 0.11);
+      if (hasStateDash && camera.view !== 'plan') {
+        if (sd.canOpen && openFactor > 0.02) {
+          // Opening surface (e.g. Studio Door -> Open aperture): solid leaf recedes as openFactor goes 0 -> 1.
+          const openingCol = roles.opening || '#a5e5f2';
+          ctx.fillStyle = openingCol;
+          ctx.beginPath(); screen.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
+          ctx.globalAlpha = 0.03 + 0.09 * openFactor;
+          ctx.fill();
+          if (openFactor > 0.05) {
+            drawClippedHatch(screen, openingCol, 0.24 * openFactor, 13);
+          }
+          const closedFrac = Math.max(0, Math.min(1, 1 - openFactor));
+          if (closedFrac > 0.02) {
+            let leafPoly = screen;
+            if (ref.kind === 'wall' && !clipped && screen.length === 4 && closedFrac < 0.995) {
+              const lerpPt = (p0, p1, t) => [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t];
+              leafPoly = [screen[0], screen[1], lerpPt(screen[1], screen[2], closedFrac), lerpPt(screen[0], screen[3], closedFrac)];
+            }
+            ctx.fillStyle = sd.baseColour;
+            ctx.beginPath(); leafPoly.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
+            ctx.globalAlpha = 0.30 * (0.35 + 0.65 * closedFrac);
+            ctx.fill();
+            ctx.strokeStyle = sd.baseColour;
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([]);
+            ctx.globalAlpha = Math.max(0.25, 0.85 * closedFrac);
+            ctx.stroke();
+          }
+        } else {
+          // Closed door or opaque material state (e.g. curtain / acoustic panel): colour and hatch shift continuously with x.
+          ctx.fillStyle = colour;
+          ctx.beginPath(); screen.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
+          ctx.globalAlpha = sd.canOpen ? (0.28 + 0.08 * (sd.overrideMix || 0)) : (0.14 + 0.22 * (sd.overrideMix || 0));
+          ctx.fill();
+          if ((sd.overrideMix || 0) > 0.02 || !sd.canOpen) {
+            drawClippedHatch(screen, sd.dashColour, 0.10 + 0.28 * (sd.overrideMix || 0), 12);
+          }
+        }
+      } else {
+        ctx.fillStyle = colour;
+        ctx.beginPath(); screen.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
+        ctx.globalAlpha = isPlanOpen ? baseFillAlpha * (1 - 0.65 * openFactor) : baseFillAlpha;
+        ctx.fill();
+      }
       // Selection is a halo around the material colour, never a replacement for it.
-      if (selected) { ctx.strokeStyle = roles.selection; ctx.lineWidth = 5.5; ctx.globalAlpha = 0.38; ctx.stroke(); }
-      ctx.strokeStyle = colour; ctx.lineWidth = isMoving ? 1.1 : (selected ? 2.2 : 1.4); ctx.globalAlpha = isMoving ? 0.28 : 0.95; ctx.stroke(); ctx.globalAlpha = 1; ctx.setLineDash([]);
+      if (selected) {
+        traceFaceStroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = roles.selection; ctx.lineWidth = 5.5; ctx.globalAlpha = 0.38; ctx.stroke();
+      }
+      const strokeAlpha = isMoving ? 0.28 : (openFactor > 0.01 ? Math.max(0.28, 0.95 - 0.55 * openFactor) : 0.95);
+      if (hasStateDash) {
+        traceFaceStroke();
+        ctx.setLineDash(openFactor > 0.01 ? [4, 4] : []);
+        ctx.strokeStyle = colour; ctx.lineWidth = selected ? 2.2 : 1.5; ctx.globalAlpha = strokeAlpha; ctx.stroke();
+        traceFaceStroke();
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = sd.dashColour; ctx.lineWidth = sd.inEditKey ? 2.6 : 2.1;
+        ctx.globalAlpha = openFactor > 0.01 ? Math.max(0.55, 0.95 - 0.30 * openFactor) : 0.95;
+        ctx.stroke();
+        stateOverridesDrawn++;
+        if (camera.view === 'plan') {
+          statePlanHighlights.push({ ref, screen, clipped, sd });
+        }
+      } else {
+        traceFaceStroke();
+        ctx.setLineDash(obj.editor.locked || layer === 1 ? [5, 4] : (isPlanOpen ? [4, 4] : []));
+        ctx.strokeStyle = colour; ctx.lineWidth = isMoving ? 1.1 : (selected ? 2.2 : 1.4); ctx.globalAlpha = strokeAlpha; ctx.stroke();
+      }
+      collectStateBadge();
+      if (openFactor > 0.01) stateOpenDrawn++;
+      ctx.globalAlpha = 1; ctx.setLineDash([]);
       if (store.view.page === 'edit') hitCache.push({ ref, screen, polygon: ref.kind !== 'wall' || camera.view === '3d' || camera.view !== 'plan' });
       if (selected && !clipped) screen.forEach((p, vertex) => { ctx.fillStyle = roles.selection; ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, 7); ctx.fill(); if (camera.view === 'plan' && (ref.kind !== 'wall' || vertex === 0 || vertex === 3)) hitCache.push({ ref: { ...ref, vertex: ref.kind === 'wall' ? vertex === 0 ? 0 : 1 : vertex }, screen: [p], radius: 6 }); });
     });
+    // Plan top highlight pass so upper lintel walls never mask live doorway / curtain state visuals.
+    if (camera.view === 'plan' && statePlanHighlights.length) {
+      const openingCol = roles.opening || '#a5e5f2';
+      for (const { ref, screen, clipped, sd } of statePlanHighlights) {
+        if (ref.kind === 'wall' && !clipped && screen.length === 4) {
+          const a = screen[0], b = screen[3];
+          if (sd.canOpen) {
+            const closedFrac = Math.max(0, Math.min(1, 1 - sd.openFactor));
+            const split = [a[0] + (b[0] - a[0]) * closedFrac, a[1] + (b[1] - a[1]) * closedFrac];
+            if (sd.openFactor > 0.02) {
+              ctx.beginPath(); ctx.moveTo(split[0], split[1]); ctx.lineTo(b[0], b[1]);
+              ctx.setLineDash([]); ctx.strokeStyle = openingCol; ctx.lineWidth = 7; ctx.globalAlpha = 0.22 * sd.openFactor; ctx.stroke();
+              ctx.beginPath(); ctx.moveTo(split[0], split[1]); ctx.lineTo(b[0], b[1]);
+              ctx.setLineDash([5, 4]); ctx.strokeStyle = sd.dashColour; ctx.lineWidth = 2.6; ctx.globalAlpha = 0.9; ctx.stroke();
+            }
+            if (closedFrac > 0.02) {
+              ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(split[0], split[1]);
+              ctx.setLineDash([]); ctx.strokeStyle = sd.baseColour; ctx.lineWidth = 4.6; ctx.globalAlpha = 0.92; ctx.stroke();
+              ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(split[0], split[1]);
+              ctx.setLineDash([6, 4]); ctx.strokeStyle = sd.dashColour; ctx.lineWidth = 2.0; ctx.globalAlpha = 0.95; ctx.stroke();
+            }
+          } else {
+            ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+            ctx.setLineDash([]); ctx.strokeStyle = sd.colour; ctx.lineWidth = 5; ctx.globalAlpha = 0.28 + 0.52 * (sd.overrideMix || 0); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+            ctx.setLineDash([6, 4]); ctx.strokeStyle = sd.dashColour; ctx.lineWidth = 2.2; ctx.globalAlpha = 0.95; ctx.stroke();
+          }
+        } else if (screen.length >= 3) {
+          ctx.beginPath(); screen.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
+          ctx.setLineDash([6, 4]); ctx.strokeStyle = sd.dashColour; ctx.lineWidth = 2.2; ctx.globalAlpha = 0.95; ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1; ctx.setLineDash([]);
+    }
+    root.dataset.stateOverridesDrawn = String(stateOverridesDrawn); visCounts.stateTint = stateOverridesDrawn;
+    root.dataset.stateOpenDrawn = String(stateOpenDrawn);
+    root.dataset.stateX = stateAxis ? stateX.toFixed(3) : '';
+    root.dataset.stateEditKey = stateEditKey != null ? String(stateEditKey) : '';
     let ghostCount = 0;
     if (moving.length) {
       const ghostFaces = moving.map(ref => ({ ref, points: ghostPointsFor(ref, s, d) }));
@@ -395,10 +603,15 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       }
       const yaw = yawDeg * Math.PI / 180;
       const isSelected = store.view.selection.some(r => same(r, ref));
+      // R070-D4: Sources / Listener layers. A selected object, or one whose path is being drawn or edited, always stays visible.
+      const pathActive = store.view.pathDrawing === objIdx || store.view.pathEditing === objIdx;
+      const keepVisible = isSelected || pathActive || (activeDrag()?.obj === objIdx && activeDrag()?.type !== 'orbit');
+      if (!show(ref.kind === 'listener' ? 'listener' : 'sources') && !keepVisible) return;
+      visCounts[ref.kind === 'listener' ? 'listener' : 'sources']++;
       // A marker always stays at the projected physical point. Threshold-based
       // collision displacement made dense preset markers jump by 16 px in orbit.
       const marker = p;
-      if(camera.view!=='plan') {ctx.strokeStyle=colour;ctx.globalAlpha=.55;ctx.lineWidth=1;ctx.setLineDash([4,4]);worldLine(world,[world[0],world[1],0]);ctx.setLineDash([]);ctx.globalAlpha=1;}
+      if(camera.view!=='plan' && show('heightLines')) {visCounts.heightLines++;ctx.strokeStyle=colour;ctx.globalAlpha=.55;ctx.lineWidth=1;ctx.setLineDash([4,4]);worldLine(world,[world[0],world[1],0]);ctx.setLineDash([]);ctx.globalAlpha=1;}
       if (isSelected && custom) {
         ctx.save(); ctx.strokeStyle = roles.selection; ctx.lineWidth = 5; ctx.globalAlpha = 0.35;
         ctx.beginPath(); ctx.arc(marker[0], marker[1], markerRadius(ref.kind, state.document.sources.length), 0, 7); ctx.stroke();
@@ -407,7 +620,8 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       ctx.strokeStyle = colour; ctx.fillStyle = colour; ctx.lineWidth = isSelected ? 2.5 : 1;
       ctx.beginPath(); ctx.arc(marker[0], marker[1], markerRadius(ref.kind, state.document.sources.length), 0, 7); ctx.stroke();
       ctx.beginPath(); ctx.arc(marker[0], marker[1], 3.5, 0, 7); ctx.fill();
-      {// A source with an instrument profile always shows its full-length heading: the profile is aimed by it whatever the fitted analytic pattern is.
+      if (show('orientation') || keepVisible) {// A source with an instrument profile always shows its full-length heading: the profile is aimed by it whatever the fitted analytic pattern is.
+        visCounts.orientation++;
         const tickSource=ref.kind==='source'?state.document.sources[ref.index]:null,profiled=tickSource&&(tickSource.instrument||'none')!=='none';
         const ticks=tickSource&&!profiled?directivityTicks(camera,yaw,tickSource.pattern):{forward:orientationTick(camera,yaw),backward:null};
         for(const tick of [ticks.forward,ticks.backward])if(tick)line(marker,[marker[0]+tick[0],marker[1]+tick[1]]);
@@ -430,15 +644,61 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       const labelKey=`${ref.kind}:${ref.index}`;
       const visible=isSelected||(['orbit','pan'].includes(drag?.type)?(drag.labels.get(labelKey)??!overlaps):!overlaps);
       nextLabels.set(labelKey,visible);
-      if(visible) { ctx.fillText(text,...label); labelBoxes.push(box); }
+      if(visible && (show('names') || keepVisible)) { ctx.fillText(text,...label); labelBoxes.push(box); visCounts.names++; }
       hitCache.push({ ref, screen: [marker], radius: 11 });
     };
     pose({ kind: 'listener', index: 0 }, roles.listener, 'Listener');
     const useSourceColours = !!state.preferences?.sourceColours;
     state.document.sources.map((source,index)=>({source,index})).sort((a,b)=>Number(store.view.selection.some(r=>r.kind==='source'&&r.index===b.index))-Number(store.view.selection.some(r=>r.kind==='source'&&r.index===a.index))).forEach(({source,index})=>pose({kind:'source',index},sourceMarkerColour(source, roles, index, useSourceColours),source.name,sourceLabelColour(source, roles, index, useSourceColours),isValidSourceColorHex(source.color) || useSourceColours));
     labelVisibility=nextLabels;
+    // Surface state badges: one compact pill per overridden Group / Material target near its surface centroid.
+    let stateBadgesDrawn = 0;
+    const badgeSummaries = [];
+    if (stateSurfaceBadges.size && !preview) {
+      ctx.save();
+      ctx.font = '600 10.5px Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif';
+      const pillH = 18;
+      const hitBox = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+      for (const item of stateSurfaceBadges.values()) {
+        if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) continue;
+        const textW = ctx.measureText(item.text).width;
+        const pillW = Math.ceil(textW) + 22;
+        const offsets = [[0, -16], [0, 14], [14, -22], [-14, -22], [0, -34]];
+        let bx = Math.max(6, Math.min(width - pillW - 6, item.x - pillW / 2));
+        let by = Math.max(6, Math.min(height - pillH - 28, item.y - pillH / 2 - 16));
+        for (const [ox, oy] of offsets) {
+          const cx = Math.max(6, Math.min(width - pillW - 6, item.x + ox - pillW / 2));
+          const cy = Math.max(6, Math.min(height - pillH - 28, item.y + oy - pillH / 2));
+          const cand = { x: cx, y: cy, w: pillW, h: pillH };
+          if (!labelBoxes.some(b => hitBox(cand, b))) { bx = cx; by = cy; break; }
+        }
+        const rect = { x: bx, y: by, w: pillW, h: pillH };
+        ctx.fillStyle = 'rgba(13, 20, 24, 0.88)';
+        ctx.strokeStyle = item.col || roles.opening;
+        ctx.lineWidth = 1;
+        ctx.globalAlpha = 0.95;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(bx, by, pillW, pillH, 4);
+        else ctx.rect(bx, by, pillW, pillH);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = item.col || roles.opening;
+        ctx.beginPath();
+        ctx.arc(bx + 8, by + pillH / 2, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#edf4f7';
+        ctx.fillText(item.text, bx + 15, by + 12.5);
+        labelBoxes.push(rect);
+        stateBadgesDrawn++;
+        badgeSummaries.push(`${item.text}|open=${item.openFactor.toFixed(2)}|mix=${item.overrideMix.toFixed(2)}`);
+      }
+      ctx.restore();
+    }
+    root.dataset.stateBadgesDrawn = String(stateBadgesDrawn); visCounts.stateLabels = stateBadgesDrawn;
+    root.dataset.stateVisualSummary = badgeSummaries.join(';');
     state.document.sources.forEach((source, index) => {
       if (source.sum || source.channels === 1) return;
+      if (!show('sources') && !store.view.selection.some(r => r.kind === 'source' && r.index === index) && store.view.pathDrawing !== index && store.view.pathEditing !== index) return;
       const origin = project(pointsFor({ kind: 'source', index })[0], camera, width, height);
       const pointColour = sourceMarkerColour(source, roles, index, useSourceColours);
       sourcePoints(state, index).forEach(point => {
@@ -659,6 +919,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       scaleIndicator.classList.toggle('above-ray-legend', !rayLegend.hidden);
     }
     badge.textContent = `${camera.view.toUpperCase()} / METRES · ${s.walls.length} walls · ${store.view.page==='edit'?`Unscaled · Size ${authorStore.state.parameters.values.size??100} % applied on Main`:`Size ${authorStore.state.parameters.effective.sizePercent??100} %`}${store.view.energy ? camera.view !== 'plan' ? ' · Energy unavailable in this view' : bridge.mode === 'mock' ? ' · SYNTHETIC ENERGY (mock)' : ' · Energy' : ''}`;
+    root.dataset.visLayers = JSON.stringify(visCounts);
     root.dataset.drawCount = String(Number(root.dataset.drawCount || 0) + 1);
     if(!preview)syncPreview();
   }
@@ -751,9 +1012,12 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     const elevation = camera.view === 'front' || camera.view === 'side';
     const f = sizeFactor();
     const portals = authorStore.state.document.portals ?? [];
+    // R070-D4: Portals layer. A portal being edited or dragged always stays visible.
+    const showPortals = layerShown(authorStore.state.preferences, 'portals');
     ctx.save();
     for (const portal of portals) {
       const live = activeDrag();
+      if (!showPortals && store.view.portalEdit !== portal.id && !(live?.type === 'portal' && live.id === portal.id)) continue;
       const position = (live?.type === 'portal' && live.id === portal.id ? live.position : portal.positionM)
         .map(value => value * f);
       const angle = portal.azimuthDeg * Math.PI / 180;
@@ -809,7 +1073,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         ctx.globalAlpha = opacity * (0.4 - i * 0.12);
         stroke(arc(half * (1 + i * 0.17), half * i * 0.37));
       }
-      portalHits.push({ portal, center, edge, normal });
+      portalHits.push({ portal, center, edge, normal }); visCounts.portals++;
     }
     ctx.restore();
   }
@@ -879,7 +1143,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         }
       }
     });
-    ctx.globalAlpha=1;root.dataset.zonesDrawn=String(drawn);root.dataset.zonesLit=lit.join(',');
+    ctx.globalAlpha=1;root.dataset.zonesDrawn=String(drawn);root.dataset.zonesLit=lit.join(',');visCounts.zones=drawn;
   }
   function zoneHandleAt(p){
     const sel=store.view.zoneEdit??null;if(sel===null)return null;
@@ -1464,7 +1728,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       delete root.dataset.oldShapeGhost;
       delete root.dataset.oldShapeGhostPoints;
     }
-    paths.forEach((p,o)=>{ if(showPaths || o===store.view.pathDrawing || o===store.view.pathEditing) drawPath(p,o); });
+    paths.forEach((p,o)=>{ if(showPaths || o===store.view.pathDrawing || o===store.view.pathEditing) { drawPath(p,o); if(p?.points?.length>=2) visCounts.paths++; } });
     drawRigLinks(paths,showPaths,activeObj,roles);
     if (previewDimmedObject!=null) root.dataset.oldPathDimmed=String(previewDimmedObject);
     else delete root.dataset.oldPathDimmed;
@@ -2017,7 +2281,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
       if(store.view.pathEditing!=null && !(authorStore.state.document.paths?.[store.view.pathEditing]?.points?.length>=2)) store.view.pathEditing = null;
     }
     const nextPose = JSON.stringify([state.document.sources.map((s,i)=>[s, ...['x','y','z','az'].map(k=>v[`s${i+1}${k}`])]),v.lx,v.ly,v.lz,v.laz,state.document.output,state.parameters.effective.zM,state.document.paths]);
-    const nextView = JSON.stringify([store.view.page,store.view.projection,store.view.selection,store.view.energy,store.view.rays,store.view.rayOrder,store.view.raysOccluded,store.view.analysis,store.view.showMic,store.view.camera,store.view.pathDrawing,store.view.pathDraft,store.view.pathShapePreview,store.view.pathOldGhost,store.view.pathEditing,store.view.pathPoint,state.preferences,state.document.editorFlags,state.document.zones,store.view.zoneEdit,state.document.portals,store.view.portalEdit,store.view.tool]);
+    const nextView = JSON.stringify([store.view.page,store.view.projection,store.view.selection,store.view.energy,store.view.rays,store.view.rayOrder,store.view.raysOccluded,store.view.analysis,store.view.showMic,store.view.camera,store.view.pathDrawing,store.view.pathDraft,store.view.pathShapePreview,store.view.pathOldGhost,store.view.pathEditing,store.view.pathPoint,store.view.stateKeyEdit,state.preferences,state.document.editorFlags,state.document.zones,store.view.zoneEdit,state.document.portals,store.view.portalEdit,store.view.tool]);
     const geometryChanged = geometry !== state.document.scene || poseKey !== nextPose;
     // T11 item 1: preset / room / file loads (including asynchronous JUCE load completion and same-preset reload)
     // always frame the whole scene in the current view; ordinary edits within the same room keep manual zoom.
@@ -2040,7 +2304,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     }
     lastSize = sizeNow; lastPage = pageNow; lastLoadState = loadState;
     if(store.view.pathDrawing!=null)canvas.focus();
-    if (geometryChanged || nextView !== viewKey || ['diagnostics.paths','rays.paths','diagnostics.clutter','analysis.result','analysis.cleared','analysis.stale'].includes(reason)) schedule();
+    if (geometryChanged || nextView !== viewKey || ['sceneState','diagnostics.paths','rays.paths','diagnostics.clutter','analysis.result','analysis.cleared','analysis.stale'].includes(reason)) schedule();
     geometry = state.document.scene; poseKey = nextPose; viewKey = nextView;
     if (reason === 'analysis.cleared') energyLoader(null);
     else if (reason === 'analysis.result') loadEnergy();

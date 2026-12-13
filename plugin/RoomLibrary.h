@@ -661,6 +661,125 @@ inline BuiltinRoom forestRoom(bool dense) {
     return r;
 }
 
+// ---- built-in Scene States (Preview) demo: treated control room + live room joined by a studio door ----
+// Based on T0 S1 (Studio Door): Key 0 ("Closed") uses Wooden_door (TL 12..22 dB); Key 1 ("Open") overrides group
+// "Studio_Door" with built-in material "Open" (displayed in the WebView UI as "Open aperture", alpha=0, tau=1).
+inline BuiltinRoom studioDoorStatesRoom() {
+    verb::Scene s;
+    s.sr = 48000;
+    s.length = 3.0;
+    s.height = 3.2;
+    s.order = 2;
+    s.rays = 100000;
+    s.seed = 101;
+    s.detectRadius = 0.8;
+    s.diffraction = true;
+    s.ceilingInfinite = false;
+    s.mats = verb::surfacePresets();
+
+    auto addOpaqueMat = [&](const char* name, int cls, std::array<double, verb::NB> alpha, double scatter, double scatterHf) {
+        verb::Material m;
+        m.name = name;
+        m.cls = cls;
+        m.alpha = alpha;
+        m.tau.fill(0.0);
+        m.scatter = scatter;
+        m.scatterHf = scatterHf;
+        s.mats.push_back(m);
+        return (int)s.mats.size() - 1;
+    };
+
+    const int controlWall = addOpaqueMat("Control_wall", verb::SC_Absorber, {0.25, 0.35, 0.50, 0.60, 0.65, 0.65, 0.60}, 0.15, 0.50);
+    const int liveWall = addOpaqueMat("Live_wall", verb::SC_Wood, {0.12, 0.10, 0.08, 0.08, 0.09, 0.10, 0.10}, 0.10, 0.40);
+    const int partition = addOpaqueMat("Studio_partition", verb::SC_Masonry, {0.10, 0.10, 0.08, 0.08, 0.09, 0.10, 0.10}, 0.08, 0.35);
+    const int woodenDoor = verb::presetIndexByName("Wooden_door");
+    const int openAperture = verb::presetIndexByName("Open");
+
+    s.floorMat = verb::presetIndexByName("Parquet_floor");
+    s.ceilMat = liveWall;
+
+    // Control room (x = 0..5, y = 0..6): carpet floor patch + acoustic ceiling tiles patch (z = -1, not elevated plates)
+    {
+        verb::Zone fz;
+        fz.mat = verb::presetIndexByName("Carpet");
+        fz.z = -1.0;
+        fz.poly = {{0.0, 0.0}, {5.0, 0.0}, {5.0, 6.0}, {0.0, 6.0}};
+        s.floorZones.push_back(fz);
+
+        verb::Zone cz;
+        cz.mat = verb::presetIndexByName("Ceiling_tiles");
+        cz.z = -1.0;
+        cz.poly = {{0.0, 0.0}, {5.0, 0.0}, {5.0, 6.0}, {0.0, 6.0}};
+        s.ceilZones.push_back(cz);
+    }
+
+    // Closed outer perimeter (6 opaque walls) + partition at x = 5 with lintel (wall[8]) and door leaf (wall[9])
+    s.walls = {
+        verb::Wall{0.0, 0.0, 5.0, 0.0, controlWall},
+        verb::Wall{5.0, 0.0, 12.0, 0.0, liveWall},
+        verb::Wall{12.0, 0.0, 12.0, 6.0, liveWall},
+        verb::Wall{12.0, 6.0, 5.0, 6.0, liveWall},
+        verb::Wall{5.0, 6.0, 0.0, 6.0, controlWall},
+        verb::Wall{0.0, 6.0, 0.0, 0.0, controlWall},
+        verb::Wall{5.0, 0.0, 5.0, 2.3, partition},
+        verb::Wall{5.0, 3.7, 5.0, 6.0, partition},
+        verb::Wall{5.0, 2.3, 5.0, 3.7, partition, 2.2, 3.2},
+        verb::Wall{5.0, 2.3, 5.0, 3.7, woodenDoor, 0.0, 2.2},
+    };
+    s.walls[9].editor.name = "Studio Door";
+    s.walls[9].editor.group = "Studio_Door";
+
+    // Listener in the treated control room facing the doorway; source "Live" in the live room facing the doorway
+    verb::Transducer src;
+    src.name = "Live";
+    src.pos = {8.5, 3.0, 1.5};
+    src.azimuthDeg = 180.0;
+    src.pattern = 0.0;
+    s.sources.push_back(src);
+
+    s.hasListener = true;
+    s.listenerPos = {2.5, 3.0, 1.4};
+    s.listenerYaw = 0.0;
+    for (int side = 0; side < 2; ++side) {
+        verb::Transducer rc;
+        rc.name = side ? "R" : "L";
+        rc.pos = {2.5, side ? 2.91 : 3.09, 1.4};
+        rc.azimuthDeg = side ? -30.0 : 30.0;
+        rc.pattern = 0.5;
+        s.receivers.push_back(rc);
+    }
+
+    // Scene States axis 1: "Studio Door", Key 0 ("Closed") -> Key 1 ("Open" overrides group "Studio_Door" -> "Open")
+    verb::StateAxis axis;
+    axis.id = 1;
+    axis.name = "Studio Door";
+    axis.interp = verb::StateInterp::Linear;
+    axis.minMs = verb::kStateMinMsDefault;  // 50 ms
+    verb::StateKey k0;
+    k0.index = 0;
+    k0.pos = 0.0;
+    k0.name = "Closed";
+    verb::StateKey k1;
+    k1.index = 1;
+    k1.pos = 1.0;
+    k1.name = "Open";
+    verb::StateOverride doorOpen;
+    doorOpen.targetKind = verb::StateOverrideTarget::Group;
+    doorOpen.targetGroup = "Studio_Door";
+    doorOpen.mat = openAperture;
+    k1.overrides.push_back(doorOpen);
+    axis.keys = {k0, k1};
+    s.stateAxes = {axis};
+
+    detail::listenerUp(s);  // listener at the bottom of Plan looking up through the Studio Door into the live room
+    verb::sanitizeScene(s);
+    verb::compactMaterials(s);
+    BuiltinRoom r;
+    r.name = "Studio door (Scene States, Preview)";
+    r.text = verb::serializeScene(s);
+    return r;
+}
+
 inline std::vector<BuiltinRoom> builtinRooms() {
     using namespace detail;
     std::vector<std::pair<std::string, verb::Scene>> v;
@@ -736,6 +855,7 @@ inline std::vector<BuiltinRoom> builtinRooms() {
     out.push_back(vslGrandHall(true));
     out.push_back(forestRoom(false));
     out.push_back(forestRoom(true));
+    out.push_back(studioDoorStatesRoom());
     return out;
 }
 

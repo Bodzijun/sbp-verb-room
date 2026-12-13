@@ -93,8 +93,8 @@ int main() {
     for (const auto& m : *hello.getArray()) record(m);
     check(hello.isArray() && prop((*hello.getArray())[0], "kind").toString() == "snapshot", "ready returns full validated snapshot");
     const auto snap = prop((*hello.getArray())[0], "payload");
-    check((int)prop(prop(prop(snap,"parameters"),"descriptors"),"count") == 283, "snapshot contains all 283 live APVTS descriptors including P1");
-    check(p.getParameters().size() == 283 + verbp::kMaxModHostOuts && !prop(prop(snap,"parameters"),"values").getDynamicObject()->hasProperty("mo1"), "G8 processor exposes 299 host parameters while Web UI snapshot keeps 283 without mo1..mo16");
+    check((int)prop(prop(prop(snap,"parameters"),"descriptors"),"count") == verbp::kApvtsParamCount, "snapshot contains all 283 live APVTS descriptors including P1");
+    check(p.getParameters().size() == verbp::kProcessorParamCount && !prop(prop(snap,"parameters"),"values").getDynamicObject()->hasProperty("mo1") && !prop(prop(snap,"parameters"),"values").getDynamicObject()->hasProperty("st1"), "G8/C3a processor exposes 303 host parameters while Web UI snapshot keeps 283 without mo1..mo16 or st1..st4");
     juce::File("out/T4/live-snapshot.json").replaceWithText(juce::JSON::toString((*hello.getArray())[0]));
     check((bool)prop(prop(prop(snap,"capabilities"),"features"),"output.meters").getProperty("available",false),"E12 native output meters capability available");
     command(R"({"op":"telemetry.subscribe","topics":["meters"]})");captured.clear();bridge.tick(true,980);bool outputEvent=false;
@@ -1352,8 +1352,17 @@ int main() {
               && isNewerVersion("0.4.0-beta.2", "0.4.0-beta.1")
               && !isNewerVersion("0.4.0", "0.4.0")
               && !isNewerVersion("0.3.9", "0.4.0")
-              && !isNewerVersion("development", "0.4.0"),
-              "Update: SemVer precedence rules match release vs prerelease and equal/older versions");
+              && !isNewerVersion("development", "0.4.0")
+              && !parseSemVer("0.7").has_value()
+              && parseSemVer("0.7.0").has_value()
+              && isNewerVersion("0.7.0", "0.6.2")
+              && isNewerVersion("v0.7.0", "0.6.2")
+              && isNewerVersion("0.7.1", "0.7.0")
+              && isNewerVersion("0.8.0", "0.7.0")
+              && isNewerVersion("0.7.0", "0.7.0-rc.1")
+              && !isNewerVersion("0.7.0", "0.7.0")
+              && !isNewerVersion("0.6.2", "0.7.0"),
+              "Update: SemVer precedence rules match release vs prerelease, 0.7.0 three-part comparisons, and equal/older versions");
 
         UpdateManifest badMan;
         juce::String manErr;
@@ -1364,12 +1373,12 @@ int main() {
         UpdateManifest cleanMan;
         const juce::String longNote = juce::String::repeatedString("a", 220);
         const auto rawManifest = juce::JSON::toString(obj({
-            {"version", "v0.6.2"},
+            {"version", "v0.7.0"},
             {"url", "https://evil.example/download"},
             {"notes", array({" Note 1 ", longNote, "3", "4", "5", "6", "7", "8"})}
         }));
         check(parseUpdateManifest(rawManifest, cleanMan, manErr)
-              && cleanMan.version == "0.6.2"
+              && cleanMan.version == "0.7.0"
               && cleanMan.url == kDefaultReleasesUrl
               && cleanMan.notes.size() == 6
               && cleanMan.notes[1].length() == 180,

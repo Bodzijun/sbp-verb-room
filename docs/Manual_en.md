@@ -1,4 +1,4 @@
-# Verb Room 0.6.2 user manual
+# Verb Room 0.7.0 user manual
 
 [Українська версія](Manual_uk.md)
 
@@ -7,7 +7,7 @@
 1. [What Verb Room is](#overview)
 2. [Quick start in REAPER](#quick-start)
 3. [Interface tour](#interface)
-4. [Rooms and materials](#rooms) · [Outdoor spaces](#outdoor-spaces)
+4. [Rooms and materials](#rooms) · [Outdoor spaces](#outdoor-spaces) · [Scene States (Preview)](#scene-states)
 5. [Sources, the listener, and outputs](#sources) · [Signal routing at a glance](#signal-routing)
 6. [Controls and modes](#controls) · [Stems workflow](#stems)
 7. [Movement and paths](#movement) · [Motion modulation](#motion-modulation) · [Trigger zones](#zones)
@@ -22,7 +22,7 @@
 
 ## 1. What Verb Room is
 
-Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.6.2 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
+Verb Room is a VST3 reverb that models sound in a room you draw, with sources and a listener you can move. **Physical** plays the modeled room and **Creative** adds controls for shaping its sound. Version 0.7.0 is a working alpha for Windows x64, macOS Universal (Apple silicon and Intel), and Linux x86_64 (classic interface only). Check the [project download page](https://bodzijun.github.io/sbp-verb-room/) for packages and the [cross-platform build guide](Cross_platform_builds_en.md) for experimental CI builds.
 
 <a name="quick-start"></a>
 
@@ -53,8 +53,8 @@ The steps below use the new interface. Windows needs **WebView2 Runtime** for it
 *Main page in the plug-in. The viewport is on the left and the selected object and sound controls are on the right.*
 
 - **Header.** The room preset menu shows the current room. **Save**, **Load file**, and **Export IR** (with the adjacent **▾** options menu for **Per point (flat)**, **Per point by stem folders**, **Per stem mix WAV**, and stem filter **All / Out 1–4**) handle preset and impulse-response files. The arrow buttons undo and redo edits, and **A / B / A→B** provides session-only instant A/B snapshot comparison across rooms, microphone arrays, and mix settings (`A` and `B` stay local to the session and are not saved in DAW projects or `.verbroom`). **Physical** and **Creative** change how the sound controls are applied. **Theme** holds editor preferences, **About** (also available in **Edit room**) highlights in warm amber when a newer version is available and opens a dialog with an **Updates** section (automatic 24-hour checks via C++ with **Check automatically** opt-out, **Check now**, **Download**, and `VERB_NO_UPDATE_CHECK=1`, with no browser requests or telemetry), build version, recent highlights, quick tips, voluntary support options, and project links, and **Edit room** opens the geometry editor.
-- **Viewport.** Switch among **Plan**, **Front**, **Side**, and **3D**. Use Plan for horizontal positions and Front or Side to check heights. The navigation menu has **Frame all**, **Frame sel.**, and **Lock pan**. The Main viewport also has its own lock button. If a drag has no effect, check the locks.
-- **Overlays.** **Energy** opens the energy-map controls. Choose a source, slice height, octave band, and Direct/Early/Tail components, then analyze. The map estimates modeled coverage on that slice and leaves the audio unchanged. **Rays** shows direct/reflection paths. **Clutter** shows placed obstacles. **Paths** shows movement curves and nodes. **Zones** shows or hides the trigger zones (the zone being edited stays visible; hidden zones cannot be clicked). See the [Energy analyzer guide](Energy_analyzer_0.1.14_en.md) for map interpretation.
+- **Viewport.** Switch among **Plan**, **Front**, **Side**, and **3D**. Use Plan for horizontal positions and Front or Side to check heights. The **Navigation** menu has **Frame all**, **Frame selection**, **Lock pan**, and, on Main, **Lock Main viewport**. If a drag has no effect, check the locks.
+- **Overlays.** **Energy** opens the energy-map controls. Choose a source, slice height, octave band, and Direct/Early/Tail components, then analyze. The map estimates modeled coverage on that slice and leaves the audio unchanged. **Rays** shows direct/reflection paths. The **Helpers** and **Objects** menus show or hide the grid, names, **Paths** (movement curves and nodes), **Zones** (trigger zones), **Clutter** (placed obstacles), and more; see [Preview visibility](#preview-visibility). See the [Energy analyzer guide](Energy_analyzer_0.1.14_en.md) for map interpretation.
 - **Inspector and macro strip.** Select the source or listener to see position, orientation, and movement controls. The strip below the inspector contains **Size**, **Absorption**, **RT60 target**, **Predelay**, **Stereo width**, and **Output**.
 - **Tabs.** **Decay** shows the seven modeled decay curves and the three creative decay controls. **Sources** is the input rack (**Rows | Strips**), handling channel assignment across `Sources`–`Sources 32`, **OUT 1–4** stem routing, source and bus peak meters, and the **Dry** selector. A source assigned to a disabled output bus plays through `Out 1`. **Mix** holds early/tail levels, diffusion, Doppler, wet/dry mix, makeup, and ducking. **Modulation** configures motion-driven modulation routes and shaping curves (Creative mode). **Settings** holds output layout, microphone controls, tail quality, and host-related options.
 
@@ -63,6 +63,20 @@ The steps below use the new interface. Windows needs **WebView2 Runtime** for it
 *Edit room in the plug-in. Use the tool rail to draw and the inspector to set surface properties and materials.*
 
 **Edit room** has geometry tools, layer buttons, the **Outliner**, and an inspector. Select a surface to edit it, or choose **Scene** for room-wide settings. **Done** returns to the main page. Edits update the engine as you make them. The Outliner organizes surfaces by name and lets you select, hide, lock, and link them. Hidden surfaces still affect the sound. Surface links in the editor move geometry together. Movement **Groups** control the motion of sources and the listener.
+
+<a name="preview-visibility"></a>
+
+### Preview visibility
+
+The preview toolbar groups its switches into three drop-down menus. They only change what is drawn: the sound, the scene, saved projects, and Scene State 1 are never affected.
+
+- **Navigation.** **Frame all**, **Frame selection**, **Lock pan**, and, on the Main page, **Lock Main viewport**. A dot on the menu button shows that a lock is on.
+- **Helpers.** **Grid**, **Scale bar**, **Info text**, **Names**, **Orientation** (heading ticks and pattern marks), **Height lines**, the **Ray order** (**Direct**, **+1st**, **+2nd**) used by **Rays**, and, in Edit room, the **Perspective inset**.
+- **Objects.** **Sources**, **Listener**, **Paths**, **Zones**, **Clutter**, **Portals**, **Scene State labels** (the "Group · state" badges), and **State tint** (the colour, hatching, and open-door drawing that follow Scene State 1), plus **Receivers** to show the microphone array to scale.
+
+Open a menu and click an item to switch that layer. The menu header shows how many layers are hidden (for example **Objects · 2 hidden**), the same number appears as a badge on the menu button, and **Show all** switches the whole menu back on. A menu opens over the preview and never moves the layout. Click outside it, press **Esc**, or change the page or view to close it. The keyboard works too: **Enter** or **↓** opens a menu, **↑ ↓ Home End** move, **Space** or **Enter** switches an item, and **Tab** leaves.
+
+Selected or edited items stay visible even when their layer is off: a selected source or Listener, a source or path being drawn or edited, a selected zone (or every zone while a zone tool is active), a portal being edited, and the tint and labels while you edit a Scene State key. **Energy**, **Rays**, and **Mod** stay on the toolbar. The layer switches are remembered per user in the plug-in preferences, not in the project or in `.verbroom` files. Every layer is visible by default, so old projects look the same as before.
 
 <a name="rooms"></a>
 
@@ -119,6 +133,125 @@ The portal has its own **Enabled** switch. Drag it horizontally in **Plan** and 
 | **Dispersion** (off by default) | Up to 128 all-pass sections give unity magnitude and spread the arrival in time by frequency. **Length** is the requested spread (`0–100 ms`), **Frequency** is the band centre (`100–8000 Hz`), **Width** is `0.5–6 octaves` and **Direction** is **Down** or **Up**. The panel shows the attained length when the section budget reduces it substantially. Dispersion can process the single geometry arrival with Echo off. |
 
 Each module has its own **Enabled** switch and **▲/▼** buttons to change the order. With both modules enabled, **Build-up** puts Dispersion in the Echo feedback loop so successive repeats accrue more dispersion. With Build-up off, a repeat gets a single pass through Dispersion. The two modules are linear in normal operation, so order alone generally sounds the same with Build-up off. During playback, changes to a long sweep can take up to about `0.3 s` to become audible while the engine warms up the new settings.
+
+<a name="scene-states"></a>
+
+### Scene States (Preview)
+
+**Scene States (Preview)** lets a room switch or transition smoothly between up to **3** material states along one automatable control (**Scene State 1**, `st1`, `0…1`) without waiting for a full room rebuild during playback. Every state keeps the same room geometry and changes only surface materials (absorption α, transmission τ, and scattering). Built-in demo preset **Studio door (Scene States, Preview)** is included in the room library: a treated control room and adjacent live room connected by a `Studio Door` segment (`Closed` wooden door ↔ `Open` **Open aperture**, 50 ms transition) ready to audition or automate via **Scene State 1** right out of the box.
+
+Use Scene States when the acoustics of a space change during a cue or mix:
+- **Opening or closing a doorway** between a live room and a control room or hallway (switching a door segment between wood and **Open aperture**).
+- **Drawing or opening acoustic curtains** along walls to change reverberation time smoothly across octave bands.
+- **Flipping an acoustic panel or gobo** between a reflective face and an absorptive face.
+- **Coupling two halls through a corridor** (up to 4 engine points) so opening the doors brings in the longer decay of the adjoining space.
+
+#### Creating states and keys
+
+1. Open **Edit room → Scene → Scene States (Preview)** (below **Portals**). In an empty scene the panel shows **No states**.
+2. Click **Add states**. Verb Room creates **Scene State 1** with two ready keys so the scene can be saved and reloaded immediately: **Key 0 · Base** fixed at position `0`, and **State 2** at position `1`. If the scene already has a baked late-tail table, a confirmation prompt warns that adding states will pause Bake.
+3. Edit **State control name** (`Enter` confirms, `Esc` cancels), pick **Interp** (**Linear** or **Smooth** smoothstep between neighbouring keys), and set **Min transition** (`0–2000 ms`, default `50 ms`).
+4. To add a third key, open **+ Add key**, choose a position `k` in `(0, 1]`, enter a name (1–64 characters), and pick **from: Base** (starts with no overrides) or **from: Current** (copies the overrides of the key nearest to the current effective state).
+5. To rename or reposition a non-base key later, edit its name or `k` (`0.01…1.00`) directly inside the key card (`Enter` confirms, `Esc` cancels). Moving a key re-sorts the keys by position while keeping its overrides intact. **Key 0** always stays at `0` and uses the base room materials.
+6. To delete a non-base key when 3 keys exist, click **×** on its card (at least 2 keys are required). To remove Scene States completely, click **Remove states** and confirm. Every structural edit (state control, keys, overrides) is a single **Undo / Redo** step.
+
+#### Key edit mode and material overrides
+
+Click a non-base key in the list to enter **Key edit mode**. A coloured chip **Editing: \<key\> ×** appears in the **Edit room** toolbar. Click the chip, press **Esc**, select **Key 0**, or leave **Edit room** to exit.
+
+While Key edit mode is active:
+- Selecting a surface (or a linked surface group) and picking a material in **Selected → Material** writes a **material override** for that key without altering the base room.
+- The Material inspector displays a fixed-height banner **`Base: <base material> → <key>: <override>`**, the target (**Group** or **Material**), and a **`×`** button to clear the override.
+- **Target priority (Group vs Material):** **Group** targets all surfaces with the exact same group name (exact match) so they change together; **Material** targets all surfaces sharing that base material. When both exist in the same key, **Group** overrides always take precedence over **Material** overrides.
+- **Split openings into their own segment:** Always draw a door, window, or movable curtain section as its own wall segment (and link multi-segment openings into one group) instead of placing a door overlapping an uncut solid wall. An uncut wall behind a door still blocks sound even when the door switches to **Open aperture**.
+- **Built-in 0.7 materials:** The material picker includes **Open aperture** (`Open`, α = 0, τ = 1, fully transparent opening), **Heavy wall curtain (opaque)** (`Curtain_heavy_wall`, τ = 0), and **Light wall curtain (opaque)** (`Curtain_light_wall`, τ = 0). Use opaque wall curtains when the fabric hangs over a solid exterior wall so sound does not leak outside the room.
+- **Viewport cues (3D and Plan):** Overridden surfaces show a dashed outline in the key's colour and a compact surface badge (`<Group or Material> · <state>`). As `x` moves between keys, their fill, opacity, and hatching interpolate live: doorways switching to **Open aperture** visually open into a transparent dashed frame (visible in both 3D and Plan above lintels), while opaque overrides such as curtains shift tone and hatching continuously. Badges and tint can be hidden in the **Objects** menu (**Scene State labels**, **State tint**; see [Preview visibility](#preview-visibility)); this only changes the display.
+
+#### Main window slider, Audition, Min transition, and automation
+
+- **Main window slider & Edit room Audition:** A compact **Scene State 1** slider bar sits directly beneath the viewport on the **Main** screen (in a fixed-height reserved slot so the layout never shifts when states are added or removed) and stays bidirectionally synchronized with the **Audition** slider in **Edit room → Scene** and host automation (`st1`). Both show key names and coloured position ticks (click a key name to jump straight to it, drag the track, type a number, or use arrow keys). Moving either slider writes **Scene State 1** (`st1`) using a standard host gesture without adding Undo steps or rebuilding geometry, and displays **`eff`** whenever the effective smoothed value differs from the raw host parameter.
+- **Live indicator:** The key card currently carrying the dominant weight in the engine is highlighted with a **`Live`** badge.
+- **Min transition (`0–2000 ms`, default `50 ms`):** Applies a linear slew limiter to the effective state value so stepped host automation or sudden switches transition cleanly without clicks.
+- **Host automation and Creative modulation:** **Scene State 1** (`st1`, index `299`) is a physical room control and works in both **Physical** and **Creative** modes. In **Creative** mode, you can also drive it from the **Modulation** tab using the global target **Scene state Δ** (`sceneState`, range `−1…+1`), which sums with host `st1` and clamps to `[0, 1]` (returning smoothly to `0` contribution when you switch to **Physical**).
+
+#### Engine playback, status, and 256 MB memory budget
+
+In the background, the engine builds each non-base key using the same ray-tracing seed as Key 0. Once adjacent keys are ready, moving **Scene State 1** smoothly blends both the late tail (with correlation-compensated weights ρ) and the direct sound, early reflections, and edge diffraction between neighbouring keys, preserving shared physical path delays while opening or closing apertures and surfaces. In **Motion**, a separate tail snapshot is prepared for every key (supported topologies are listed under Preview limits). When the state stays steady at an intermediate position for at least **100 ms**, the worker collapses the two tail spectra into a single slot (provided memory headroom remains in the budget), returning late-tail CPU load to 1× without an audible seam. During initial preparation or a room/quality rebuild, playback falls back to the nearest ready key or Key 0 until the new bank is ready.
+
+The Scene States status slot has a fixed height so status transitions never shift controls. It shows the current phase, resident bank memory (`extraMemoryMB / 256 MB`, highlighted from 85% onward), and a concise status line (hover for full details). The **256 MB** budget is shared across key tail spectra, the collapsed tail slot, and auxiliary early-reflection worlds. If a scene exceeds 256 MB (for example, long tails with third-order AmbiX at 96 kHz), keys that do not fit are skipped before allocation: the panel shows **Unavailable** with `state-memory-budget`, the tail keeps using any ready keys that fit (falling back to the nearest ready key), and direct/early reflections fall back to Key 0 materials (freeing early-world memory allows tail allocation or collapse to retry).
+
+| Status / badge | Meaning |
+| --- | --- |
+| **Ready** | All key states are built and resident within the 256 MB memory budget. |
+| **Preparing (`r/n`)** | Key states are building in the background; playback uses the nearest ready key. |
+| **Updating** | Updating state tails after a room, quality, or state edit. |
+| **Unavailable** | One or more keys could not be built (e.g. 256 MB memory budget exceeded); hover the status line for details. |
+| **Ready · short tail** (`motion-ambix-short-tail`, `motion-ambix-first-order-short-tail`, `motion-stereo-short-tail`) | Keys are ready, but the **Motion** snapshot tail is shorter than the full tail. AmbiX1 — up to 2 anchors and a shortened length; AmbiX2/3 — up to 2 anchors and a first-order tail (direct sound and early reflections keep the selected order); Stereo — snapshot tail capped at 2 s at 44.1/48 kHz. |
+| **Unavailable · `motion-door-topology-single-anchor`** | The scene topology is outside spatial **Motion** (for example, several controlled openings): one anchor is available. Material keys can still switch. |
+| **Unavailable · `motion-door-missing-room-roof`** / **`motion-door-unsealed-room`** | A house scene has no solid roof (with an open global ceiling), or the roof and walls do not form a supported sealed contour. |
+| **Unavailable · `motion-scene-states-cpu-limit-use-512-sample-buffer`** | CPU limit: **Motion** plays the base key. Choose a host buffer of 512 samples or more (see below). |
+| **States: tail fixed in Motion (Preview)** | The late tail temporarily stays on the base key: **Motion** is still preparing snapshots, or the scene is not supported. Direct sound, early reflections, and diffraction still follow Scene State 1. This does not mean the tail is always fixed: in supported scenes it changes with the keys. |
+| **Bake paused: Scene States** | At least one non-base key has a material override; **Bake path** and **Capture DAW pass for Bake** are disabled until overrides are removed (existing baked tables are preserved). |
+
+#### Preview limits
+
+- **Scope:** 1 active state control (**Scene State 1**; **Scene State 2–4** are reserved host parameters for a future release), up to **3 keys** (including Key 0), and up to **32 material overrides** per key. Only surface materials (α, τ, scattering) change between keys; wall geometry, ceiling height, and FX portals do not animate.
+- **Bake interaction:** Whenever any non-base key defines a material override, **Bake path** and **Capture DAW pass for Bake** are paused (**Bake paused: Scene States**). An existing baked table is not deleted and becomes active again if you remove the overrides and the room and path still match.
+- **Motion interaction:** in **Motion**, the engine prepares a late-tail “snapshot” for every key in the background and mixes the snapshots by **Scene State 1**; the tail is no longer fixed on Key 0. Only two topologies are supported: (a) a door between two adjacent rooms (a straight shared partition, one controlled door); (b) one sealed room with a roof and a single exit to open space (a “house”; the roof is the global ceiling or a ceiling zone above the room with `ceiling open`; convex contour of up to 16 edges; draw the door as its own wall segment). Up to 4 listener anchors per key are prepared (Stereo 44.1/48 kHz), or up to 2 (AmbiX; Stereo 96 kHz). Other topologies (several controlled openings, unsealed contours, more complex room boundaries) show **Unavailable** with a code (`motion-door-topology-single-anchor`, `motion-door-missing-room-roof`, `motion-door-unsealed-room`, `state-memory-budget`, `state-build-failed`) and the base key plays. **Physics** remains the accuracy reference. For opening doors we recommend **Motion**: **Physics** has a known limit — the tail when the state changes. On the tested scenes (Stereo, 48 kHz) Motion deviated from Physics by: Direct+Early ≲ 1.2 dB (house), tail ≲ 3.6 dB (house) and ≲ 2.4 dB (street with an open ceiling). These are measurements, not a guarantee for an arbitrary scene. The snapshot bank on these scenes used ≈ 46–58 MiB of the 256 MiB budget (Stereo 44.1/48 kHz).
+- **Motion tail in AmbiX and Stereo:** AmbiX2/3 have a short first-order tail and up to 2 anchors, AmbiX1 up to 2 anchors; Stereo caps the snapshot tail at 2 s at 44.1/48 kHz (`motion-stereo-short-tail`). A shortened tail can shorten the audible decay. While a scene is being replaced, the spatial mix temporarily keeps one anchor per generation, so the tail level near the door may change briefly.
+- **Source movement:** in the shared Stereo tail, source-position automation updates only the gains for the prepared keys and anchors; the tail snapshot is not rebuilt.
+- **Listener rotation:** the engine has listener yaw only. External pitch/roll (for example from ambisonic rotation plug-ins) is not reproduced.
+- **Freeze and diagnostics:** **Freeze** RT60, room diagnostics, and auto-energy measurements always use **Key 0** (base scene).
+- **High-rate / wide-channel CPU:** At **96 kHz / 128-sample** blocks with many points and wide multichannel output (such as 64 points with third-order AmbiX, or long multichannel tails), active movement between keys runs two tail convolutions in parallel and approaches the real-time block budget (measured p99 ~80–92% of the 1.33 ms block during motion on Windows for the accepted 64-point AmbiX3 profile vs ~60–71% static; long multichannel scenes can exceed a 128-sample block while blending; pausing motion for ≥100 ms collapses back to 1× load). This trade-off is accepted for 0.7.0; use a larger host buffer, Stereo/lower order, or keep transitions brief at 96 kHz (NUPC and a hybrid tail are planned for 0.8).
+- **Motion CPU limit and buffer tip:** at **88.2 kHz and above**, small buffers can trigger **Unavailable** with the code `motion-scene-states-cpu-limit-use-512-sample-buffer` — **Motion** then plays the base key (in the measured profiles this is AmbiX1 up to 128 samples and Stereo/AmbiX2/3 below 512). Choose a host buffer of **512 samples or more**: the status clears and doors change the tail again.
+- **Classic UI:** The classic editor does not provide Scene States authoring controls; existing Scene States and host automation of **Scene State 1** still run through the processor.
+
+#### Compatibility and saving
+
+- **Base Key 0 and older builds:** Scene States are stored as `#@verbroom-editor-v2` records (`stateAxis`, `stateKey`, `stateSet`) inside `.txt` scenes and `.verbroom` format 2 presets, and host parameter values `st1–st4` are stored in `<SceneStateValues>`. Older Verb Room builds (0.6.x) ignore these records on load and play **Key 0** without errors—so always author Key 0 as your reference state (for example, closed doors). Re-saving a scene or `.verbroom` from an older version drops Scene States and `sceneState` modulation routes.
+- **Keep I/O:** Scene States, `st1–st4` values, and `sceneState` modulation routes belong to the room and are imported with the preset even when **Keep I/O** is enabled.
+- **Host Bypass index:** Adding `Scene State 1–4` moved the positional VST3 index of **Bypass** from `299` to `303` (304 total host parameters; VST3 ParamID is unchanged). See [REAPER automation](#controls) for details on older 0.6.x projects with Bypass automation.
+
+#### Scene States examples
+
+1. **Studio door (S1 · 2 keys).** Load the built-in **Studio door (Scene States, Preview)** preset—or build a treated control room and an adjacent live room separated by a solid partition, with the doorway cut out as a separate wall segment (`Studio Door`, linked to group `Studio_Door`) beneath a lintel wall. Assign `Wooden_door` as the base material (Key 0: **Closed**). Click **Add states**, enter Key edit mode on **Open** (`k = 1`), select `Studio Door`, and pick **Open aperture** (`Open`). Automate **Scene State 1** from `0` to `1` over 0.3–3 s (or drag the Main-window slider) to watch the doorway open in the preview and hear direct sound, reflections, edge diffraction, and the live room's tail enter through the opening.
+2. **Hall curtain (S2 · 3 keys).** In a single hall, split the side and rear wall segments covered by retractable drapery into a group (`Wall_Curtain`). Assign **Heavy wall curtain (opaque)** (`Curtain_heavy_wall`, τ = 0) as Key 0 (**Closed**). Add a middle key **Half** at `k = 0.5` with **Light wall curtain (opaque)** (`Curtain_light_wall`, τ = 0), and set Key 2 **Open** at `k = 1` to `Plaster`. Using three keys keeps intermediate decay times natural rather than blending only a very dry and a very reverberant tail directly; using opaque wall curtains prevents acoustic leakage through the exterior shell.
+3. **Two halls and a corridor (S4 · 2 keys, ≤4 engine points).** Connect a dry Hall A and a reverberant Hall B through a short corridor with two doorway segments grouped as `Corridor_Doors`. Keep the total count at **≤4 engine points** (for example, one mono source in Hall B and a stereo listener in Hall A) so each source keeps its own per-source tail shape. Assign a closed door material on Key 0 and **Open aperture** on Key 1. Opening the doors introduces a clear double-slope decay in Hall A as energy from Hall B couples through the corridor.
+
+#### Status codes and `reasonCode` reference
+
+If a state bank cannot finish or an edit is rejected, the UI or host log reports a machine-readable `reasonCode`:
+
+| Engine / UI `reasonCode` | Meaning and action |
+| --- | --- |
+| `state-rebuilding` | The state bank is rebuilding after a room, quality, or state edit. Wait for **Ready**. |
+| `state-memory-budget` | Resident state data exceeded the **256 MB** budget. Shorten tail length, reduce key count (2 instead of 3), or use fewer output channels / lower sample rate; ready tail keys still play while early reflections fall back to Key 0. |
+| `state-build-failed` | One or more key states failed to build. Check room geometry, closed boundaries, and material values, then edit or reload the room. |
+| `state-motion-fixed` | The late tail temporarily stays on the base key (**Motion** is preparing snapshots or the scene is not supported), while direct sound, early reflections, and diffraction follow Scene State 1. |
+| `motion-door-topology-single-anchor` / `motion-door-missing-room-roof` / `motion-door-unsealed-room` | The topology is not supported by spatial **Motion**: one door between two rooms, or from one sealed room with a roof to the outside. Check that the door is its own segment, the roof is solid, and the contour is sealed. The base key plays. |
+| `motion-scene-states-cpu-limit-use-512-sample-buffer` | CPU limit at ≥ 88.2 kHz with a small buffer. Choose a host buffer of 512 samples or more. |
+| `motion-ambix-short-tail` / `motion-ambix-first-order-short-tail` / `motion-stereo-short-tail` | Informational (**Ready**) statuses: the snapshot tail is shortened (AmbiX1; first-order tail in AmbiX2/3; Stereo tail up to 2 s). |
+| `state-no-axis` | No scene states are defined in the current room. |
+| `contract-minor-required` | An older WebView client (< contract 1.6) tried to call Scene States commands. Update or reload the editor. |
+| `feature-unavailable` | Scene States (Preview) are disabled or unavailable in the current host/editor session. |
+
+| Edit / parser `reasonCode` | Meaning |
+| --- | --- |
+| `state-axis-limit` | At most **1** state control is allowed in Preview (or control ID outside `1`). |
+| `state-key-limit` | At most **3** keys (including Base Key 0) are allowed. |
+| `state-override-limit` | At most **32** material overrides are allowed on a single key. |
+| `state-base-key-immutable` | Base Key 0 cannot be deleted. |
+| `state-base-key-readonly` | Base Key 0 cannot be renamed or moved from position `0`. |
+| `state-base-key-override` | Base Key 0 always uses the base room materials and cannot hold overrides. |
+| `state-too-few-keys` | Scene States must keep at least **2** keys; use **Remove states** to clear them. |
+| `state-key-pos-out-of-range` | Key position `k` must lie in `[0, 1]` (and `(0, 1]` for non-base keys). |
+| `state-key-pos-duplicate` | Another key already occupies this position (within `1e-6`). |
+| `state-unknown-group` | The target surface group name is empty or does not exist in the room. |
+| `state-unknown-material` | The referenced base or replacement material does not exist in the room or catalog. |
+| `state-invalid-interp` | Interpolation mode must be `linear` or `smooth`. |
+| `state-minms-out-of-range` | **Min transition** (`minMs`) must be within `0…2000 ms`. |
+| `state-invalid-name` | State control or key name must contain 1–64 non-empty characters. |
+| `state-axis-duplicate` / `state-axis-not-found` / `state-key-duplicate` / `state-key-not-found` / `state-missing-base-key` / `state-base-key-pos-invalid` / `state-override-duplicate` / `state-invalid-syntax` | Text-scene (`.txt` / `.verbroom` v2) parser errors: duplicate or missing state control/key/base key, non-zero position on Key 0, duplicate override target on the same key, or malformed `#@verbroom-editor-v2` syntax. |
 
 <a name="sources"></a>
 
@@ -211,7 +344,7 @@ Use more track channels if the inputs need them. The Ambisonic layout fixes its 
 
 **Motion (experimental)** sits beside **Physical / Creative** and works with either mode. It prepares a reference late tail and a per-channel energy grid in the background. As sources and the listener move, it updates the direction and decay of the tail in real time without Bake. Existing baked tables are available again when you turn Motion off.
 
-On cold start, direct sound and early reflections play while the late tail prepares (about 0.5–1.6 s in the measured scenes), then the tail fades in over 150 ms. With five or more sources, a soloed source behind a partition can retain the shared decay shape of the room even as its tail direction and level follow the opening. Rapid simultaneous movement of a single source and the listener in a large hall can also reduce accuracy. In the MO5b benchmark with 16 outputs and 128-sample blocks at 48 kHz, the audio thread averaged 365 µs per block with 8 sources and 623 µs with 32 sources (p99 686 and 951 µs respectively).
+On cold start, direct sound and early reflections play while the late tail prepares (about 0.5–1.6 s in the measured scenes), then the tail fades in over 150 ms. With five or more sources, a soloed source behind a partition can retain the shared decay shape of the room even as its tail direction and level follow the opening. Rapid simultaneous movement of a single source and the listener in a large hall can also reduce accuracy. In the MO5b benchmark with 16 outputs and 128-sample blocks at 48 kHz, the audio thread averaged 365 µs per block with 8 sources and 623 µs with 32 sources (p99 686 and 951 µs respectively). In scenes with [Scene States (Preview)](#scene-states), **Motion** prepares a separate tail snapshot for every key (supported topologies and limits are described in the Scene States section).
 
 **Size** scales the room and poses at runtime and is available in both modes in this build. The **Scale room** action in Edit room changes geometry once. **Predelay**, **Stereo width**, **Duck** (**Amount** and **Release**), and **Freeze** are Creative controls. Predelay delays wet sound, Stereo width adjusts spatial width where available, Duck attenuates the reflected sound while input is present, and Freeze holds the tail. Switching into Physical leaves the saved overrides available for the next switch to Creative.
 
@@ -223,9 +356,15 @@ In **Mix → Output**, the segmented **Dry** control (**Positioned / Fold down /
 
 ### REAPER automation
 
-The FX parameter list exposes **Mode**, **Size**, `absorption`, `decayLow`, `decayMid`, `decayHigh`, **Early Reflections**, **Tail Level**, **Early Diffusion**, **Doppler Strength**, **Predelay**, **Stereo width**, **Freeze**, **Duck amount**, **Duck release**, **Dry/Wet Mix**, **Positioned Dry**, **Solo Direct**, **Solo Early**, **Solo Tail**, **Output Gain**, and **Makeup**. It also exposes numbered source **Gain**, **Mute**, and **Solo**, plus the pose and path parameters described below. The mode determines which parameters affect the sound. The processor has 283 APVTS parameters plus 16 Mod Out slots (299 total). VST3 hosts show 300 with Bypass at index 299.
+The FX parameter list exposes **Mode**, **Size**, `absorption`, `decayLow`, `decayMid`, `decayHigh`, **Early Reflections**, **Tail Level**, **Early Diffusion**, **Doppler Strength**, **Predelay**, **Stereo width**, **Freeze**, **Duck amount**, **Duck release**, **Dry/Wet Mix**, **Positioned Dry**, **Solo Direct**, **Solo Early**, **Solo Tail**, **Output Gain**, and **Makeup**. It also exposes numbered source **Gain**, **Mute**, and **Solo**, plus the pose and path parameters described below. The mode determines which parameters affect the sound. The processor exposes 283 APVTS parameters, 16 Mod Out slots (indices 283–298), and 4 Scene State slots (Scene State 1–4, `st1`…`st4`, indices 299–302; 303 processor parameters total). VST3 hosts show 304 parameters with Bypass at index 303 (in total: 283 APVTS + 16 Mod Out + `st1`…`st4` + Bypass; REAPER may display Bypass as parameter 304/305 depending on the host's numbering; the VST3 ParamID is unchanged).
 
 Room drawing, surface materials, source routing and profiles, output layout, tail quality, the **RT60 target** action, **Auto** makeup, and the bake buttons are editor commands. Automate the resulting **Makeup** or `absorption` parameter when you need an envelope for that value. To give DAW X/Y/Z envelopes finer lane resolution inside a specific room, configure **Edit room → Scene → Automation range**.
+
+#### VST3 host parameter layout (as of 0.7.0)
+
+Verb Room exposes **304** VST3 host parameters in a fixed order: `0–282` room, source, listener, mix, and path parameters (APVTS, unchanged from 0.6.x); `283–298` `Mod Out 1–16` (`mo1`…`mo16`, unchanged from 0.6.x); `299–302` `Scene State 1–4` (`st1`…`st4`, linear `0…1`, default `0`; `Scene State 2–4` reserved for future multi-state controls); `303` `Bypass` (`kIsBypass`, VST3 ParamID `0x62797073`).
+
+**0.6.x project compatibility:** All 299 existing working parameters (`0–298`) keep identical indices and IDs, and the Bypass VST3 ParamID is unchanged. In DAWs that store automation lanes by positional parameter index (such as REAPER `.rpp` `PARMENV`), verify any existing **Bypass** envelope in projects saved with 0.6.x and re-assign it from index `299` (`Scene State 1`) to index `303` (`Bypass`) if needed. Older projects and presets initialize `Scene State 1–4` to `0`.
 
 <a name="stems"></a>
 ### Stems workflow
@@ -323,7 +462,7 @@ In **Creative** mode (`Mode = Creative`), two additional modulation tools let sc
 
 #### Modulation routes (`Modulation` tab & floating editor)
 
-Each route links a **Source object** (`Source 1..32` or **Listener**) and one of 14 spatial/motion **Drivers** to a per-source or global **Target**, shaped by a transfer curve and attack/release smoothing (up to 64 routes per instance):
+Each route links a **Source object** (`Source 1..32` or **Listener**) and one of 18 spatial/motion **Drivers** to a per-source or global **Target**, shaped by a transfer curve and attack/release smoothing (up to 64 routes per instance):
 
 - **Docked bottom editor & optional detach:** The full **Modulation** editor (toolbar with **+ Add route**, **Add from preset…**, route list on the left, interactive curve, node bar, ranges, and live telemetry on the right) lives right inside the bottom **Modulation** tab; drag the inspector/tabs splitter upward to give it extra room. Click **Detach ↗** (or the **Mod** toggle in the viewport toolbar, available in both **Main** and **Edit room**) to open the optional floating **Modulation editor** over the scene. When detached, the bottom tab displays the compact route list and **Dock ↙**; drag the floating header to move (double-click to reset), resize from the top-right grip, collapse (`−`), or press `Dock ↙` / `Mod` / `×` / `Esc` to dock back. Picking from **Add from preset…** always appends a new route (selecting it, briefly highlighting its row, and confirming `Added route: <Driver → Target>` in the status bar without overwriting the current route), and double-clicking a route selects it directly without popping up extra windows. Each route row clearly lists its full **Driver → Target**, object scope, explicit **Active / Off / Bypassed** status, and live target readout with units.
 
@@ -364,7 +503,7 @@ The 18 drivers provide the values below. **In** lists the default mapping range,
 - **Source-to-source distance** measures the 3D distance between the two source centres before Size scaling. Pick another source under **Reference source**. The route needs a valid reference to run.
 - **Direct occlusion** measures energy lost from the direct path at 1 kHz. Select a source in **Object**. The reading typically lags by one or two processing segments and can take longer while the engine updates multiple points. Diffracted sound can remain audible at 100%.
 
-There are 11 audio targets plus **Host output only**. Use **Apply to** for targets that address an individual source.
+There are 12 audio targets plus **Host output only**. Use **Apply to** for targets that address an individual source.
 
 | Target | Output range | Scope |
 |---|---|---|
@@ -377,11 +516,13 @@ There are 11 audio targets plus **Host output only**. Use **Apply to** for targe
 | Portal level Δ | −48…+48 dB | One portal or **All portals** |
 | Out bus level Δ | −60…+12 dB | **Out 1–4** |
 | Directivity amount | −100…0 percentage points | Individual source with an instrument profile |
+| Scene state Δ | −1…+1 | Global (Scene State 1) |
 | Host output only | 0–1 | External modulation |
 
 - **Portal level Δ** scales the portal return. Routes set to **All portals** and routes addressed to the same portal add together. The resulting level, including the portal's base level, is clamped to −36…+12 dB.
 - **Out bus level Δ** scales the entire selected output, including wet, dry, LFE, portal return, and the held Freeze signal. Duck and Freeze processing stay at their current settings. With different levels per stem, summing the outputs gives a weighted sum. If a bus is disabled and its audio falls back to Out 1, the Out 1 level applies.
 - **Directivity amount** scales the source's original profile Amount. A resulting scale of 0% is omnidirectional, and 100% uses the original Amount. The target affects direct, diffracted and early sound. The tail and portal feed retain the base Amount. The target is available only for instrument profiles. With an unavailable audio target, a valid driver can still feed **Mod Out** and MIDI.
+- **Scene state Δ** offsets **Scene State 1** (`stateAxis = 1`). Multiple routes sum in `−1…+1`, add to the host **Scene State 1** parameter, clamp to `[0, 1]`, and pass through **Min transition** slew. Like all routes, it applies only in **Creative** mode (smoothly returning to `0` contribution in **Physical**, while host **Scene State 1** continues to work). Under **Keep I/O**, `sceneState` routes import with the room as room-global routes.
 - **Combining and editing routes.** Multiple routes addressing the same target add in dB, percent or percentage points, with LPF and HPF combined in log₂ octaves. Output ranges are clamped to each target's domain. Changing **Target** resets the output range and restores a linear curve in one Undo step. Changing **Driver** resets the input range to its default.
 
 #### Examples and compatibility
@@ -390,8 +531,9 @@ There are 11 audio targets plus **Host output only**. Use **Apply to** for targe
 - Use **Source-to-source distance → Source gain Δ** to fade a source as it moves away from the selected reference source.
 - Use **Height above floor → Tail level Δ** to vary the late field as an object moves above a floor plate.
 - Use **Out bus level Δ** to automate a motion-driven stem fade that includes both wet and dry audio.
+- Map **In zone** or **Path position → Scene state Δ** to open a doorway as a source approaches the threshold.
 
-The released 0.5.3 plug-in skips a route with an unknown driver or target. Saving again in that version drops the skipped route, including its Mod Out and MIDI assignments. **Doppler amount** modulation is deferred.
+Older 0.5.3–0.6.x plug-in builds skip routes with an unknown driver or target (including `sceneState` in 0.6.x). Saving again in an older version drops the skipped route, including its Mod Out and MIDI assignments. **Doppler amount** modulation is deferred.
 
 #### Path LFO
 
@@ -523,7 +665,7 @@ A third-party virtual MIDI loopback program did not work on the tester's Windows
 
 ## 8. Baking explained
 
-**Bake path**, in the **Bake late tail** row, precomputes a late-tail table so the reverb follows movement as it happens. For supported drawn paths, press **Bake path** directly. For movement driven by REAPER, use **Capture DAW pass for Bake** in **Bake late tail**, play the movement once, press **Stop**, then press **Bake path**.
+**Bake path**, in the **Bake late tail** row, precomputes a late-tail table so the reverb follows movement as it happens. For supported drawn paths, press **Bake path** directly. For movement driven by REAPER, use **Capture DAW pass for Bake** in **Bake late tail**, play the movement once, press **Stop**, then press **Bake path**. Bake is unavailable while any [Scene States (Preview)](#scene-states) key defines a material override (**Bake paused: Scene States**); existing baked tables are kept and resume once overrides are removed.
 
 ### What you hear
 
@@ -559,6 +701,7 @@ flowchart TD
 | A moving object's **Look at** target moves independently | Put both paths in one **Group** and bake, or follow the DAW-pass capture workflow below. |
 | A moving **Manual** object also has angle automation | Bake the path/group, or bake a recording for independently driven motion. Without azimuth keys, a changing live manual angle does not drop the table (direct and early sound still turn live); with active azimuth keys, the key curve is baked into the table. |
 | AmbiX or a large scene | Choose the workflow by how objects move. Allow more time for tracing, especially with more sources, outputs, or rays. |
+| The room uses Scene States with material overrides | Bake is paused (**Bake paused: Scene States**). Use live Scene States tails, or remove overrides to re-enable Bake. |
 
 <a name="bake-workflows"></a>
 
@@ -636,6 +779,7 @@ The inspector shows the path state. The footer adds job-wide progress and reason
 | `Armed - Stop` | The recorder is armed. Start playback to capture motion, or press its Stop to cancel. |
 | `Recording N - Stop` | Poses are being captured. Press the plug-in's Stop at the end of the movement. |
 | `Recorded N - Capture again` | A capture exists. Check **Bake source** before baking it, or click the recording button to replace it. |
+| `Bake paused: Scene States` | At least one non-base Scene State key has a material override. **Bake path** and **Capture DAW pass for Bake** are disabled; any existing baked table is preserved and applies again once overrides are removed if the room and path still match. |
 
 | Waiting message | Meaning and action |
 | --- | --- |
@@ -690,13 +834,13 @@ These are practice setups. Distances and times are example values. The browser f
 
 ## 9. Presets and sharing
 
-Use **Save** to make a complete `.verbroom`, and **Load file** to open one. The file contains geometry, materials, source and listener settings, paths, mix parameters, output setup, tail quality, and eligible baked tables. The user library is in the Documents folder under `SBP/Verb Room/Rooms`. Saved presets appear in the room menu. The host project holds your sends, pin assignments, tracks, envelopes, and any instrument instances you set up. Sample libraries are supplied separately.
+Use **Save** to make a complete `.verbroom`, and **Load file** to open one. The file contains geometry, materials, Scene States (state control, keys, material overrides, and `st1–st4` values), source and listener settings, paths, mix parameters, output setup, tail quality, and eligible baked tables. The user library is in the Documents folder under `SBP/Verb Room/Rooms`. Saved presets appear in the room menu. The host project holds your sends, pin assignments, tracks, envelopes, and any instrument instances you set up. Sample libraries are supplied separately.
 
-Built-in choices include **Chamber hall - audience, row 6 (chamber orchestra)**, VSL Grand Hall presets for **audience** and **conductor**, and outdoor templates **Forest (open clearing)** and **Forest (dense canopy)**. The downloadable packages also include the VSL Grand Hall Audience and Conductor preset files. Both VSL presets use 32 stereo groups over inputs 1–64, with the same hall and different listener viewpoints. Turn **Keep I/O** off to load the full routing. Leave it on to try another room with your current source formats, assignments, and output layout. Poses and mix settings import by source index. See the [preset guide](Presets_0.1.10_en.md) and [orchestra routing notes](Orchestra_presets.md).
+Built-in choices include **Chamber hall - audience, row 6 (chamber orchestra)**, VSL Grand Hall presets for **audience** and **conductor**, outdoor templates **Forest (open clearing)** and **Forest (dense canopy)**, and the **Studio door (Scene States, Preview)** demo preset. The downloadable packages also include the VSL Grand Hall Audience and Conductor preset files. Both VSL presets use 32 stereo groups over inputs 1–64, with the same hall and different listener viewpoints. Turn **Keep I/O** off to load the full routing. Leave it on to try another room with your current source formats, assignments, and output layout. Poses, mix settings, Scene States, `st1–st4` values, and `sceneState` modulation routes belong to the room and import with the preset under **Keep I/O** (poses and mix settings import by source index). See the [preset guide](Presets_0.1.10_en.md) and [orchestra routing notes](Orchestra_presets.md).
 
-**Load file** also accepts older `.txt` scenes. They describe geometry. Set up sources, routing, and mix in the plug-in and save as `.verbroom` for complete exchange. Older `.verbroom` files and saved projects still load. Check the bake status after loading and remember that reselecting a built-in room brings in that version's defaults. Before sharing, check for unintended **Mute** or Solo states and test the preset in a fresh instance.
+**Load file** also accepts older `.txt` scenes. They describe geometry (and optionally Scene States stored as `#@verbroom-editor-v2` `stateAxis`, `stateKey`, and `stateSet` records, also carried inside `.verbroom` format 2 `sceneText`; 0.6.x builds ignore them and play Key 0, though re-saving in an older build drops Scene States). Set up sources, routing, and mix in the plug-in and save as `.verbroom` for complete exchange. Older `.verbroom` files and saved projects still load. Check the bake status after loading and remember that reselecting a built-in room brings in that version's defaults. Before sharing, check for unintended **Mute** or Solo states and test the preset in a fresh instance.
 
-**Export IR** generates static 32-bit float WAV impulse responses and a text description (`_room.txt`) of the room. Use the adjacent **▾** menu to choose **Mode** (**Per point (flat)** as individual WAVs in the target folder, **Per point by stem folders (Out 1–4)** sorted into `Out1/`–`Out4/`, or **Per stem mix WAV (Out 1–4)** as a linear `<base>_OutN.wav` sum per occupied stem bus including synchronized `Dry Fold down`) and **Stem** filter (**All stems** or a single **Out 1–4** bus; stem export modes also list `# Stem Out N` sources inside `_room.txt`). Position the listener and sources before exporting; the snapshot excludes LFE. Save a preset or project to share editable motion.
+**Export IR** generates static 32-bit float WAV impulse responses and a text description (`_room.txt`) of the room. Use the adjacent **▾** menu to choose **Mode** (**Per point (flat)** as individual WAVs in the target folder, **Per point by stem folders (Out 1–4)** sorted into `Out1/`–`Out4/`, or **Per stem mix WAV (Out 1–4)** as a linear `<base>_OutN.wav` sum per occupied stem bus including synchronized `Dry Fold down`) and **Stem** filter (**All stems** or a single **Out 1–4** bus; stem export modes also list `# Stem Out N` sources inside `_room.txt`). Position the listener and sources (and set **Scene State 1** in scenes with Scene States—offline export waits for the state bank and renders the current state's blended direct, early, and tail response) before exporting; the snapshot excludes LFE. Save a preset or project to share editable motion.
 
 <a name="performance"></a>
 
@@ -707,7 +851,7 @@ Built-in choices include **Chamber hall - audience, row 6 (chamber orchestra)**,
 - **Physics** has **Edge diffraction**. The **Array / host** column has **Keep processing during silence**, which is off by default. REAPER can stop calling a silent plug-in after the reported tail. An alternative is the plug-in's REAPER **Compatibility settings → Ignore plug-in reported tail size**.
 - **Theme** has **Accent**, **Background tint**, **Tint strength**, viewport palettes and per-element colors, an **Energy palette**, **Material-class colours instead of theme roles**, and **Source colours instead of theme role** (colour source markers, multi-channel points, and labels by per-source colour in the 2D/3D viewport). **Mouse wheel changes values (Alt+wheel always does)** is off by default to protect values when scrolling. **Classic UI** is in **Theme** on supported platforms.
 
-For large sessions use **Physical**, especially with third-order AmbiX. Try the lower ray budget while editing and restore the mix budget before your final bake. Leave enough host buffer headroom and check for dropouts at the project sample rate. If playback breaks up, raise the REAPER audio device buffer and try again. A 128-sample block at 48 kHz leaves about 2.7 ms for that block, and a 1,024-sample block leaves about 21 ms. These figures describe block duration. With 0.2.2 the matching recorded-pass workflow was tested with different block sizes. Allow the engine to rebuild and check the bake status after changing the sample rate.
+For large sessions use **Physical**, especially with third-order AmbiX. Try the lower ray budget while editing and restore the mix budget before your final bake. Leave enough host buffer headroom and check for dropouts at the project sample rate. If playback breaks up, raise the REAPER audio device buffer and try again. A 128-sample block at 48 kHz leaves about 2.7 ms for that block, and a 1,024-sample block leaves about 21 ms. These figures describe block duration. In scenes with [Scene States (Preview)](#scene-states) at **96 kHz / 128** with many points and third-order AmbiX, active blending between keys runs two tail convolutions in parallel and approaches the block budget until pausing for ≥100 ms collapses back to 1× load. With 0.2.2 the matching recorded-pass workflow was tested with different block sizes. Allow the engine to rebuild and check the bake status after changing the sample rate.
 
 <a name="troubleshooting"></a>
 
@@ -721,6 +865,7 @@ For large sessions use **Physical**, especially with third-order AmbiX. Try the 
 | macOS rejects the downloaded bundle | The bundle is ad-hoc signed and lacks notarization. For a trusted project download, try Finder's **Open** or remove quarantine from that bundle. Use the path you actually installed below. |
 | Linux scanner fails | Check the VST3 path and library compatibility. The Ubuntu 24.04 target needs glibc 2.39 or newer and uses the classic editor. |
 | Host keyboard shortcuts stop working in the macOS web editor | Click outside the editor before using shortcuts intended for the host. |
+| **Bake paused: Scene States** or **Unavailable** (256 MB budget) | Material overrides pause Bake while active (saved tables are kept). If resident Scene States memory exceeds 256 MB, shorten tail length, use 2 keys instead of 3, or lower channel count/sample rate. See [Scene States (Preview)](#scene-states). |
 
 ```sh
 xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Verb Room.vst3"
@@ -728,7 +873,7 @@ xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Verb Room.vst3
 
 With more than four sources, early reflections update in batches and glide between updates during motion. The geometry is **2.5D**, with vertical walls and horizontal surfaces. Low-frequency wave modes are outside this model. The late tail is a statistical estimate, and the Energy analyzer shows modeled coverage with unit excitation. Treat the readouts as model diagnostics and audition the scene in the session.
 
-The owner tested the pre-release 0.6.1 build in REAPER on Windows, and 0.6.2 is verified through isolated Windows x64 regression and real-time transition suites. Earlier REAPER verification covers the 0.5.3 timeline and automation changes and releases through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2). A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.6.2 release notes](Release_0.6.2_en.md)
+Version 0.7.0 is verified through isolated Windows x64 Release regression, Scene States engine/plugin/contract/WebView suites, and host VST3 smoke checks. Earlier REAPER verification by the owner covers pre-release 0.6.1, 0.5.3 timeline and automation changes, and releases through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2), while 0.6.2 was verified through isolated Windows x64 regression and transition suites. A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.7.0 release notes](Release_0.7.0_en.md)
 
 <a name="reporting"></a>
 
@@ -759,3 +904,4 @@ Verb Room is distributed under **AGPL-3.0** and uses JUCE under its AGPLv3 optio
 | Bake | Precompute a late-tail table along motion so playback can use it as the objects move. |
 | Recorded pass | Poses captured while the DAW plays, available to the bake engine. |
 | Settle | Stay at a stable pose long enough to schedule the accurate late-tail rebuild. |
+| **Scene States (Preview)** | Up to 3 discrete room material states along **Scene State 1** (`st1`), blended smoothly in real time without rebuilding room geometry. |

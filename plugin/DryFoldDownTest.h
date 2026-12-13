@@ -89,7 +89,8 @@ inline void states() {
     check(p->getOutputCfg().dryFoldDown, "ST-S5 new instance defaults to Fold down");
     p->prepareToPlay(48000, 128);
     check(waitReady(*p, 90), "ST-S5 fresh processor ready");
-    check(p->getParameters().size() == 299, "ST-S5 no new processor parameters (283 APVTS + 16 Mod Out)");
+    check(p->getParameters().size() == verbp::kProcessorParamCount,
+          "ST-S5 processor parameter count matches kProcessorParamCount (283 APVTS + 16 Mod Out + 4 Scene State)");
 
     juce::MemoryBlock old, saved;
     check(juce::File("plugin/fixtures/source-stems/0.4.0-three-sources.state").loadFileAsData(old),

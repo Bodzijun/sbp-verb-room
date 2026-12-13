@@ -72,7 +72,7 @@ juce::File profilesDir() { return juce::File::getSpecialLocation(juce::File::use
 juce::var materialJson(const verb::Material& m) {
     return obj({{"name", juce::String(m.name)}, {"classId", m.cls}, {"alpha", numbers(m.alpha)}, {"tau", numbers(m.tau)}, {"scatterLF", m.scatter}, {"scatterHF", m.scatterHf < 0 ? juce::var() : juce::var(m.scatterHf)}});
 }
-juce::var sceneJson(const verb::Scene& s, const verbp::AutomationRange& range, const double* home) {
+juce::var sceneJson(const verb::Scene& s, const verbp::AutomationRange& range, const double* home, bool includeStateAxes) {
     juce::Array<juce::var> mats, walls;
     for (const auto& m : s.mats) mats.add(materialJson(m));
     for (const auto& w : s.walls) walls.add(obj({{"a", array({w.ax, w.ay})}, {"b", array({w.bx, w.by})}, {"zBottomM", w.z0}, {"zTopM", w.z1 >= 1e5 ? juce::var() : juce::var(w.z1)}, {"material", w.mat}, {"editor", tagJson(w.editor)}}));
@@ -85,18 +85,129 @@ juce::var sceneJson(const verb::Scene& s, const verbp::AutomationRange& range, c
         {"roughness", s.roughness}, {"roughSeed", s.roughSeed}, {"diffraction", s.diffraction}, {"preserved", obj({{"sr", s.sr}, {"lengthS", s.length}, {"order", s.order}, {"rays", s.rays}, {"seed", s.seed}, {"detectRadiusM", s.detectRadius}})},
         {"automationRange", obj({{"xM", array({range.xMin, range.xMax})}, {"yM", array({range.yMin, range.yMax})}, {"zM", array({range.zMin, range.zMax})}})}});
     if (home) r.getDynamicObject()->setProperty("home", obj({{"x", home[0]}, {"y", home[1]}, {"z", home[2]}, {"yawDeg", home[3]}}));
+    if (includeStateAxes && !s.stateAxes.empty()) {
+        juce::Array<juce::var> axes;
+        for (const auto& ax : s.stateAxes) {
+            juce::Array<juce::var> keys;
+            for (const auto& k : ax.keys) {
+                juce::Array<juce::var> overrides;
+                for (const auto& ov : k.overrides) {
+                    juce::var tgt = (ov.targetKind == verb::StateOverrideTarget::Group)
+                        ? obj({{"group", juce::String::fromUTF8(ov.targetGroup.c_str())}})
+                        : obj({{"material", ov.targetMat}});
+                    overrides.add(obj({{"target", tgt}, {"material", ov.mat}}));
+                }
+                keys.add(obj({{"index", k.index}, {"pos", k.pos}, {"name", juce::String::fromUTF8(k.name.c_str())}, {"overrides", overrides}}));
+            }
+            axes.add(obj({{"id", ax.id}, {"name", juce::String::fromUTF8(ax.name.c_str())}, {"interp", juce::String(verb::stateInterpName(ax.interp))}, {"minMs", ax.minMs}, {"keys", keys}}));
+        }
+        r.getDynamicObject()->setProperty("stateAxes", axes);
+    }
     return r;
 }
-EditorBridge::EditorBridge(VerbProcessor& p, Emit e) : proc(p), parameters(p), emit(std::move(e)), cpuBlocksSeen(p.webAudioBlockCount()) { proc.getEditorSession().setRedoEnabled(true); pathsRequest = obj({{"sourceIndex", 0}, {"maxOrder", 1}, {"maxPaths", 128}}); }
-EditorBridge::~EditorBridge() { if (windowSizeChanged) savePreferences(obj()); proc.setWebMetersActive(false); lifetime.reset(); analysisCancel = true; if (analysisWorker.joinable()) analysisWorker.join(); parameters.endAll(); }
+EditorBridge::EditorBridge(VerbProcessor& p, Emit e) : proc(p), parameters(p), emit(std::move(e)), cpuBlocksSeen(p.webAudioBlockCount()) {
+    proc.getEditorSession().setRedoEnabled(true);
+    proc.getEditorSession().setSceneStatesEnabled(true);
+    pathsRequest = obj({{"sourceIndex", 0}, {"maxOrder", 1}, {"maxPaths", 128}});
+    setSceneStatesStatusProvider([this] { return liveSceneStatesStatus(); });
+}
+EditorBridge::~EditorBridge() { proc.getEditorSession().setSceneStatesEnabled(true); if (windowSizeChanged) savePreferences(obj()); proc.setWebMetersActive(false); lifetime.reset(); analysisCancel = true; if (analysisWorker.joinable()) analysisWorker.join(); parameters.endAll(); }
 juce::var EditorBridge::envelope(const char* kind, juce::var payload, const juce::String& id) const {
     auto r = obj({{"schemaVersion", 1}, {"sessionId", sessionId}, {"kind", kind}, {"payload", finiteJson(payload)}}); if (id.isNotEmpty()) r.getDynamicObject()->setProperty("requestId", id); return r;
 }
 juce::var EditorBridge::ack(const juce::String& id, const juce::String& job) const {
     auto r = obj({{"requestId", id}, {"revision", decimal(proc.getRevision())}, {"status", "accepted"}}); if (job.isNotEmpty()) r.getDynamicObject()->setProperty("jobId", job); return envelope("ack", r, id);
 }
-juce::var EditorBridge::error(const juce::String& id, const char* code, const juce::String& message, bool resync) const {
-    auto p = obj({{"code", code}, {"message", message}, {"currentRevision", decimal(proc.getRevision())}, {"resync", resync}}); if (id.isNotEmpty()) p.getDynamicObject()->setProperty("requestId", id); return envelope("error", p, id);
+juce::var EditorBridge::error(const juce::String& id, const char* code, const juce::String& message, bool resync, const juce::String& reasonCode) const {
+    auto p = obj({{"code", code}, {"message", message}, {"currentRevision", decimal(proc.getRevision())}, {"resync", resync}});
+    if (id.isNotEmpty()) p.getDynamicObject()->setProperty("requestId", id);
+    if (reasonCode.isNotEmpty()) p.getDynamicObject()->setProperty("reasonCode", reasonCode);
+    return envelope("error", p, id);
+}
+juce::var EditorBridge::sceneStateValuesJson() const {
+    juce::Array<juce::var> values, effective;
+    for (int i = 0; i < 4; ++i) {
+        values.add(std::clamp((double)proc.sceneStateValue(i), 0.0, 1.0));
+        effective.add(std::clamp((double)proc.effectiveSceneState(i), 0.0, 1.0));
+    }
+    return obj({{"values", values}, {"effective", effective}});
+}
+verbp::SceneStatesStatus EditorBridge::liveSceneStatesStatus() const {
+    using Phase = verbp::SceneStatesPhase;
+    using KeyState = verbp::SceneStateKeyState;
+    verbp::SceneStatesStatus status;
+    for (int i = 0; i < 4; ++i) {
+        status.values[(size_t)i] = static_cast<float>(proc.sceneStateValue(i));
+        status.effective[(size_t)i] = static_cast<float>(proc.effectiveSceneState(i));
+    }
+    const auto tail = proc.sceneStateTailStatus();
+    if (!proc.isWebSceneCurrent()) {
+        const auto scene = proc.getDisplayScene();
+        if (scene.stateAxes.empty()) return status;
+        const bool replacing = tail.keyCount > 0;
+        status.phase = replacing ? Phase::Stale : Phase::Preparing;
+        if (replacing) status.reasonCode = "state-rebuilding";
+        status.extraMemoryMB = tail.extraMemoryMB;
+        status.motionTailFixed = proc.motionTailEnabled();
+        status.bakePaused = verb::sceneHasStateOverrides(scene);
+        for (const auto& key : scene.stateAxes.front().keys)
+            status.keys.push_back({key.index, replacing ? KeyState::Stale : KeyState::Preparing, {}});
+        return status;
+    }
+    if (!tail.keyCount) return status;
+
+    KeyState waiting = KeyState::Unavailable;
+    switch (tail.phase) {
+        case verb::StateTailPhase::Preparing: status.phase = Phase::Preparing; waiting = KeyState::Preparing; break;
+        case verb::StateTailPhase::Ready: status.phase = Phase::Ready; break;
+        case verb::StateTailPhase::Stale: status.phase = Phase::Stale; waiting = KeyState::Stale; break;
+        case verb::StateTailPhase::Unavailable:
+            status.phase = Phase::Unavailable;
+            if (std::strcmp(tail.reasonCode, "state-build-failed") == 0) waiting = KeyState::Error;
+            break;
+    }
+    if (tail.tailFixedInMotion) waiting = KeyState::Unavailable;
+    status.reasonCode = tail.reasonCode;
+    status.extraMemoryMB = tail.extraMemoryMB;
+    status.motionTailFixed = tail.tailFixedInMotion;
+    status.bakePaused = tail.bakePaused;
+    bool selectedReady = false;
+    for (int i = 0; i < tail.keyCount; ++i) {
+        const auto& key = tail.keys[(size_t)i];
+        if (key.ready && key.index == tail.selectedKey) selectedReady = true;
+        status.keys.push_back({key.index, key.ready ? KeyState::Ready : waiting, {}});
+    }
+    if (selectedReady) status.selectedKey = tail.selectedKey;
+    return status;
+}
+juce::var EditorBridge::sceneStatesStatusJson() const {
+    const auto st = sceneStatesProvider ? sceneStatesProvider() : liveSceneStatesStatus();
+    juce::Array<juce::var> keys;
+    for (const auto& k : st.keys) {
+        auto ko = obj({{"index", k.index}, {"state", juce::String(verbp::sceneStateKeyStateName(k.state))}});
+        if (!k.error.empty()) ko.getDynamicObject()->setProperty("error", juce::String::fromUTF8(k.error.c_str()).substring(0, 256));
+        keys.add(ko);
+    }
+    auto out = obj({
+        {"phase", juce::String(verbp::sceneStatesPhaseName(st.phase))},
+        {"keys", keys},
+        {"motionTailFixed", st.motionTailFixed},
+        {"bakePaused", st.bakePaused},
+        {"extraMemoryMB", std::clamp(std::isfinite(st.extraMemoryMB) ? st.extraMemoryMB : 0.0, 0.0, 4096.0)}
+    });
+    if (!st.reasonCode.empty())
+        out.getDynamicObject()->setProperty("reasonCode", juce::String(st.reasonCode));
+    out.getDynamicObject()->setProperty("selectedKey",
+        st.selectedKey && *st.selectedKey >= 0 ? juce::var(*st.selectedKey) : juce::var());
+    juce::Array<juce::var> vArr, eArr;
+    for (int i = 0; i < 4; ++i) {
+        vArr.add(verb::clampTo((double)st.values[(size_t)i], 0., 1., 0.));
+        eArr.add(verb::clampTo((double)st.effective[(size_t)i], 0., 1., 0.));
+    }
+    out.getDynamicObject()->setProperty("x", eArr[0]);
+    out.getDynamicObject()->setProperty("values", vArr);
+    out.getDynamicObject()->setProperty("effective", eArr);
+    return out;
 }
 juce::String EditorBridge::hostSignature() const { return juce::JSON::toString(host(), true); }
 juce::var EditorBridge::host() const {
@@ -128,7 +239,7 @@ juce::var EditorBridge::document() const {
     const auto output = proc.getOutputCfg(); const auto tail = proc.getTailSettings(); const auto layers = proc.getLayerModes();
     juce::Array<juce::var> paths;
     for(int o=0;o<=verbp::kMaxSources;++o){auto p=proc.getMovementPath(o);juce::Array<juce::var> pts;for(auto& q:p.points)pts.add(array({q[0],q[1],q[2]}));auto po=obj({{"points",pts},{"enabled",p.enabled},{"closed",p.closed},{"smooth",p.smooth},{"orient",p.orient},{"laps",p.laps}});if(p.endless)po.getDynamicObject()->setProperty("endless",true);if(p.endless||p.endlessPeriodS!=verbp::kDefaultEndlessPeriodS)po.getDynamicObject()->setProperty("endlessPeriodS",p.endlessPeriodS);if(p.lookAt){po.getDynamicObject()->setProperty("lookAt",true);if(p.lookPoint)po.getDynamicObject()->setProperty("lookPos",array({p.lookPos[0],p.lookPos[1],p.lookPos[2]}));else if(p.lookTarget>=0)po.getDynamicObject()->setProperty("lookTarget",p.lookTarget);}if(p.orientOffset!=0.0)po.getDynamicObject()->setProperty("orientOffset",p.orientOffset);if(p.group>=0)po.getDynamicObject()->setProperty("group",p.group);if(p.start!=0.0)po.getDynamicObject()->setProperty("start",p.start);if(p.end!=100.0)po.getDynamicObject()->setProperty("end",p.end);bool anyTime=false;for(const auto& t:p.times)if(t.has_value()){anyTime=true;break;}if(anyTime&&p.times.size()==p.points.size()){juce::Array<juce::var> ts;for(const auto& t:p.times)ts.add(t.has_value()?juce::var(*t):juce::var());po.getDynamicObject()->setProperty("times",ts);}bool anyEase=false;for(auto e:p.easings)if(e!=verbp::PathEasing::Linear){anyEase=true;break;}if(anyEase&&p.easings.size()==p.points.size()){juce::Array<juce::var> es;for(auto e:p.easings){const char* en="linear";if(e==verbp::PathEasing::EaseIn)en="easeIn";else if(e==verbp::PathEasing::EaseOut)en="easeOut";else if(e==verbp::PathEasing::EaseInOut)en="easeInOut";es.add(juce::String(en));}po.getDynamicObject()->setProperty("easings",es);}if(!p.azKeys.empty()){juce::Array<juce::var> aks;for(const auto& k:p.azKeys){const char* en="linear";if(k.easing==verbp::AzimuthEasing::EaseIn)en="easeIn";else if(k.easing==verbp::AzimuthEasing::EaseOut)en="easeOut";else if(k.easing==verbp::AzimuthEasing::EaseInOut)en="easeInOut";else if(k.easing==verbp::AzimuthEasing::Hold)en="hold";aks.add(obj({{"t",k.t},{"az",k.azDeg},{"easing",juce::String(en)}}));}po.getDynamicObject()->setProperty("azKeys",aks);}if(!p.lfo.isDefault()){po.getDynamicObject()->setProperty("lfo",obj({{"enabled",p.lfo.enabled},{"shape",juce::String(verbp::lfoShapeName(p.lfo.shape))},{"rateHz",p.lfo.rateHz},{"depth",p.lfo.depth},{"phaseDeg",p.lfo.phaseDeg},{"seed",(int)p.lfo.seed}}));}if(!p.wander.isDefault()){po.getDynamicObject()->setProperty("wander",obj({{"enabled",p.wander.enabled},{"ampHorizM",p.wander.ampHorizM},{"ampVertM",p.wander.ampVertM},{"rateHz",p.wander.rateHz},{"smoothness",p.wander.smoothness},{"pinEnds",p.wander.pinEnds},{"horizOnly",p.wander.horizOnly},{"seed",(int)p.wander.seed}}));}if(p.follow.active()){po.getDynamicObject()->setProperty("follow",obj({{"target",p.follow.target},{"offset",array({p.follow.offset[0],p.follow.offset[1],p.follow.offset[2]})},{"followWander",p.follow.followWander},{"frame",juce::String("path")}}));}paths.add(po);}
-    auto doc = obj({{"paths",paths},{"sceneName", proc.getSceneName()}, {"scene", sceneJson(scene, proc.getAutomationRange(), home)}, {"sources", sources}, {"output", obj({{"layout", output.layout}, {"radiusM", output.radius}, {"micPattern", output.micPattern},
+    auto doc = obj({{"paths",paths},{"sceneName", proc.getSceneName()}, {"scene", sceneJson(scene, proc.getAutomationRange(), home, clientMinor >= 6)}, {"sources", sources}, {"output", obj({{"layout", output.layout}, {"radiusM", output.radius}, {"micPattern", output.micPattern},
           {"ambisonicsNormalization", output.ambisonicsNormalization}, {"ambisonicsLevelDb", output.ambisonicsLevelDb}, {"dryFoldDown", output.dryFoldDown},
           {"deccaSpacingM", output.deccaSpacingM}, {"deccaCenterForwardM", output.deccaCenterForwardM}, {"deccaCenterTrimDb", output.deccaCenterTrimDb}, {"abSpacingM", output.abSpacingM}})},
         {"tail", obj({{"baseRays", tail.rays}, {"adaptive", tail.adaptive}})}, {"editorFlags", obj({{"navLocked", proc.navigationLocked()}, {"outlinerVisible", proc.outlinerVisible()}, {"mixerCompact", proc.mixerCompactEnabled()}, {"inputMeters", proc.inputMetersEnabled()}, {"keepRouting", proc.keepRoutingEnabled()}, {"keepProcessing", proc.keepProcessingEnabled()},
@@ -167,6 +278,7 @@ juce::var EditorBridge::document() const {
                 rObj.getDynamicObject()->setProperty("zoneId", r.zoneId);
             if (r.portalId > 0) rObj.getDynamicObject()->setProperty("portalId", r.portalId);
             if (r.outBus > 0) rObj.getDynamicObject()->setProperty("outBus", r.outBus);
+            if (r.stateAxis > 0) rObj.getDynamicObject()->setProperty("stateAxis", r.stateAxis);
             if (r.driver == verbp::ModDriver::SourceToSourceDistance && r.refObject >= 0)
                 rObj.getDynamicObject()->setProperty("refObject", r.refObject);
             if (r.midi.enabled()) {  // V04e: omitted when the route sends no MIDI (old documents unchanged)
@@ -240,14 +352,23 @@ juce::var EditorBridge::snapshotAttempt(int retries) {
     const int loadState = proc.getLoadState();
     auto caps = juce::JSON::parse(capabilityJson); caps.getDynamicObject()->setProperty("pluginVersion", VERB_WEB_PLUGIN_VERSION);
     prop(caps, "features").getDynamicObject()->setProperty("tail.motion", obj({{"available", true}, {"status", "available"}}));
+    if (clientMinor < 6) {
+        caps.getDynamicObject()->setProperty("contractMinor", clientMinor);
+        prop(caps, "features").getDynamicObject()->removeProperty("scene.states");
+    }
     const auto motion = proc.webMotionTailState();
     const bool snapshotTailCurrent = motion == verb::Engine::MotionTailState::Off
         ? tailCurrent : motion == verb::Engine::MotionTailState::Ready;
     auto params = parameters.snapshot(snapshotTailCurrent); params.getDynamicObject()->setProperty("descriptors", parameters.descriptors());
     auto prefs = preferences.clone(); const auto view = proc.getEditorSession().viewState(); if (view.isObject()) prefs.getDynamicObject()->setProperty("sessionViewState", view);
+    auto loadObj = obj({{"state", loadState}, {"status", proc.getStatus()}, {"tailCurrent", snapshotTailCurrent}});
+    if (clientMinor >= 6)
+        loadObj.getDynamicObject()->setProperty("sceneStates", sceneStatesStatusJson());
     auto payload = obj({{"revision", decimal(revision)}, {"sceneSerial", decimal(sceneSerial)}, {"loadSerial", decimal(loadSerial)}, {"capabilities", caps}, {"limits", juce::JSON::parse(limitJson)},
-        {"parameters", params}, {"document", document()}, {"host", host()}, {"stemPeaks", stemMeterPeaks(proc, false)}, {"stemChannelPeaks", stemMeterChannelPeaks(proc, false)}, {"load", obj({{"state", loadState}, {"status", proc.getStatus()}, {"tailCurrent", snapshotTailCurrent}})}, {"preferences", prefs},
+        {"parameters", params}, {"document", document()}, {"host", host()}, {"stemPeaks", stemMeterPeaks(proc, false)}, {"stemChannelPeaks", stemMeterChannelPeaks(proc, false)}, {"load", loadObj}, {"preferences", prefs},
         {"jobs", obj({{"export", obj({{"state", proc.getExportState()}, {"message", proc.getExportMessage()}})}, {"rt60", obj({{"state", proc.getTargetRT60State()}})}, {"analysis", analysisRunning ? obj({{"jobId", analysisId}, {"state", "running"}, {"progress", analysisProgress.load()}}) : juce::var()}})}});
+    if (clientMinor >= 6)
+        payload.getDynamicObject()->setProperty("sceneState", sceneStateValuesJson());
     const auto cmp = proc.getEditorSession().comparisonState();
     payload.getDynamicObject()->setProperty("comparison", obj({
         {"active", juce::String::charToString(cmp.active)},
@@ -292,6 +413,15 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
     if (prop(message, "kind").toString() == "hello") {
         const auto p = prop(message, "payload"); auto versions = prop(p, "supportedVersions");
         if (!versions.isArray() || !versions.getArray()->contains(juce::var(1)) || !(bool)prop(p, "ready")) return result(error(id, "unsupported", "Client does not support this contract"));
+        int negotiatedMinor = 6;
+        if (p.hasProperty("contractMinor")) {
+            const auto cm = prop(p, "contractMinor");
+            if (!(cm.isInt() || cm.isInt64()) || (int)cm < 0 || (int)cm > 6)
+                return result(error(id, "invalid", "Invalid hello.contractMinor (expected integer 0..6)"));
+            negotiatedMinor = (int)cm;
+        }
+        clientMinor = negotiatedMinor;
+        proc.getEditorSession().setSceneStatesEnabled(clientMinor >= 6);
         ready = true; parameters.endAll();
         // The first scene is asynchronous. Never emit an invented/invalid empty document.
         if (!documentAvailable && proc.getLoadState() != 2) return juce::Array<juce::var>();
@@ -712,6 +842,8 @@ void EditorBridge::tick(bool isVisible, double now) {
                 statusPayload.getDynamicObject()->setProperty("zones", obj({{"occupancy", occ}}));
             }
         }
+        if (clientMinor >= 6)
+            statusPayload.getDynamicObject()->setProperty("sceneStates", sceneStatesStatusJson());
         emitEvent(statusPayload);
     }
     if (now - lastSlow >= 1000) {

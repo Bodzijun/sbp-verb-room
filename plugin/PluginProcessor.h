@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include "AutomationRange.h"
+#include "HostParamLayout.h"
 #include "Modulation.h"
 #include "MovementPath.h"
 #include "PathShapes.h"
@@ -126,6 +127,35 @@ private:
     std::atomic<float> value{(float)kModHostOutNeutral};
     std::atomic<float> lastSent{(float)kModHostOutNeutral};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ModOutParameter)
+};
+
+class SceneStateParameter final : public juce::AudioProcessorParameterWithID {
+public:
+    explicit SceneStateParameter(int slotOneBased)
+        : juce::AudioProcessorParameterWithID(
+              juce::ParameterID{"st" + juce::String(slotOneBased), 1},
+              "Scene State " + juce::String(slotOneBased),
+              juce::AudioProcessorParameterWithIDAttributes()
+                  .withCategory(juce::AudioProcessorParameter::genericParameter)
+                  .withAutomatable(true)) {}
+
+    float getValue() const override { return value.load(std::memory_order_relaxed); }
+    void setValue(float newValue) override {
+        value.store(std::clamp(std::isfinite(newValue) ? newValue : 0.0f, 0.0f, 1.0f), std::memory_order_relaxed);
+    }
+    float getDefaultValue() const override { return 0.0f; }
+    bool isAutomatable() const override { return true; }
+    juce::String getText(float v, int) const override {
+        return juce::String(std::clamp(v, 0.0f, 1.0f), 3);
+    }
+    float getValueForText(const juce::String& text) const override {
+        return std::clamp(text.getFloatValue(), 0.0f, 1.0f);
+    }
+    float load(std::memory_order order = std::memory_order_relaxed) const noexcept { return value.load(order); }
+
+private:
+    std::atomic<float> value{0.0f};
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SceneStateParameter)
 };
 }  // namespace verbp
 
@@ -272,6 +302,8 @@ public:
     void recordPathPass(bool stop=false);
     void clearPathRecording();
     juce::var pathBakeStatus() const;
+    verb::StateTailStatus sceneStateTailStatus() const;
+    bool sceneStatesPauseBake() const;
     double webAppliedSize() const {return engineSize.load();}
     float webDuckReductionDb() const {return duckReduction.load();}
     double webAppliedAbsorption() const { return engineAbsorption.load(); }
@@ -395,6 +427,33 @@ public:
     juce::AudioProcessorParameter* modOutParameter(int slotZeroBased) const noexcept {
         return (slotZeroBased >= 0 && slotZeroBased < verbp::kMaxModHostOuts) ? modOutParams[(size_t)slotZeroBased] : nullptr;
     }
+    static juce::String sceneStateParamId(int slotZeroBased) { return "st" + juce::String(slotZeroBased + 1); }
+    juce::AudioProcessorParameter* sceneStateParameter(int slotZeroBased) const noexcept {
+        return (slotZeroBased >= 0 && slotZeroBased < verbp::kSceneStateParamCount) ? sceneStateParams[(size_t)slotZeroBased] : nullptr;
+    }
+    float sceneStateValue(int slotZeroBased) const noexcept {
+        return (slotZeroBased >= 0 && slotZeroBased < verbp::kSceneStateParamCount && sceneStateParams[(size_t)slotZeroBased])
+            ? sceneStateParams[(size_t)slotZeroBased]->load() : 0.0f;
+    }
+    double effectiveSceneState(int axisZeroBased = 0) const noexcept {
+        if (axisZeroBased < 0 || axisZeroBased >= verbp::kSceneStateParamCount) return 0.0;
+        if (effectiveSceneStateValid[(size_t)axisZeroBased].load(std::memory_order_acquire))
+            return effectiveSceneStateVal[(size_t)axisZeroBased].load(std::memory_order_relaxed);
+        return sceneStateParams[(size_t)axisZeroBased]
+            ? std::clamp((double)sceneStateParams[(size_t)axisZeroBased]->load(std::memory_order_relaxed), 0.0, 1.0)
+            : 0.0;
+    }
+    double sceneStateSlewMs(int axisZeroBased = 0) const noexcept {
+        if (axisZeroBased < 0 || axisZeroBased >= verbp::kSceneStateParamCount) return verb::kStateMinMsDefault;
+        return sceneStateMinMs[(size_t)axisZeroBased].load(std::memory_order_relaxed);
+    }
+    void setSceneStateSlewMs(int axisZeroBased, double minMs) noexcept {
+        if (axisZeroBased < 0 || axisZeroBased >= verbp::kSceneStateParamCount) return;
+        const double clamped = std::isfinite(minMs)
+            ? std::clamp(minMs, verb::kStateMinMsMin, verb::kStateMinMsMax)
+            : verb::kStateMinMsDefault;
+        sceneStateMinMs[(size_t)axisZeroBased].store(clamped, std::memory_order_relaxed);
+    }
     bool isCreativeMode() const noexcept { return modeParam && modeParam->load(std::memory_order_relaxed) >= 0.5f; }
     float takeWebInputPeak(int ch) { return ch >= 0 && ch < verbp::kMaxInputChannels ? webInPeaks[(size_t)ch].exchange(0.f, std::memory_order_relaxed) : 0.f; }
     int numPoints() const { return numPts.load(); }
@@ -513,6 +572,7 @@ private:
     int bakeLogWaitReason = 0;
     mutable juce::CriticalSection webBakeLock;
     juce::var webBakeStatus;
+    verb::StateTailStatus webStateTailStatus; // published together with webBakeStatus under webBakeLock
     std::array<bool,33> webBakeTouched{};
     bool webRecordedTouched = false;
     std::atomic<uint64_t> webProcessedBlocks{0};
@@ -547,6 +607,8 @@ private:
     verbp::TailSettings tailSettings;
     verb::Engine::RecordedPassData savedRecordedPass;
     std::vector<verb::BakedTable> savedBakeTables; // P4: BakeCache tables parsed from the state being loaded (dispLock)
+    std::vector<verb::BakedTable> statePausedBakeTables; // tables retained across a Bundle replacement while Scene States pause Bake (dispLock)
+    std::pair<uint64_t, uint64_t> stateBakeRestoreAttempt{}; // loader only: Bundle and document revisions
     std::vector<verb::BakedTable> endlessStashedBakeTables; // V04a: baked tables stashed while Endless is active (dispLock)
     std::atomic<bool> bakeTooLargeToStore{false}; // P4: the last state save exceeded the bake persistence size cap
     std::atomic<int> state{0};
@@ -608,6 +670,13 @@ private:
     std::unique_ptr<verbp::WallSnapshotMailbox> wallMailbox;
     std::unique_ptr<verbp::ModulationProcessor> modProc;
     std::array<verbp::ModOutParameter*, verbp::kMaxModHostOuts> modOutParams{};
+    std::array<verbp::SceneStateParameter*, verbp::kSceneStateParamCount> sceneStateParams{};
+    std::array<std::atomic<double>, verbp::kSceneStateParamCount> sceneStateMinMs{};
+    std::array<std::atomic<double>, verbp::kSceneStateParamCount> effectiveSceneStateVal{};
+    std::array<std::atomic<bool>, verbp::kSceneStateParamCount> effectiveSceneStateValid{};
+    std::atomic<bool> sceneStateResetRequest{true};
+    std::array<double, verbp::kSceneStateParamCount> sceneStateSlewCur{}; // audio thread only
+    std::array<bool, verbp::kSceneStateParamCount> sceneStateSlewInit{};  // audio thread only
     int64_t modFallbackClock = 0;
     std::atomic<int> modConfiguredCount{0};
     std::array<std::atomic<float>, verbp::kMaxModRoutes> modLiveRaw{};

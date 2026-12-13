@@ -8,7 +8,7 @@ import { joinCorners } from '../state/join-corners.js';
 import { isFollower, followersOf, canBeFollowTarget, followerToOwnPath, MAX_FOLLOW_OFFSET_M, MAX_AZ_KEY_DEGREES, pathGroupDriver, pathId } from '../viewport/movement-path.js';
 import { ZONE_MAX, ZONE_DEFAULT_HYSTERESIS, ZONE_MAX_EDGE, ZONE_MAX_HYSTERESIS, zoneProblem, nextZoneId } from '../state/trigger-zones.js';
 import { DISPERSION_DEFAULTS, portalModuleOrder } from '../state/portal-modules.js';
-export function reject(code, message, field) { throw Object.assign(new Error(message), { code, field }); }
+export function reject(code, message, field, reasonCode) { throw Object.assign(new Error(message), { code, field, ...(reasonCode ? { reasonCode } : {}) }); }
 function detachFollower(state, source, zTop) {
   const { paths } = state.document;
   const driver = pathGroupDriver(paths, paths[source].follow.target);
@@ -348,7 +348,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
   else if (op === 'room.setClutter') { Object.keys(s.clutter).forEach(k => { if (k in command) s.clutter[k] = command[k]; }); if ('material' in command) s.clutter.material = command.material || 'Furniture_clutter'; s.roughSeed = s.clutter.seed; }
   else if (op === 'room.setRoughness') { if ('roughness' in command) s.roughness = command.roughness; if ('seed' in command) s.roughSeed = command.seed; }
   else if (op === 'room.setDiffraction') s.diffraction = command.enabled;
-  else if (op === 'room.clear') { s.walls = []; s.floorZones = []; s.ceilingZones = []; s.clutter.count = 0; s.roughness = 0; }
+  else if (op === 'room.clear') { s.walls = []; s.floorZones = []; s.ceilingZones = []; s.clutter.count = 0; s.roughness = 0; delete s.stateAxes; }
   else if (op === 'room.scale') {
     // Frozen v1 behavior: zones are deliberately NOT scaled; capability is partial.
     let cx = 0, cy = 0;
@@ -889,7 +889,11 @@ export function applyMutation(state, command, original = state, presetMaterials 
       if (enabled && dm.hasReference && !hasValidReference(item, d.sources.length))
         reject('invalid', 'This driver requires a different existing source');
       if (!TARGET_MAP.has(item.target)) reject('invalid', 'Invalid modulation target');
-      for (const [key, type, min, max] of [['portalId', 'portalLevel', 0, 999999999], ['outBus', 'outBusLevel', 1, 4]]) {
+      if (item.target === 'sceneState' && state.capabilities?.features?.['scene.states']?.available !== true) {
+        reject('unsupported', 'Scene state modulation requires WebView contract 1.6 or newer.', 'target',
+          (state.capabilities?.contractMinor ?? 6) < 6 ? 'contract-minor-required' : 'feature-unavailable');
+      }
+      for (const [key, type, min, max] of [['portalId', 'portalLevel', 0, 999999999], ['outBus', 'outBusLevel', 1, 4], ['stateAxis', 'sceneState', 1, 1]]) {
         if (key in item && (item.target !== type || !Number.isInteger(item[key]) || item[key] < min || item[key] > max))
           reject('invalid', `Invalid address for the modulation target: ${key}`);
       }
@@ -944,6 +948,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
       else if (item.driver === 'distanceToPoint') out.point = [0, 0, 0];
       if (item.portalId) out.portalId = item.portalId;
       if (item.outBus) out.outBus = item.outBus;
+      if (item.target === 'sceneState') out.stateAxis = item.stateAxis ?? 1;
       if (dm.hasReference && 'refObject' in item) out.refObject = item.refObject;
       // V04e: optional MIDI out block (same validation as the processor).
       if ('midi' in item) {
@@ -1071,6 +1076,204 @@ export function applyMutation(state, command, original = state, presetMaterials 
     updateHost(state); updateEffective(state);
     return details;
   }
+  else if (op.startsWith('sceneStates.')) {
+    // Contract 1.6 (R070-C3b): mirrors plugin/SceneCommands.cpp opSceneStates and C0 reasonCodes.
+    if (state.capabilities?.features?.['scene.states']?.available !== true) {
+      reject('unsupported', 'Scene states require WebView contract 1.6 or newer.', 'op',
+        (state.capabilities?.contractMinor ?? 6) < 6 ? 'contract-minor-required' : 'feature-unavailable');
+    }
+    const kMinKeys = 2, kMaxKeys = 3, kMaxOverrides = 32, kPosEps = 1e-6;
+    const hasGroup = name => {
+      if (!name) return false;
+      if (s.floorEditor?.group === name || s.ceilingEditor?.group === name) return true;
+      for (const w of s.walls || []) if (w.editor?.group === name) return true;
+      for (const z of s.floorZones || []) if (z.editor?.group === name) return true;
+      for (const z of s.ceilingZones || []) if (z.editor?.group === name) return true;
+      return false;
+    };
+    const sortKeys = keys => keys.sort((a, b) => (a.pos !== b.pos ? a.pos - b.pos : a.index - b.index));
+    const axes = Array.isArray(s.stateAxes) ? s.stateAxes : [];
+    const axis = axes[0];
+
+    if (op === 'sceneStates.setAxis') {
+      const creating = !axis;
+      let given = 0;
+      let name = creating ? 'State 1' : axis.name;
+      let interp = creating ? 'linear' : axis.interp;
+      let minMs = creating ? 50 : axis.minMs;
+      if ('name' in command) {
+        if (typeof command.name !== 'string' || !command.name.trim() || command.name.length > 64)
+          reject('invalid', 'State control name must be 1..64 non-empty characters', 'name', 'state-invalid-name');
+        name = command.name.trim();
+        given++;
+      }
+      if ('interp' in command) {
+        if (command.interp !== 'linear' && command.interp !== 'smooth')
+          reject('invalid', 'interp must be "linear" or "smooth"', 'interp', 'state-invalid-interp');
+        interp = command.interp;
+        given++;
+      }
+      if ('minMs' in command) {
+        if (!Number.isFinite(command.minMs) || command.minMs < 0 || command.minMs > 2000)
+          reject('invalid', 'minMs must be within [0, 2000]', 'minMs', 'state-minms-out-of-range');
+        minMs = command.minMs;
+        given++;
+      }
+      if (!creating && given === 0) reject('invalid', 'Give at least one of name, interp, or minMs', 'name');
+      if (creating) {
+        s.stateAxes = [{
+          id: 1, name, interp, minMs,
+          keys: [
+            { index: 0, pos: 0, name: 'Base', overrides: [] },
+            { index: 1, pos: 1, name: 'State 2', overrides: [] }
+          ]
+        }];
+      } else {
+        axis.name = name; axis.interp = interp; axis.minMs = minMs;
+      }
+    } else if (op === 'sceneStates.removeAxis') {
+      delete s.stateAxes;
+    } else if (op === 'sceneStates.addKey') {
+      if (!axis) reject('invalid', 'Create Scene State 1 before adding keys', 'op', 'state-axis-not-found');
+      if (!Number.isFinite(command.pos) || command.pos < 0 || command.pos > 1)
+        reject('invalid', 'Key position must be within [0, 1]', 'pos', 'state-key-pos-out-of-range');
+      if (typeof command.name !== 'string' || !command.name.trim() || command.name.length > 64)
+        reject('invalid', 'Key name must be 1..64 non-empty characters', 'name', 'state-invalid-name');
+      const from = command.from ?? 'base';
+      if (from !== 'base' && from !== 'current') reject('invalid', 'from must be "current" or "base"', 'from');
+      if (axis.keys.length >= kMaxKeys)
+        reject('budgetExceeded', `Scene State 1 already has the maximum of ${kMaxKeys} keys`, 'keys', 'state-key-limit');
+      if (axis.keys.some(k => Math.abs(k.pos - command.pos) <= kPosEps))
+        reject('invalid', 'A state key already exists at this position', 'pos', 'state-key-pos-duplicate');
+      let seedOverrides = [];
+      if (from === 'current' && axis.keys.length) {
+        const curX = Math.max(0, Math.min(1, Number(state.sceneState?.effective?.[0] ?? 0)));
+        let best = axis.keys[0], bestDist = Math.abs(best.pos - curX);
+        for (const k of axis.keys) {
+          const dist = Math.abs(k.pos - curX);
+          if (dist + 1e-9 < bestDist || (Math.abs(dist - bestDist) <= 1e-9 && k.pos < best.pos)) {
+            best = k; bestDist = dist;
+          }
+        }
+        seedOverrides = clone(best.overrides || []);
+      }
+      let newIdx = 1;
+      while (axis.keys.some(k => k.index === newIdx)) newIdx++;
+      axis.keys.push({ index: newIdx, pos: command.pos, name: command.name.trim(), overrides: seedOverrides });
+      sortKeys(axis.keys);
+      updateHost(state);
+      updateEffective(state);
+      return { key: newIdx };
+    } else if (op === 'sceneStates.setKey') {
+      const allowed = new Set(['op', 'axis', 'key', 'name', 'pos']);
+      for (const field of Object.keys(command)) {
+        if (!allowed.has(field)) reject('invalid', `Unknown field: ${field}`, field);
+      }
+      let axisId = 1;
+      if ('axis' in command) {
+        if (!Number.isInteger(command.axis)) reject('invalid', 'axis must be an integer', 'axis');
+        axisId = command.axis;
+        if (axisId < 1 || axisId > 1) reject('budgetExceeded', 'Scene State control id must be within 1..1', 'axis', 'state-axis-limit');
+      }
+      if (!Number.isInteger(command.key) || command.key < 0 || command.key > 2147483647) reject('invalid', 'key must be an integer in 0..2147483647', 'key');
+      if (!axis || axis.id !== axisId) reject('invalid', 'No scene states exist', 'key', 'state-axis-not-found');
+      if (command.key === 0) reject('invalid', 'Base key 0 is read-only', 'key', 'state-base-key-readonly');
+      const keyObj = axis.keys.find(k => k.index === command.key);
+      if (!keyObj) reject('invalid', 'State key does not exist', 'key', 'state-key-not-found');
+      let given = 0;
+      let nextName = keyObj.name;
+      let nextPos = keyObj.pos;
+      if ('name' in command) {
+        if (typeof command.name !== 'string' || !command.name.trim() || command.name.length > 64)
+          reject('invalid', 'Key name must be 1..64 non-empty characters', 'name', 'state-invalid-name');
+        nextName = command.name.trim();
+        given++;
+      }
+      if ('pos' in command) {
+        if (!Number.isFinite(command.pos) || command.pos <= 0 || command.pos > 1)
+          reject('invalid', 'Key position must be within (0, 1]', 'pos', 'state-key-pos-out-of-range');
+        if (axis.keys.some(k => k.index !== command.key && Math.abs(k.pos - command.pos) <= kPosEps))
+          reject('invalid', 'A state key already exists at this position', 'pos', 'state-key-pos-duplicate');
+        nextPos = command.pos;
+        given++;
+      }
+      if (given === 0) reject('invalid', 'Give at least one of name or pos', 'name');
+      keyObj.name = nextName;
+      keyObj.pos = nextPos;
+      sortKeys(axis.keys);
+    } else if (op === 'sceneStates.removeKey') {
+      if (!axis) reject('invalid', 'No scene states exist', 'key', 'state-axis-not-found');
+      if (!Number.isInteger(command.key) || command.key < 0 || command.key > 2147483647) reject('invalid', 'key must be an integer in 0..2147483647', 'key');
+      if (command.key === 0) reject('invalid', 'Base key 0 cannot be removed', 'key', 'state-base-key-immutable');
+      const ki = axis.keys.findIndex(k => k.index === command.key);
+      if (ki < 0) reject('invalid', 'State key does not exist', 'key', 'state-key-not-found');
+      if (axis.keys.length <= kMinKeys)
+        reject('invalid', 'Scene States require at least 2 keys; use Remove states to clear them.', 'key', 'state-too-few-keys');
+      axis.keys.splice(ki, 1);
+    } else if (op === 'sceneStates.setOverride') {
+      if (!axis) reject('invalid', 'No scene states exist', 'key', 'state-axis-not-found');
+      if (!Number.isInteger(command.key) || command.key < 0 || command.key > 2147483647) reject('invalid', 'key must be an integer in 0..2147483647', 'key');
+      if (command.key === 0) reject('invalid', 'Base key 0 cannot hold material overrides', 'key', 'state-base-key-override');
+      const keyObj = axis.keys.find(k => k.index === command.key);
+      if (!keyObj) reject('invalid', 'State key does not exist', 'key', 'state-key-not-found');
+      const tgt = command.target;
+      if (!tgt || typeof tgt !== 'object' || Array.isArray(tgt) || Object.keys(tgt).length !== 1 || !('group' in tgt || 'material' in tgt))
+        reject('invalid', 'target must specify exactly one of group or material', 'target');
+      const isGroup = 'group' in tgt;
+      let targetGroup = '', targetMat = -1;
+      if (isGroup) {
+        if (typeof tgt.group !== 'string' || !tgt.group.trim() || tgt.group.length > 64)
+          reject('invalid', 'target.group must be a non-empty string', 'target.group', 'state-unknown-group');
+        targetGroup = tgt.group;
+      } else {
+        if (!Number.isInteger(tgt.material) || tgt.material < 0 || tgt.material >= s.materials.length)
+          reject('invalid', 'Unknown target material index', 'target.material', 'state-unknown-material');
+        targetMat = tgt.material;
+      }
+      const sameTarget = ov => isGroup ? ('group' in ov.target && ov.target.group === targetGroup) : ('material' in ov.target && ov.target.material === targetMat);
+      const existingIdx = keyObj.overrides.findIndex(sameTarget);
+      if (command.material === null) {
+        if (existingIdx >= 0) {
+          keyObj.overrides.splice(existingIdx, 1);
+        } else if (isGroup && !hasGroup(targetGroup)) {
+          reject('invalid', `Unknown surface group '${targetGroup}'`, 'target.group', 'state-unknown-group');
+        }
+      } else {
+        if (isGroup && !hasGroup(targetGroup))
+          reject('invalid', `Unknown surface group '${targetGroup}'`, 'target.group', 'state-unknown-group');
+        let replIdx = -1;
+        if (Number.isInteger(command.material)) {
+          if (command.material < 0 || command.material >= s.materials.length)
+            reject('invalid', 'Unknown replacement material index', 'material', 'state-unknown-material');
+          replIdx = command.material;
+        } else if (typeof command.material === 'string') {
+          const want = command.material;
+          replIdx = s.materials.findIndex(m => m.name === want);
+          if (replIdx < 0) replIdx = s.materials.findIndex(m => m.name.toLowerCase() === want.toLowerCase());
+          if (replIdx < 0) {
+            const preset = presetMaterials.find(m => m.name.toLowerCase() === want.toLowerCase());
+            if (preset) {
+              s.materials.push(clone(preset));
+              replIdx = s.materials.length - 1;
+            }
+          }
+          if (replIdx < 0) reject('invalid', `Unknown replacement material: ${want}`, 'material', 'state-unknown-material');
+        } else {
+          reject('invalid', 'material must be a material index, material/preset name, or null', 'material');
+        }
+        const entry = { target: isGroup ? { group: targetGroup } : { material: targetMat }, material: replIdx };
+        if (existingIdx >= 0) {
+          keyObj.overrides[existingIdx] = entry;
+        } else {
+          if (keyObj.overrides.length >= kMaxOverrides)
+            reject('budgetExceeded', `State key already has the maximum of ${kMaxOverrides} overrides`, 'overrides', 'state-override-limit');
+          keyObj.overrides.push(entry);
+        }
+      }
+    } else {
+      reject('unsupported', `Unknown sceneStates operation ${op}`, 'op');
+    }
+  }
   else if (op === 'output.autoMakeup') { state.parameters.values.makeup = 12; } // Synthetic mock estimate, never engine evidence.
   else if (op === 'listener.set') {
     const ar = sceneAutomationRange(s);
@@ -1090,6 +1293,22 @@ export function applyMutation(state, command, original = state, presetMaterials 
     else delete d.motionTail;
   }
   else reject('unsupported', `Command ${op} is unavailable in the mock`);
+  if (Array.isArray(s.stateAxes) && s.stateAxes.length) {
+    const groups = new Set([s.floorEditor?.group, s.ceilingEditor?.group, ...(s.walls || []).map(w => w.editor?.group),
+      ...(s.floorZones || []).map(z => z.editor?.group), ...(s.ceilingZones || []).map(z => z.editor?.group)].filter(Boolean));
+    for (const ax of s.stateAxes) {
+      for (const k of ax.keys || []) {
+        for (const ov of k.overrides || []) {
+          if ('group' in ov.target && !groups.has(ov.target.group))
+            reject('invalid', `Unknown surface group '${ov.target.group}'`, 'stateAxes', 'state-unknown-group');
+          if ('material' in ov.target && (ov.target.material < 0 || ov.target.material >= s.materials.length))
+            reject('invalid', 'Unknown target material index', 'stateAxes', 'state-unknown-material');
+          if (ov.material < 0 || ov.material >= s.materials.length)
+            reject('invalid', 'Unknown replacement material index', 'stateAxes', 'state-unknown-material');
+        }
+      }
+    }
+  }
   updateHost(state);
   updateEffective(state);
 }

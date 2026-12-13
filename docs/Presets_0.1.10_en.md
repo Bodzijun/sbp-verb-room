@@ -61,3 +61,10 @@ Optional attributes on `VerbState/Output` store `ambisonicsNormalization` (0 SN3
 ## Decca Tree, Spaced AB, and session A/B
 
 Optional attributes on `VerbState/Output` store `deccaSpacingM` (default `2.0`), `deccaCenterForwardM` (default `1.5`), `deccaCenterTrimDb` (default `0.0`), and `abSpacingM` (default `1.0`). Each attribute is omitted when equal to its default so existing preset XML remains unchanged. Under **Keep I/O**, output spacing and center-trim choices stay local together with the output layout. Header **A/B compare** snapshots (`comparison.capture` / `comparison.activate`) are session-only and are not serialized to `.verbroom` presets or DAW project state (`ab.persistInProject = false`).
+
+## Scene States (Preview, 0.7.0)
+
+In `.verbroom` format 2 presets and DAW project states, discrete room material states are stored inside `sceneText` as `#@verbroom-editor-v2` records (`stateAxis`, `stateKey`, `stateSet` — the same format used by `.txt` scenes), while non-zero host parameter values for **Scene State 1–4** (`st1`…`st4`, indices `299–302`) are stored in the optional `<SceneStateValues>` XML element (omitted when all four are `0` so presets without Scene States remain unchanged).
+
+- **Keep I/O:** Scene States (`stateAxis` / `stateKey` / `stateSet`), `<SceneStateValues>` (`st1`…`st4`), and Creative modulation routes targeting `sceneState` belong to the room and are imported with the preset even when **Keep I/O** is enabled (local source routing, source colours, output layout, and per-source/`outBusLevel` routes stay local).
+- **Backward compatibility:** Older 0.6.x builds ignore `#@verbroom-editor-v2 state*` records, `<SceneStateValues>`, and `sceneState` modulation routes on load and play **Key 0** without errors; re-saving from an older build drops Scene States and `sceneState` routes. When loading 0.6.x projects/presets into 0.7.0, `st1`…`st4` initialize to `0`.

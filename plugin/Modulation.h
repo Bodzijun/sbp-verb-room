@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "HostParamLayout.h"
 #include "TriggerZones.h"
 #include "ModMidiOut.h"
 
@@ -24,7 +25,7 @@ inline constexpr int kMaxWallSnapshotSegs = 128;
 inline constexpr int kMaxZoneSnapshotPolys = 32;
 inline constexpr int kMaxZoneSnapshotVerts = 64;
 inline constexpr int kMaxPlanSnapshotPolys = 16;
-inline constexpr int kMaxModHostOuts = 16;
+inline constexpr int kMaxModHostOuts = kModOutParamCount;
 inline constexpr double kModHostOutNeutral = 0.5;
 inline constexpr float kHostOutEpsilon = 1e-4f;
 inline constexpr double kModPi = 3.14159265358979323846;
@@ -68,7 +69,8 @@ enum class ModTarget : uint8_t {
     None = 8,
     PortalLevel,
     OutBusLevel,
-    DirectivityAmount
+    DirectivityAmount,
+    SceneState
 };
 
 inline const char* modDriverName(ModDriver d) noexcept {
@@ -131,6 +133,7 @@ inline const char* modTargetName(ModTarget t) noexcept {
     case ModTarget::PortalLevel: return "portalLevel";
     case ModTarget::OutBusLevel: return "outBusLevel";
     case ModTarget::DirectivityAmount: return "directivityAmount";
+    case ModTarget::SceneState: return "sceneState";
     default: return "sourceGain";
     }
 }
@@ -147,13 +150,14 @@ inline bool parseModTarget(std::string_view s, ModTarget& out) noexcept {
     if (s == "portalLevel") { out = ModTarget::PortalLevel; return true; }
     if (s == "directivityAmount") { out = ModTarget::DirectivityAmount; return true; }
     if (s == "outBusLevel") { out = ModTarget::OutBusLevel; return true; }
+    if (s == "sceneState") { out = ModTarget::SceneState; return true; }
     if (s == "none") { out = ModTarget::None; return true; }
     return false;
 }
 
 inline constexpr int kModOutBusCount = 4;
 inline bool modTargetIsAddressed(ModTarget t) noexcept {
-    return t == ModTarget::PortalLevel || t == ModTarget::OutBusLevel;
+    return t == ModTarget::PortalLevel || t == ModTarget::OutBusLevel || t == ModTarget::SceneState;
 }
 
 inline bool modTargetIsGlobal(ModTarget t) noexcept {
@@ -161,7 +165,7 @@ inline bool modTargetIsGlobal(ModTarget t) noexcept {
 }
 
 inline bool modTargetIsRoomGlobal(ModTarget t) noexcept {
-    return t == ModTarget::EarlyLevel || t == ModTarget::TailLevel || t == ModTarget::Mix || t == ModTarget::PortalLevel;
+    return t == ModTarget::EarlyLevel || t == ModTarget::TailLevel || t == ModTarget::Mix || t == ModTarget::PortalLevel || t == ModTarget::SceneState;
 }
 
 inline double modTargetMin(ModTarget t) noexcept {
@@ -177,6 +181,7 @@ inline double modTargetMin(ModTarget t) noexcept {
     case ModTarget::PortalLevel: return -48.0;
     case ModTarget::OutBusLevel: return -60.0;
     case ModTarget::DirectivityAmount: return -100.0;
+    case ModTarget::SceneState: return -1.0;
     case ModTarget::None: return 0.0;
     default: return -60.0;
     }
@@ -195,6 +200,7 @@ inline double modTargetMax(ModTarget t) noexcept {
     case ModTarget::PortalLevel: return 48.0;
     case ModTarget::OutBusLevel: return 12.0;
     case ModTarget::DirectivityAmount: return 0.0;
+    case ModTarget::SceneState: return 1.0;
     case ModTarget::None: return 1.0;
     default: return 12.0;
     }
@@ -297,6 +303,7 @@ struct ModulationRoute {
     double releaseMs = 80.0;
     int portalId = 0; // PortalLevel only, 0 = All
     int outBus = 0;   // OutBusLevel only, 0 = unassigned
+    int stateAxis = 0; // SceneState only, 1..verb::kMaxStateAxes (1 in stage 1)
     int refObject = -1; // SourceToSourceDistance only
     int zoneId = 0;  // V04c: zone referenced by InZone / DistanceToZone (0 = none)
     ModMidiOut midi{}; // V04e: optional MIDI out (mode Off = absent; never part of APVTS)
@@ -305,7 +312,7 @@ struct ModulationRoute {
         return enabled == b.enabled && object == b.object && driver == b.driver &&
                pointX == b.pointX && pointY == b.pointY && pointZ == b.pointZ &&
                curve == b.curve && targetObject == b.targetObject && target == b.target &&
-               portalId == b.portalId && outBus == b.outBus &&
+               portalId == b.portalId && outBus == b.outBus && stateAxis == b.stateAxis &&
                hostOut == b.hostOut && attackMs == b.attackMs && releaseMs == b.releaseMs && zoneId == b.zoneId && refObject == b.refObject && midi == b.midi;
     }
 };
@@ -345,12 +352,17 @@ inline bool validModRoute(const ModulationRoute& r) noexcept {
     if (r.refObject < -1 || r.refObject >= kModMaxSources ||
         (r.refObject >= 0 && r.driver != ModDriver::SourceToSourceDistance)) return false;
     if (r.zoneId < 0 || r.zoneId > kMaxTriggerZoneId) return false;
-    if ((uint8_t)r.target > (uint8_t)ModTarget::DirectivityAmount) return false;
+    if ((uint8_t)r.target > (uint8_t)ModTarget::SceneState) return false;
     if (r.hostOut < 0 || r.hostOut > kMaxModHostOuts) return false;
     if (r.portalId < 0 || r.portalId > verb::kMaxPortalId ||
         (r.portalId != 0 && r.target != ModTarget::PortalLevel)) return false;
     if (r.outBus < 0 || r.outBus > kModOutBusCount ||
         (r.outBus != 0 && r.target != ModTarget::OutBusLevel)) return false;
+    if (r.target == ModTarget::SceneState) {
+        if (r.stateAxis < 1 || r.stateAxis > verb::kMaxStateAxes) return false;
+    } else if (r.stateAxis != 0) {
+        return false;
+    }
     if (!validModMidiOut(r.midi)) return false;
     if (!std::isfinite(r.pointX) || !std::isfinite(r.pointY) || !std::isfinite(r.pointZ)) return false;
     if (r.pointX < -200.0 || r.pointX > 200.0 || r.pointY < -200.0 || r.pointY > 200.0 ||
@@ -373,12 +385,16 @@ inline void sanitizeModRoute(ModulationRoute& r) noexcept {
     if (r.driver != ModDriver::SourceToSourceDistance || r.refObject < 0 || r.refObject >= kModMaxSources)
         r.refObject = -1;
     r.zoneId = std::clamp(r.zoneId, 0, kMaxTriggerZoneId);
-    if ((uint8_t)r.target > (uint8_t)ModTarget::DirectivityAmount) r.target = ModTarget::SourceGain;
+    if ((uint8_t)r.target > (uint8_t)ModTarget::SceneState) r.target = ModTarget::SourceGain;
     r.hostOut = std::clamp(r.hostOut, 0, kMaxModHostOuts);
     if (r.target != ModTarget::PortalLevel || r.portalId < 0 || r.portalId > verb::kMaxPortalId)
         r.portalId = 0;
     if (r.target != ModTarget::OutBusLevel || r.outBus < 0 || r.outBus > kModOutBusCount)
         r.outBus = 0;
+    if (r.target == ModTarget::SceneState)
+        r.stateAxis = std::clamp(r.stateAxis, 1, verb::kMaxStateAxes);
+    else
+        r.stateAxis = 0;
     sanitizeModMidiOut(r.midi);
     r.pointX = std::clamp(std::isfinite(r.pointX) ? r.pointX : 0.0, -200.0, 200.0);
     r.pointY = std::clamp(std::isfinite(r.pointY) ? r.pointY : 0.0, -200.0, 200.0);
@@ -816,6 +832,7 @@ struct GlobalModState {
     std::array<verb::PortalLevelDelta, kMaxModRoutes> portalLevels{};
     int portalLevelCount = 0;
     std::array<double, kModOutBusCount> outBusDb{};
+    std::array<double, kSceneStateParamCount> sceneStateDelta{};
     bool hasDirectivityDelta = false;
     bool hasEarly = false;
     bool hasTail = false;
@@ -1091,7 +1108,8 @@ public:
             const bool directivityTarget = r.target == ModTarget::DirectivityAmount;
             const int levelAddress = r.target == ModTarget::PortalLevel ? r.portalId + 1
                 : r.target == ModTarget::OutBusLevel ? -(r.outBus + 1)
-                : directivityTarget ? -(kModOutBusCount + 3 + tgtSrc) : 0;
+                : directivityTarget ? -(kModOutBusCount + 3 + tgtSrc)
+                : r.target == ModTarget::SceneState ? -(kModOutBusCount + kModMaxSources + 10 + r.stateAxis) : 0;
             if (routeLevelAddresses[(size_t)idx] != levelAddress || (levelAddress != 0 && !r.enabled)) {
                 routeState[(size_t)idx] = 0.0;
                 routeLevelAddresses[(size_t)idx] = levelAddress;
@@ -1114,7 +1132,7 @@ public:
                 normRaw = std::clamp(r.curve.evaluateNormalized(raw), 0.0, 1.0);
                 if (r.target != ModTarget::None) {
                     double val = r.curve.evaluate(raw);
-                    if (r.target == ModTarget::PortalLevel || directivityTarget)
+                    if (r.target == ModTarget::PortalLevel || directivityTarget || r.target == ModTarget::SceneState)
                         val = std::clamp(val, modTargetMin(r.target), modTargetMax(r.target));
                     goal = targetToFilterSmootherSpace(r.target, val);
                 }
@@ -1216,6 +1234,10 @@ public:
                     outSources[(size_t)tgtSrc].directivityDeltaPp += val;
                     outGlobal.hasDirectivityDelta = true;
                 }
+                break;
+            case ModTarget::SceneState:
+                if (r.stateAxis >= 1 && r.stateAxis <= kSceneStateParamCount)
+                    outGlobal.sceneStateDelta[(size_t)(r.stateAxis - 1)] += val;
                 break;
             case ModTarget::None:
                 break;

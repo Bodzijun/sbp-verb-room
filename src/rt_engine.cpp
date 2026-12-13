@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <random>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <vector>
 #include <utility>
 #if VERB_REQUIRE_AVX2
@@ -26,6 +28,7 @@
 #include "geometry.hpp"
 #include "tail.hpp"
 #include "energy.hpp"
+#include "motion_exterior_field.hpp"
 #include "motion_grid.hpp"
 #include "bake_pool.hpp"
 #include "dispersion.hpp"
@@ -164,15 +167,19 @@ struct BandSplit {
 
 struct Found {
     uint32_t key;
+    uint32_t ordinal = 0; // direct, diffraction, then image traversal order
     double delay;  // samples
+    Vec3 arrival{}; // world direction for cached early paths at coincident AmbiX receivers
     float amp[NB];
     float rg[16] = {};
+    uint8_t variant = 0; // disambiguates diffracted routes of different state keys
 };
 
 constexpr uint32_t kDiffKey = 0x7FFFFFFFu;  // tap key of the edge-diffracted direct path
 
 struct Tap {
     uint32_t key = 0;
+    uint8_t variant = 0;
     double d0 = 0, d1 = 0;
     double ref = 0;  // slowly smoothed true delay: the Doppler-free reference
     float g0[8] = {}, g1[8] = {};
@@ -233,12 +240,23 @@ struct MotionPhoto {
     std::vector<MotionEnvelope> photoWinEnergy;
     std::vector<int> slots;
     std::vector<float> feed;
+    std::array<std::array<float, NB>, 2> zonedFeedNorm{};
+    bool zonedFeed = false;
+    int zonedRays = 0;
     double length = 0.;
+    size_t samples = 0;
+    size_t sampleLimit = 0; // bounded shared Motion photo for a two-room switching door
+    int channelLimit = 0; // 0 includes all receivers; higher-order rooms can keep just ACN 0..3
+    int exteriorKey = -1;
+    MotionExteriorField::Sample exteriorReference;
+
+    int tailChannels(int channels) const noexcept { return channelLimit ? channelLimit : channels; }
 };
 
 struct MotionGains {
     std::vector<MotionEnvelope> windows;
     std::vector<std::array<float, NB>> feed, feedStart, feedStep;
+    bool absoluteFeed = false;
 };
 
 struct TailConv {
@@ -274,7 +292,7 @@ struct TailConv {
     std::vector<uint8_t> fdlNz, freshNz, cleanNz;
     std::vector<float> preRe, preIm, preFreshRe, preFreshIm;
     std::vector<float> motionPreRe, motionPreIm, motionFreshPreRe, motionFreshPreIm;
-    int motionSlices = 0;
+    int motionSlices = 0, motionIncomingSlices = 0;
     int motionActivePre = -1, motionIncomingPre = -1;
     int preCurSlot = -1, preHoSlot = -1, prePendingSlot = -1, preDoneQ = 0;
     int preSplit[5] = {1, 1, 1, 1, 1};
@@ -293,7 +311,10 @@ struct TailConv {
 struct World {
     Scene sc;
     Geo geo;
+    const bool pauseBake = sceneHasStateOverrides(sc);
     Scene lengthProbe;  // authored geometry/minimum, before generated furniture/absorption
+    std::optional<MotionAnchorLayout> motionDoor;
+    const char* motionDoorTopologyReason = nullptr;
     double tailAbsorption=1.;
     std::vector<std::array<float, NB>> refl;  // [surface][band] specular reflection amplitude
     uint64_t serial = 0;
@@ -301,8 +322,12 @@ struct World {
     double c = 343.2;                         // speed of sound for this temperature
     std::array<double, NB> airAmp{};          // per-metre amplitude factor of the air (temperature, humidity)
     // `sc` is the scene including its seeded clutter (capped so the total fits the engine)
-    World(const Scene& s, int maxWalls, double absorption = 1., double minimumLength=-1.) : sc(withClutter(withRoughness(s), maxWalls)), geo(sc), lengthProbe(s), tailAbsorption(absorption) {
+    World(const Scene& s, int maxWalls, double absorption = 1., double minimumLength=-1.,
+          const StateSurfaceMask* mask = nullptr)
+        : sc(withClutter(withRoughness(s), maxWalls)), geo(sc, mask), lengthProbe(s), tailAbsorption(absorption) {
         if(minimumLength>=0)lengthProbe.length=minimumLength;
+        if (pauseBake && sc.hasListener)
+            motionDoor = findMotionAnchors(lengthProbe, sc.listenerPos, nullptr, &motionDoorTopologyReason);
         // Scale AFTER geometry generation: automation must not relocate clutter or change roughness.
         absorption = clampTo(absorption,.3,3.,1.);
         if (absorption != 1.) for (auto& m : sc.mats) for (int b=0;b<NB;++b)
@@ -328,10 +353,12 @@ struct World {
     std::vector<std::array<float, NB>> floorZoneRefl, ceilZoneRefl;
     struct AlreadyModeled {};
     World(AlreadyModeled, Scene modeled, const World& from)
-        : sc(std::move(modeled)), geo(sc), lengthProbe(from.lengthProbe), tailAbsorption(from.tailAbsorption),
+        : sc(std::move(modeled)), geo(sc), lengthProbe(from.lengthProbe), motionDoor(from.motionDoor),
+          motionDoorTopologyReason(from.motionDoorTopologyReason), tailAbsorption(from.tailAbsorption),
           refl(from.refl), serial(from.serial), constructionPoseScale(from.constructionPoseScale),
           c(from.c), airAmp(from.airAmp), floorZoneRefl(from.floorZoneRefl), ceilZoneRefl(from.ceilZoneRefl) {}
     // Specular reflection amplitude of surface `surf` at the hit point (x, y); floor and ceiling zones are looked up.
+    bool exteriorMotionDoor() const noexcept { return motionDoor && motionDoor->exterior; }
     const float* reflAt(int surf, double x, double y) const {
         if (surf == geo.floorId()) {
             const int z = zoneAt(sc.floorZones, x, y);
@@ -347,9 +374,62 @@ struct World {
     World& operator=(const World&) = delete;
 };
 
+struct StateKeyTail {
+    std::vector<Slot> slots; // receiver in the shared path, source in the per-source path
+    std::vector<float> gain; // [receiver][source][band], with one padding band
+    size_t samples = 0;
+};
+
+struct CollapsedStateTail {
+    StateKeyTail tail;
+    double x = -1.;
+    size_t bytes = 0;
+};
+
+struct StateMemoryBudgetExceeded {};
+
+#include "state_early_data.inc"
+
+struct StateBank {
+    std::shared_ptr<const World> world;
+    uint64_t quality = 0, motion = 0;
+    int baseBuild = 0;
+    std::vector<double> pose; // one anchor for all keys in this publication
+    size_t bytes = sizeof(StateBank);
+    size_t memoryLimit = kStateBankMemoryBudget;
+    std::array<StateKeyTail, kMaxStateKeys> keys;
+    std::array<float, kMaxStateKeys - 1> correlation{{1.f, 1.f}};
+    std::atomic<unsigned> ready{1}; // key 0 is the engine's regular tail
+    unsigned skipped = 0;           // worker only
+    bool buildFailed = false;
+    bool earlyMemoryLimited = false;
+    bool earlyPrepared = false;
+    size_t earlyBytes = 0;
+    std::shared_ptr<StateEarlyBank> early; // reused by pose-only replacements, worker ownership only
+    std::atomic<StateEarlyBank*> pendingEarly{nullptr}, retiredEarly{nullptr};
+    std::atomic<bool> earlyDisabled{false};
+    std::unique_ptr<CollapsedStateTail> collapse; // worker only
+    double rejectedCollapse = -1.; // worker only
+    std::atomic<double> collapseRequest{-1.};
+    std::atomic<CollapsedStateTail*> pendingCollapse{nullptr}, retiredCollapse{nullptr};
+
+    bool matches(uint64_t scene, uint64_t q, uint64_t m) const noexcept {
+        return world->serial == scene && quality == q && motion == m;
+    }
+};
+
+struct StateTailPair {
+    const StateKeyTail* first = nullptr;
+    const StateKeyTail* second = nullptr;
+    std::array<float, 2> gains{{1.f, 0.f}};
+};
+
 }  // namespace
 
 static_assert(std::atomic<double>::is_always_lock_free, "RT decay automation requires lock-free double atomics");
+static_assert(std::atomic<StateBank*>::is_always_lock_free, "State bank publication requires lock-free pointer atomics");
+static_assert(std::atomic<CollapsedStateTail*>::is_always_lock_free, "State collapse requires lock-free pointer atomics");
+static_assert(std::atomic<StateEarlyBank*>::is_always_lock_free, "Early state publication requires lock-free pointer atomics");
 
 // Length probes deliberately use the authored geometry at EVERY scale. This retains
 // the legacy unity probe and avoids a discontinuity from expanding clutter only at !=1.
@@ -401,8 +481,44 @@ struct Engine::Impl {
     std::atomic<World*> audioWorld{nullptr};
     std::atomic<World*> pendingWorld{nullptr};
     std::atomic<uint64_t> ackSerial{0}, geomSerial{0};
+    std::atomic<bool> stateAxisPresent{false}, stateBakePaused{false};
+    std::atomic<double> statePosition{0.};
+    mutable std::mutex stateStatusMx; // control and worker only
+    StateTailStatus stateStatus;
+    uint64_t stateStatusScene = 0;
+    std::chrono::steady_clock::time_point statePhaseSince{};
+    std::chrono::steady_clock::time_point statePoseLastOutside{}; // worker only
+    std::atomic<int> audibleStateKey{0};
+    std::atomic<size_t> audibleStateSamples{0};
+    std::atomic<StateTailRender> audibleStateRender{StateTailRender::Key};
+    std::unique_ptr<StateBank> stateBankOwner; // worker only
+    std::atomic<StateBank*> pendingStateBank{nullptr}, retiredStateBank{nullptr};
+    std::unique_ptr<StateBank> stateBankReplacement; // worker only
+    std::atomic<StateBank*> pendingStateReplacement{nullptr}, swappedStateBank{nullptr};
+    int stateRejectedBuild = -1; // worker only
+    StateBank* audioStateBank = nullptr;
+    StateBank* audioStateReplacement = nullptr;
+    StateTailPair stateFadeFrom, stateFadeTo;
+    StateEarlyBank* audioStateEarly = nullptr;
+    StateWeights motionEarlyWeights;
+    int motionEarlyKeyA = 0, motionEarlyKeyB = 0;
+    const StateKeyTail* stateFrom = nullptr;
+    const StateKeyTail* stateTo = nullptr;
+    CollapsedStateTail* stateCollapsed = nullptr;
+    StateWeights stateRawWeights;
+    int stateKeyA = 0, stateKeyB = 0;
+    bool stateMixAllowed = false;
+    bool retireAudioStateBank = false;
+    double stateHeldX = -1.;
+    uint64_t stateHeldSince = 0;
+    std::array<float, 2> stateGainsStart{{1.f, 0.f}}, stateGainsEnd{{1.f, 0.f}};
+    std::vector<std::array<float, 2>> stateBlockGains;
+    std::vector<float> stateLegacyOutput;
+    const float* stateFeed = nullptr;
+    bool stateFeedMoving = false;
+    std::vector<float> stateFeedRamp, stateFeedDelta;
+    bool bakeWorkerPausedForStates = false;
     int maxWalls = 128;
-    DiffractionScratch diffractionScratch; // process-only, reserved before audio starts
     const Geo& G() const { return wd->geo; }
     std::array<double, NB> airAmp;                   // per-metre amplitude factor
     std::vector<Transducer> rcvLocal;                 // receivers relative to the listener (position rotated into listener frame)
@@ -431,6 +547,7 @@ struct Engine::Impl {
         int fadeLeftPeriods = 0;                 // remaining periods of jump crossfade
         int stillPeriods = 0;                    // P7: consecutive periods with unchanged resolved source position
         bool pendingSolve = false;               // P7: source needs an early-path solve on its next round-robin turn
+        EarlyStateGains stateEarlyApplied = kBaseEarlyGains;
         double solvedEarlyG = 1.0;               // P8: earlyG value the source's taps were last scaled for
         bool dopplerSettling = false;            // P8: true while any tap has |tru - ref| > 1e-4 under dopK != 1
         Transducer t;
@@ -468,74 +585,66 @@ struct Engine::Impl {
     // period (evalDiffSeq: legs, corners and needClear tested again, so a way that closes stops at once). A path that has
     // just closed fades out over kDiffHold periods unless the new answer arrives first; that is the longest a stale path
     // can sound. The constructor solves the initial positions completely, so a scene that does not move sounds as before.
-    struct DiffMemo {
-        Vec3 S{}, R{}; double c = 0; uint64_t serial = 0; bool valid = false, found = false; DiffPath dp;  // exact answer for (S, R)
-        DiffSeq seq;                                    // wall ends of the newest answer (any positions), followed meanwhile
-        bool want = false, urgent = false;              // the multi-end search is wanted for (wS, wR)
-        Vec3 wS{}, wR{}; uint64_t wantPeriod = 0, wantSince = 0;
-        DiffPath held; int hold = 0;                    // the last path given, and how many periods it may still fade
-        uint64_t epoch = 0;
-        bool exact = true;                              // the last answer given was the exact one for its positions
-    };
-    struct SoftMemo {Vec3 a{},b{},point{};uint64_t serial=0,generation=0;double speed=0;float gain[NB]={};bool ok=false;};
-    std::vector<SoftMemo> softMemo;
-    struct AmpMemo {uint64_t serial=0,epoch=0,revision=0;double len=0,early=0,speed=0;Found value;};
-    std::vector<AmpMemo> ampMemo;std::vector<double> pathPeakGain;bool warmingSoft=false;
-    int softStride=0;int64_t softSpent=0;
-    size_t softCursor=0,softNext=0;bool softDeferred=false;
+    EarlySolveData baseEarlySolve;
+    EarlySolveData* earlySolve = &baseEarlySolve;
+    int64_t earlySoftLimit = 0;
+    std::vector<double> pathPeakGain;
+    bool warmingSoft = false;
+    const World& earlyWorld() const { return earlySolve->world ? *earlySolve->world : *wd; }
+    const Geo& earlyGeo() const { return earlyWorld().geo; }
+    size_t solverLink(int source, int receiver) const {
+        return (size_t)source * (coincidentOmni && earlySolve->world ? 1 : RM) + receiver;
+    }
     uint64_t softEvals=0,softHits=0;
     static int64_t softWork(const SoftEdgeProfile& p){return p.boxes+p.walls+p.vertices+p.junctionRays+p.validationScans+4*p.knife+8*p.powers;}
     // E6: side 0 (receiver leg) also depends on the source position `far` (whole-path hand-over at vertical shared
     // edges for reflections on horizontal faces); it is part of the memo key (stored in `point`).
     bool cachedSoftLeg(int source,int receiver,int surf,int side,Vec3 a,Vec3 b,float* amp,bool warm=false,Vec3 far={}){
-        if(!wd->sc.diffraction || (G().freeScreenWalls.empty() && G().screenRims.empty() && G().legWelds.empty()))return transmitLeg(G(),a,b,surf,-1,amp);
-        const size_t slot=(((size_t)source*RM+receiver)*softStride+surf)*4+side+1;
-        auto& m=softMemo[slot];
-        const bool valid=m.serial==wd->serial && m.speed==c;
+        if(!earlyWorld().sc.diffraction || (earlyGeo().freeScreenWalls.empty() && earlyGeo().screenRims.empty() && earlyGeo().legWelds.empty()))return transmitLeg(earlyGeo(),a,b,surf,-1,amp);
+        const size_t slot=(solverLink(source, receiver)*earlySolve->stride+surf)*4+side+1;
+        auto& m=earlySolve->soft[slot];
+        const bool valid=m.serial==earlyWorld().serial && m.speed==c;
         const bool same=valid && a.x==m.a.x&&a.y==m.a.y&&a.z==m.a.z&&b.x==m.b.x&&b.y==m.b.y&&b.z==m.b.z
             && (side!=0 || (far.x==m.point.x&&far.y==m.point.y&&far.z==m.point.z));
         if(same)++softHits;
-        else if(warm || (slot>=softCursor && softSpent<diffBudget/8)){
+        else if(warm || (slot>=earlySolve->cursor && earlySolve->spent<earlySoftLimit)){
             const auto before=softProfile;float v[NB];std::fill_n(v,NB,1.f);
-            const bool ok=softReflectionLeg(G(),a,b,surf,-1,c,v,side==0?1:2,far);
+            const bool ok=softReflectionLeg(earlyGeo(),a,b,surf,-1,c,v,side==0?1:2,far);
             const auto after=softProfile;
-            softSpent+=softWork(after)-softWork(before);++softEvals;
+            earlySolve->spent+=softWork(after)-softWork(before);++softEvals;
             if (p7Enabled && !warmingSoft) ++p7.validateSoftLegEvals;
-            m.a=a;m.b=b;m.point=far;m.serial=wd->serial;m.speed=c;m.ok=ok;++m.generation;std::copy_n(v,NB,m.gain);
-        } else {diffPendingNow=true;++softHits;if(slot>=softCursor&&!softDeferred){softDeferred=true;softNext=slot;}}
-        if(m.serial!=wd->serial || m.speed!=c)return false;
+            m.a=a;m.b=b;m.point=far;m.serial=earlyWorld().serial;m.speed=c;m.ok=ok;++m.generation;std::copy_n(v,NB,m.gain);
+        } else {diffPendingNow=true;++softHits;if(slot>=earlySolve->cursor&&!earlySolve->deferred){earlySolve->deferred=true;earlySolve->next=slot;}}
+        if(m.serial!=earlyWorld().serial || m.speed!=c)return false;
         // The surrounding tap solver already glides these bounded amplitudes over every control period.
         if(!m.ok)return false;
         for(int band=0;band<NB;++band)amp[band]*=m.gain[band];
         return true;
     }
     bool cachedSupport(int source,int receiver,int surf,Vec3 a,Vec3 b,Vec3& point,float* amp,bool warm=false){
-        if(!wd->sc.diffraction)return crossSurface(G(),a,b,surf,point);
+        if(!earlyWorld().sc.diffraction)return crossSurface(earlyGeo(),a,b,surf,point);
         // Empty closed boxes use the original inexpensive face solver, with no memo work.
-        if(G().freeScreenWalls.empty() && G().screenRims.empty() && !G().freeReflectorHeights)return crossSurfaceLegacy(G(),a,b,surf,point,c,amp);
-        const size_t slot=(((size_t)source*RM+receiver)*softStride+surf)*4;
-        auto& m=softMemo[slot];
-        const bool valid=m.serial==wd->serial&&m.speed==c;
+        if(earlyGeo().freeScreenWalls.empty() && earlyGeo().screenRims.empty() && !earlyGeo().freeReflectorHeights)return crossSurfaceLegacy(earlyGeo(),a,b,surf,point,c,amp);
+        const size_t slot=(solverLink(source, receiver)*earlySolve->stride+surf)*4;
+        auto& m=earlySolve->soft[slot];
+        const bool valid=m.serial==earlyWorld().serial&&m.speed==c;
         const bool same=valid&&a.x==m.a.x&&a.y==m.a.y&&a.z==m.a.z&&b.x==m.b.x&&b.y==m.b.y&&b.z==m.b.z;
         if(same)++softHits;
-        else if(warm || (slot>=softCursor&&softSpent<diffBudget/8)){
+        else if(warm || (slot>=earlySolve->cursor&&earlySolve->spent<earlySoftLimit)){
             const auto before=softProfile;const bool previous=profilingSoftLeg;profilingSoftLeg=true;
             float v[NB];std::fill_n(v,NB,1.f);Vec3 P;
-            bool ok=crossSurfaceSoft(G(),a,b,surf,P,c,v);
+            bool ok=crossSurfaceSoft(earlyGeo(),a,b,surf,P,c,v);
             profilingSoftLeg=previous;
-            softSpent+=softWork(softProfile)-softWork(before)+1;++softEvals;
+            earlySolve->spent+=softWork(softProfile)-softWork(before)+1;++softEvals;
             if (p7Enabled && !warmingSoft) ++p7.validateSupportEvals;
-            m.a=a;m.b=b;m.point=P;m.serial=wd->serial;m.speed=c;m.ok=ok;++m.generation;std::copy_n(v,NB,m.gain);
-        } else {diffPendingNow=true;++softHits;if(slot>=softCursor&&!softDeferred){softDeferred=true;softNext=slot;}}
-        if(m.serial!=wd->serial||m.speed!=c||!m.ok)return false;
+            m.a=a;m.b=b;m.point=P;m.serial=earlyWorld().serial;m.speed=c;m.ok=ok;++m.generation;std::copy_n(v,NB,m.gain);
+        } else {diffPendingNow=true;++softHits;if(slot>=earlySolve->cursor&&!earlySolve->deferred){earlySolve->deferred=true;earlySolve->next=slot;}}
+        if(m.serial!=earlyWorld().serial||m.speed!=c||!m.ok)return false;
         point=m.point;for(int band=0;band<NB;++band)amp[band]*=m.gain[band];return true;
     }
-    std::vector<DiffMemo> diffMemo;
     static constexpr int kDiffHold = 6;                 // periods (16 ms at 48 kHz / 128)
     DiffractionScratch quickScratch;                    // one-end stage (nodes only)
-    DiffractionSearch quickSearch, jobSearch;           // jobSearch uses diffractionScratch
-    int jobSlot = -1;
-    uint64_t jobMisses = 0, jobSince = 0;
+    DiffractionSearch quickSearch;
     uint64_t diffPeriod = 0, diffJumpEpoch = 0;
     int64_t diffBudget = 0;                             // work units per control period for the multi-end search
     mutable int64_t softEdgeUnitsNow = 0;
@@ -688,6 +797,8 @@ struct Engine::Impl {
     std::atomic<double> renderedSeconds{0.};
     int M = 1, RM = 0;
     bool coincidentOmni = false;
+    bool ambisonicReceivers = false;
+    bool projectCachedEarly = false; // audio side, while a keyed Motion early bank is active
     std::vector<float> omniU, omniV;
     double lastSpread = -1;
     double earlyG = 1.0, lastEarlyG = 1.0, lastEarlyDb = 1e30;
@@ -749,6 +860,7 @@ struct Engine::Impl {
         std::atomic<uint64_t> workerStepCalls{0}, workerRebuilds{0}, workerRebuildsCancelled{0};
         std::atomic<uint64_t> workerMotionEsts{0}, workerRebuildNs{0}, workerMotionEstNs{0}, workerBakeStepNs{0};
         std::atomic<uint64_t> workerSettleTriggers{0}, workerLegacyTriggers{0}, workerJumpTriggers{0};
+        std::atomic<uint64_t> motionPhotoBuilds{0}, motionGridBuilds{0}, motionAnchorBuilds{0}, motionAnchorNs{0};
     } p7;
 
     std::atomic<bool> running{true};
@@ -761,19 +873,132 @@ struct Engine::Impl {
         using Bands = std::array<std::array<float, NB>, kMaxMotionChannels>;
         struct Source {
             std::array<double, 5> pose{};
+            const DirectivityProfile* profile = nullptr;
+            uint64_t profileRevision = 0;
+            std::array<double, 4> profilePose{};
             bool valid = false;
+            bool exteriorStatic = false, exteriorSettled = false;
+            MotionEnvelope exteriorRatio{};
             MotionEnvelope now{};
             std::array<MotionEnvelope, kMaxMotionChannels> nowWindow{}, photoWindow{};
             Bands nowBand{}, photoBand{};
         };
         std::array<double, 3> listener{};
         bool listenerValid = false, photoValid = false;
+        bool exteriorValid = false;
+        Vec3 exteriorListener{};
         double listenerDisp = 0.;
+        float shadow = 0.f;
         MotionEnvelope listenerRatio{}, photoPower{};
         std::array<MotionEnvelope, kMaxMotionChannels> listenerChRatio{};
         std::vector<Source> source;
     };
     MotionFieldCache motionFields[2];
+    struct MotionSourcePower {
+        MotionEnvelope desiredScalar{}, fedScalar{};
+        std::array<MotionEnvelope, kMaxMotionChannels> desiredCh{}, fedCh{};
+        MotionFieldCache::Bands targetFeed{};
+        Vec3 fieldPosition{};
+        MotionEnvelope sourceField{};
+        std::array<MotionEnvelope, kMaxMotionChannels> sourceChannels{};
+        bool fieldValid = false, sharesValid = false;
+    };
+    struct MotionStateLane {
+        Slot projection; // shared spectrum, private window EQ for this stem
+        std::vector<float> re, im, prev, input;
+        std::vector<uint8_t> nonzero;
+        std::vector<float> preRe, preIm;
+        int head = 0;
+        int split[5] = {};
+        int slices = 0;
+    };
+    struct MotionStateKey {
+        MotionPhoto photo;
+        StateKeyTail tail;
+        MotionGains gains;
+        MotionFieldCache fields;
+        std::vector<MotionSourcePower> sourcePower;
+        std::vector<MotionStateLane> lanes;
+    };
+    struct MotionAnchorBank {
+        using StereoFeed = std::array<std::array<float, NB>, 2>;
+        struct SourceFeed {
+            struct Frame {
+                struct Sample { Vec3 source; StereoFeed gain; };
+                std::atomic<unsigned> sequence{0};
+                std::array<std::atomic<double>, 3> source;
+                std::array<std::atomic<float>, 2 * NB> bands;
+                std::optional<Sample> read() const noexcept {
+                    const auto before = sequence.load();
+                    if (!before || (before & 1)) return {};
+                    Sample result{{source[0].load(), source[1].load(), source[2].load()}, {}};
+                    for (size_t r = 0; r < result.gain.size(); ++r)
+                        for (int b = 0; b < NB; ++b) result.gain[r][b] = bands[r * NB + b].load();
+                    if (before != sequence.load()) return {};
+                    return result;
+                }
+                void write(const Sample& value) noexcept {
+                    sequence.fetch_add(1);
+                    source[0].store(value.source.x);
+                    source[1].store(value.source.y);
+                    source[2].store(value.source.z);
+                    for (size_t r = 0; r < value.gain.size(); ++r)
+                        for (int b = 0; b < NB; ++b) bands[r * NB + b].store(value.gain[r][b]);
+                    sequence.fetch_add(1);
+                }
+            };
+            static_assert(std::atomic<float>::is_always_lock_free && std::atomic<double>::is_always_lock_free);
+            std::array<std::array<Frame, kMaxStateKeys>, MotionAnchorLayout::count> frames;
+            Vec3 lastPosition{}; // worker only
+            bool measured = false;
+        };
+        static constexpr size_t extra = MotionAnchorLayout::count - 1;
+        MotionAnchorLayout layout;
+        std::unique_ptr<SourceFeed[]> liveFeed;
+        size_t nextLiveSource = 0; // worker only
+        std::vector<MotionExteriorField> exteriorFields;
+        std::array<std::array<std::unique_ptr<MotionStateKey>, kMaxStateKeys>, extra> keys;
+        std::array<std::array<float, kMaxStateKeys - 1>, extra> keyCorrelation{};
+        std::array<std::array<float, kMaxStateKeys>, extra> anchorCorrelation{};
+        std::array<std::vector<std::array<float, 2>>, extra> keyGains;
+        std::vector<std::array<float, 2>> gains;
+        size_t bytes = 0;
+        std::array<int, 2> pair{{0, 0}};
+        Vec3 lastListener{};
+        MotionAnchorLayout::Sample target;
+        float position = -1.f;
+        float handoverPose = -1.f; // a bounded handover holds one listener photo per generation
+    };
+    struct MotionStateSet {
+        std::shared_ptr<const World> world;
+        std::array<std::unique_ptr<MotionStateKey>, kMaxStateKeys> keys;
+        std::array<size_t, kMaxStateKeys> keyBytes{};
+        std::unique_ptr<MotionAnchorBank> anchors;
+        bool anchorsLimited = false;
+        std::array<float, kMaxStateKeys - 1> correlation{{1.f, 1.f}};
+        std::vector<MotionSourcePower> basePower;
+        unsigned ready = 1;
+        unsigned alternate = 0;
+        size_t bytes = sizeof(MotionStateSet);
+        int partitions = 0;
+
+        // The axis pair is latched for the whole FFT block, including preslices.
+        StateWeights weights;
+        std::array<int, 2> pair{{0, 0}};
+        std::vector<std::array<float, 2>> blockGains;
+        double heldX = -1.;
+        uint64_t heldSince = 0;
+    };
+    static_assert(std::atomic<MotionStateSet*>::is_always_lock_free, "Motion state publication must be lock-free");
+    std::unique_ptr<MotionStateSet> motionStateSets[2]; // worker ownership, published with motionPending
+    std::atomic<MotionStateSet*> pendingMotionState{nullptr};
+    MotionStateSet* audioMotionStates[2]{};
+    std::array<uint64_t, 3> rejectedMotionState{}; // worker only
+    const char* motionStateFailure = ""; // worker only, for rejectedMotionState
+    bool motionAnchorBudgetRejected = false;
+    std::atomic<int> releasedMotionState{-1};
+    int motionStateDrain = -1; // audio only
+    bool leaveMotionState = false;
     std::vector<float> motionDrive, motionDriveSum, motionFeedScratch;
     std::shared_ptr<const MotionGrid> workerGrid;
     uint64_t workerGridScene = 0, workerGridQuality = 0;
@@ -789,6 +1014,10 @@ struct Engine::Impl {
         : sc(scene), cfg(c_), S((int)scene.sources.size()), R((int)scene.receivers.size()), sr(scene.sr),
           c(speedOfSound(scene.tempC)), fft(c_.tailBlock * 2),
           bakeObjectRevision((size_t)scene.sources.size() + 1) {
+        if (!scene.stateAxes.empty()) {
+            const auto state = validateSceneStates(scene);
+            if (!state.ok) throw SceneStateError(state.reasonCode, state.message);
+        }
         if (const char* pe = std::getenv("VERB_P7_PROFILE")) p7Enabled = (std::atoi(pe) != 0);
         if (cfg.erOrder < 1 || cfg.erOrder > 4) throw std::runtime_error("erOrder must be 1..4");
         if (cfg.groups < 1 || cfg.groups > EngineConfig::maxGroups)
@@ -824,13 +1053,17 @@ struct Engine::Impl {
         roomTailLength = sc.length;
         if (cfg.tailBlock % cfg.ctrlInterval) throw std::runtime_error("tailBlock must be a multiple of ctrlInterval");
         maxWalls = cfg.erOrder <= 1 ? 128 : cfg.erOrder == 2 ? 64 : cfg.erOrder == 3 ? 24 : 12;
-        diffractionScratch.prepare((size_t)maxWalls);
         quickScratch.prepareNodes((size_t)maxWalls);
         diffBudget = cfg.diffractionUnits > 0 ? cfg.diffractionUnits : kDefaultDiffractionUnits;
         dstats.budget = diffBudget;
+        earlySoftLimit = diffBudget / 8;
         if ((int)scene.walls.size() > maxWalls) throw std::runtime_error("too many walls for this reflection order (max " + std::to_string(maxWalls) + ")");
         B = cfg.tailBlock;
+        stateBlockGains.resize((size_t)B);
+        stateLegacyOutput.resize((size_t)B);
         latest = std::make_shared<World>(sc, maxWalls, cfg.absorptionScale,scene.length);
+        stateAxisPresent.store(sceneHasStates(sc), std::memory_order_relaxed);
+        stateBakePaused.store(latest->pauseBake, std::memory_order_relaxed);
         analysisScene = std::shared_ptr<const Scene>(latest, &latest->sc);
         latest->serial = ++serialCounter;
         worlds.push_back(latest);
@@ -960,6 +1193,7 @@ struct Engine::Impl {
         ringMask = frames - 1;
         // tail
         shared = cfg.sharedTail;
+        ambisonicReceivers = hasAmbisonicMotionReceivers();
         size_t N = (size_t)std::ceil(sc.length * sr);
         if (N <= (size_t)B * 2) throw std::runtime_error("scene length too short for the tail block size");
         const int initialP = cfg.motionTail ? 0 : (int)((N - 1) / B);
@@ -1016,6 +1250,8 @@ struct Engine::Impl {
             lateGbuf[0].assign((size_t)R * S * 8, 0.f);
             lateGbuf[1].assign((size_t)R * S * 8, 0.f);
             lateGuse.assign((size_t)R * S * 8, 0.f);
+            stateFeedRamp.resize(lateGuse.size());
+            stateFeedDelta.resize(lateGuse.size());
             lateGlocal.assign((size_t)R * S * 8, 0.f);
             lateGjump0.assign((size_t)R * S * 8, 0.f);
             glide0.assign((size_t)R * S * 8, 0.f);
@@ -1041,7 +1277,7 @@ struct Engine::Impl {
         if (shared) {
             motionDrive.resize((size_t)S);
             motionDriveSum.resize((size_t)S);
-            motionFeedScratch.resize((size_t)cfg.ctrlInterval * 2);
+            motionFeedScratch.resize((size_t)cfg.ctrlInterval * 3);
         }
         bakeObjectTouched.assign((size_t)S + 1, 0);
         bakeAudioSourceValid.assign((size_t)S, 0);
@@ -1089,10 +1325,7 @@ struct Engine::Impl {
         spAimRollCache.assign((size_t)S, 0.0);
         spDirCache.assign((size_t)S, nullptr);
         spPnowCache.assign((size_t)S, Vec3{});
-        diffMemo.assign((size_t)S * (size_t)RM * 2, DiffMemo{});
-        softStride=maxWalls+2+kMaxPlates;
-        softMemo.resize((size_t)S*RM*softStride*4);
-        ampMemo.resize((size_t)S*RM*softStride);
+        baseEarlySolve.prepare((size_t)S * RM, maxWalls + 2 + kMaxPlates, maxWalls);
         pathPeakGain.resize((size_t)S*RM);
         for(int source=0;source<S;++source)for(int receiver=0;receiver<RM;++receiver)pathPeakGain[(size_t)source*RM+receiver]=std::pow(10.,(sc.sources[source].gainDb+sc.receivers[(size_t)(receiver/M)].gainDb)/20.);
         // order 1: at most direct + one reflection per surface, doubled for the fading copies of moving paths
@@ -1133,7 +1366,7 @@ struct Engine::Impl {
         warmingSoft=true;
         for(int source=0;source<S;++source){buildImages(srcs[source]->t.pos);for(int receiver=0;receiver<initRM;++receiver){if(G().separatedShell(srcs[source]->t.pos,rcvAbs[receiver].pos,false))continue;for(size_t idx=1;idx<nodes.size();++idx)if(nodes[idx].order==1){Found f;validate((int)idx,*srcs[source],rcvAbs[receiver],srcs[source]->t,f,source,receiver);}}}
         warmingSoft=false;
-        softSpent=0;softEvals=softHits=0;softProfile={};softCursor=0;softDeferred=false;
+        earlySolve->spent=0;softEvals=softHits=0;softProfile={};earlySolve->cursor=0;earlySolve->deferred=false;
         if (!sc.portals.empty()) setPortalsImpl(sc.portals);  // offline export / a fresh engine starts with its portals active
         cfg.cancelled = {};
         lastLegacy = std::chrono::steady_clock::now();
@@ -1227,27 +1460,33 @@ struct Engine::Impl {
         const unsigned target=std::clamp(std::max(defaultPoolWorkers(hw),needed),1u,available);
         if(!bakePool||(target>bakePoolCount&&bakeActiveEmpty()&&bakePool.use_count()==1)){bakePoolCount=target;std::atomic_store(&bakePool,std::make_shared<BakePool>(bakePoolCount));}
     }
-    template<class F> void rebuildFor(size_t n,F fn){
-        if(rebuildWidth()>1&&n>1){ensureRebuildPool(rebuildWidth());bakePool->parallelFor(n,rebuildWidth(),fn);}
+    template<class F> void rebuildFor(size_t n,F fn,unsigned maxWidth = std::numeric_limits<unsigned>::max()){
+        const unsigned width = std::min(rebuildWidth(), maxWidth);
+        if(width>1&&n>1){ensureRebuildPool(width);bakePool->parallelFor(n,width,fn);}
         else for(size_t i=0;i<n;++i)fn(i);
     }
-    TailExecution tailExecution(const std::function<bool()>& cancel){
-        const unsigned width=rebuildWidth();
+    TailExecution tailExecution(const std::function<bool()>& cancel,unsigned maxWidth = std::numeric_limits<unsigned>::max()){
+        const unsigned width=std::min(rebuildWidth(), maxWidth);
         if(width>1)ensureRebuildPool(width);
         return {width>1?bakePool.get():nullptr,width,cancel};
     }
 
-    void buildTail(int s, const Scene& scn, const Transducer& st, const std::vector<Transducer>& rc, int slotIdx, uint64_t sceneRevision, const std::function<bool()>& extraCancel = {}, bool cancelOnPose = true, bool decayOnly = false, bool motionPhoto = false) {
+    void buildTail(int s, const Scene& scn, const Transducer& st, const std::vector<Transducer>& rc, int slotIdx, uint64_t sceneRevision, const std::function<bool()>& extraCancel = {}, bool cancelOnPose = true, bool decayOnly = false, bool motionPhoto = false, Slot* stateSlot = nullptr, size_t* stateBudget = nullptr, MotionEnvelope* photoEnergy = nullptr, const MotionPhoto* bound = nullptr) {
         const auto request = motionRequest.load(std::memory_order_acquire);
-        if (bool(request & 1) != motionPhoto) throw std::runtime_error("Tail mode changed");
-        bakePreempt.fetch_add(1);if(bakeRequested.load())bakeWaitReason=cancelOnPose&&extraCancel?7:5;
+        if (!stateSlot && bool(request & 1) != motionPhoto) throw std::runtime_error("Tail mode changed");
+        if (!stateSlot) {
+            bakePreempt.fetch_add(1);if(bakeRequested.load())bakeWaitReason=cancelOnPose&&extraCancel?7:5;
+        }
         TailConv& t = srcs[s]->tail;
         bool sparse = false;
         const auto rebuildPose=livePose();
         const auto cancelled = [&]{return !running || motionRequest.load(std::memory_order_relaxed)!=request || geomSerial.load()!=sceneRevision || traceQualitySerial.load(std::memory_order_acquire)!=workerTraceQuality || (!decayOnly && qualitySerial.load(std::memory_order_acquire)!=workerQuality) || (cfg.cancelled && cfg.cancelled()) || (extraCancel && extraCancel()) || (cancelOnPose && livePoseFar(rebuildPose,cfg.motionDeadbandM,cfg.motionDeadbandDeg));};
-        const auto execution=tailExecution(cancelled);
+        const auto execution = bound && bound->sampleLimit ? tailExecution(cancelled, 4u) : tailExecution(cancelled);
         TailHist h;
-        if (decayOnly && !srcHist[s].h.empty()) {
+        if (stateSlot) {
+            int used = 0;
+            h = traceTailAdaptive(scn, st, rc, cfg.erOrder, cfg.tailRays, rayLimit(cfg.tailRays), scn.seed+131*s, used, &sparse, cancelled, execution);
+        } else if (decayOnly && !srcHist[s].h.empty()) {
             h = srcHist[s];
             sparse = histSparse[s];
             const int curIdx = t.curAtomic.load(std::memory_order_acquire);
@@ -1298,26 +1537,53 @@ struct Engine::Impl {
             srcs[s]->lastQuality = workerQuality;
             srcs[s]->lastTraceQuality = workerTraceQuality;
         }
+        if (photoEnergy) {
+            for (int r = 0; r < R; ++r)
+                for (int b = 0; b < NB; ++b) {
+                    double sum[kBakeWinCount]{};
+                    const auto& bins = h.h[(size_t)r][(size_t)b];
+                    for (size_t k = 0; k < bins.size(); ++k) {
+                        const double tSec = ((double)k + .5) * h.binDur;
+                        int w = 0;
+                        while (w + 1 < kBakeWinCount && tSec >= kBakeWinEndSec[w]) ++w;
+                        sum[w] += bins[k];
+                    }
+                    for (int w = 0; w < kBakeWinCount; ++w)
+                        photoEnergy[r][w][b] = (float)sum[w];
+                }
+        }
         reshapeTailDecay(h, cfg.decayMultipliers);
-        shapedHist[s] = h;
-        updateAutoPoint(s,scn,st,rc,h);
-        publishAutoEnergy();
-        const size_t N = cfg.decayMultipliers == std::array<double,3>{{1,1,1}} ? (size_t)std::ceil(scn.length * sr) : (size_t)std::ceil(h.nBins*h.binDur*sr);
-        sourceSeconds[s] = N/sr;
-        renderedSeconds.store(*std::max_element(sourceSeconds.begin(),sourceSeconds.end()));
-        BandBuf buf(R);
+        if (!stateSlot) {
+            shapedHist[s] = h;
+            updateAutoPoint(s,scn,st,rc,h);
+            publishAutoEnergy();
+        }
+        size_t N = cfg.decayMultipliers == std::array<double,3>{{1,1,1}} ? (size_t)std::ceil(scn.length * sr) : (size_t)std::ceil(h.nBins*h.binDur*sr);
+        if (bound && bound->sampleLimit) N = std::min(N, bound->sampleLimit);
+        const int channels = bound ? bound->tailChannels(R) : R;
+        if (stateBudget) reserveStateSpectra(*stateBudget, N, (size_t)R);
+        if (!stateSlot) {
+            sourceSeconds[s] = N/sr;
+            renderedSeconds.store(*std::max_element(sourceSeconds.begin(),sourceSeconds.end()));
+        }
+        BandBuf buf(channels);
         for (auto& r : buf)
             for (auto& b : r) b.assign(N, 0.0);
         addTailNoise(scn, h, scn.seed, buf, execution);
         auto ir = combineBands(buf, sr, execution);
         fadeTailEnd(ir, N, sr);
-        Slot& sl = t.slot[slotIdx];
-        std::lock_guard<std::mutex> snapshotLock(irSnapshotMx);
+        Slot& sl = stateSlot ? *stateSlot : t.slot[slotIdx];
+        std::unique_lock<std::mutex> snapshotLock(irSnapshotMx, std::defer_lock);
+        if (!stateSlot) snapshotLock.lock();
         sl.samples=N;
         sl.revision = workerQuality; sl.sceneRevision = sceneRevision;
         sl.partitions = std::min(t.P, (int)((N-1)/B));
         sl.re.resize((size_t)R*sl.partitions*t.bins); sl.im.resize(sl.re.size());
-        const size_t count=(size_t)R*sl.partitions;
+        const size_t count=(size_t)channels*sl.partitions;
+        if (channels < R) {
+            std::fill(sl.re.begin() + count * t.bins, sl.re.end(), 0.f);
+            std::fill(sl.im.begin() + count * t.bins, sl.im.end(), 0.f);
+        }
         const size_t chunks=count<64?1:std::min<size_t>(count,rebuildWidth());
         rebuildFor(chunks,[&](size_t chunk){
             FFTf wf(2*B);std::vector<cf> tmp(2*B);
@@ -1333,6 +1599,7 @@ struct Engine::Impl {
             }
         });
         if(cancelled())throw std::runtime_error("Tail rebuild cancelled");
+        if (stateSlot) return;
         sourcePhysicalSeconds[s]=scn.length;
         publishSourceDiagnostics();
         ++refreshCount;
@@ -1444,22 +1711,27 @@ struct Engine::Impl {
     // whose pose differs from the one its histogram was traced at (all of them when the listener moved) on copies, so a
     // cancelled re-trace changes nothing, and publishes a Transition (long crossfade, then the normalization handover)
     // instead of the short swap. The IR and gains it ends with are computed exactly as the constructor computes them.
-    bool sharedRebuild(bool initial, const std::vector<double>* settle = nullptr, const std::function<bool()>& settleCancel = {}, bool jumpRebuild = false, uint64_t jumpTag = 0, MotionPhoto* photo = nullptr) {
+    bool sharedRebuild(bool initial, const std::vector<double>* settle = nullptr, const std::function<bool()>& settleCancel = {}, bool jumpRebuild = false, uint64_t jumpTag = 0, MotionPhoto* photo = nullptr,
+                       StateKeyTail* stateKey = nullptr, const World* keyWorld = nullptr, size_t* stateBudget = nullptr,
+                       const std::vector<double>* statePose = nullptr) {
         const auto request = motionRequest.load(std::memory_order_acquire);
-        if (bool(request & 1) != (photo != nullptr)) return false;
-        bakePreempt.fetch_add(1);if(bakeRequested.load())bakeWaitReason=jumpRebuild?1:settle?7:2;
-        std::shared_ptr<World> wsnap;
-        {
+        if (!stateKey && bool(request & 1) != (photo != nullptr)) return false;
+        std::shared_ptr<World> snapshot;
+        if (!stateKey) {
+            bakePreempt.fetch_add(1);if(bakeRequested.load())bakeWaitReason=jumpRebuild?1:settle?7:2;
             std::lock_guard<std::mutex> lk(worldMx);
-            wsnap = latest;
+            snapshot = latest;
         }
+        const World* wsnap = stateKey ? keyWorld : snapshot.get();
+        const auto* fixedPose = statePose ? statePose : settle;
         if(!initial&&poseScaleReady.load(std::memory_order_acquire)!=wsnap->constructionPoseScale)return false;
         Scene scn = wsnap->sc;
         double lst[4];
         {
             double rawLst[4];
-            for (int i = 0; i < 4; ++i) rawLst[i] = settle ? (*settle)[(size_t)i] : params[S * 4 + i].load();
-            resolvePose4(wsnap->geo, wsnap->serial, workerLstHist, rawLst, lst);
+            for (int i = 0; i < 4; ++i) rawLst[i] = fixedPose ? (*fixedPose)[(size_t)i] : params[S * 4 + i].load();
+            SurfaceSideHist stateHist;
+            resolvePose4(wsnap->geo, wsnap->serial, stateKey ? stateHist : workerLstHist, rawLst, lst);
             if (photo) {
                 lst[0] = photo->listener.x; lst[1] = photo->listener.y; lst[2] = photo->listener.z;
                 lst[3] = wsnap->sc.hasListener ? wsnap->sc.listenerYaw : yaw0;
@@ -1476,8 +1748,9 @@ struct Engine::Impl {
                 continue;
             }
             double rawS[4], effS[4];
-            for (int i = 0; i < 4; ++i) rawS[i] = settle ? (*settle)[(size_t)(4 + 4 * s + i)] : params[s * 4 + i].load();
-            resolvePose4(wsnap->geo, wsnap->serial, workerSrcHist[(size_t)s], rawS, effS);
+            for (int i = 0; i < 4; ++i) rawS[i] = fixedPose ? (*fixedPose)[(size_t)(4 + 4 * s + i)] : params[s * 4 + i].load();
+            SurfaceSideHist stateHist;
+            resolvePose4(wsnap->geo, wsnap->serial, stateKey ? stateHist : workerSrcHist[(size_t)s], rawS, effS);
             for (int i = 0; i < 4; ++i) poses[(size_t)s][(size_t)i] = effS[i];
         }
         struct SharedBusyGuard {
@@ -1528,15 +1801,18 @@ struct Engine::Impl {
         const bool decayOnly = (!initial && !settle && !jumpRebuild && dirty.empty() && workerQuality != sLastQuality && !cachedFinalizedAvg.h.empty());
         if (dirty.empty() && !decayOnly) return false;
         const auto rebuildPose=livePose();
-        const bool cancelOnPose = !photo && ((settle != nullptr) || (!jumpRebuild && cfg.motionMode <= 0));
+        const bool cancelOnPose = !stateKey && !photo && ((settle != nullptr) || (!jumpRebuild && cfg.motionMode <= 0));
         const auto cancelled=[&]{return !running||motionRequest.load(std::memory_order_relaxed)!=request||geomSerial.load()!=wsnap->serial||traceQualitySerial.load(std::memory_order_acquire)!=workerTraceQuality||(!decayOnly&&qualitySerial.load(std::memory_order_acquire)!=workerQuality)||(cfg.cancelled&&cfg.cancelled())||(settleCancel&&settleCancel())||(cancelOnPose&&livePoseFar(rebuildPose,cfg.motionDeadbandM,cfg.motionDeadbandDeg));};
-        const auto execution=tailExecution(cancelled);
-        busyGuard.arm();
+        // Give the audio callback cache and core headroom during a bounded multi-photo build.
+        const unsigned maxWidth = photo && photo->sampleLimit ? 4u : std::numeric_limits<unsigned>::max();
+        const auto execution=tailExecution(cancelled,maxWidth);
+        if (!stateKey) busyGuard.arm();
         // Settle and jump re-traces work on copies and commit only when complete.
-        const bool useCopies = (settle != nullptr) || jumpRebuild;
+        const bool useCopies = (settle != nullptr) || jumpRebuild || stateKey;
         std::vector<TailHist> work;
         std::vector<int> workRays;
-        if (useCopies) { work = srcHist; workRays = histRays; }
+        if (stateKey) { work.resize((size_t)S); workRays.resize((size_t)S); }
+        else if (useCopies) { work = srcHist; workRays = histRays; }
         std::vector<TailHist>& hist = useCopies ? work : srcHist;
         std::vector<int>& hRays = useCopies ? workRays : histRays;
         TailHist avg;
@@ -1562,7 +1838,7 @@ struct Engine::Impl {
                 for (int i = 0; i < 4; ++i) srcs[(size_t)s]->lastPose[i] = poses[(size_t)s][(size_t)i];
             };
             if(durationChanged){dirty.clear();for(int s=0;s<S;++s)dirty.push_back(s);}
-            rebuildFor(dirty.size(),[&](size_t i){traceSource(dirty[i],rays);});
+            rebuildFor(dirty.size(),[&](size_t i){traceSource(dirty[i],rays);},maxWidth);
             const size_t nBins = hist[0].nBins;
             int targetRays = rays;
             for (;;) {
@@ -1592,7 +1868,7 @@ struct Engine::Impl {
                     if (useCopies && std::find(dirty.begin(), dirty.end(), s) == dirty.end()) dirty.push_back(s);
                     refine.push_back(s);
                 }
-                rebuildFor(refine.size(),[&](size_t i){traceSource(refine[i],targetRays);});
+                rebuildFor(refine.size(),[&](size_t i){traceSource(refine[i],targetRays);},maxWidth);
             }
             for (int count : hRays) usedRays += count;
             if (!useCopies) {
@@ -1602,7 +1878,7 @@ struct Engine::Impl {
                 cachedSparse = sparse;
             }
         }
-        publishDiagnostics(avg, usedRays, S * rayLimit(rays), sparse);
+        if (!stateKey) publishDiagnostics(avg, usedRays, S * rayLimit(rays), sparse);
         // Normalize against the finalized IR, preserving each source's measured
         // band energy even when extrapolation changes the common envelope area.
         for (int r = 0; r < R; ++r)
@@ -1611,14 +1887,23 @@ struct Engine::Impl {
                 for (double v : avg.h[(size_t)r][(size_t)b]) e += v;
                 Eavg[(size_t)r * NB + b] = e;
             }
+        if (photo && photo->zonedFeed) {
+            photo->zonedRays = hRays.front();
+            for (int r = 0; r < R; ++r)
+                for (int b = 0; b < NB; ++b) {
+                    const double energy = Eavg[(size_t)r * NB + b];
+                    photo->zonedFeedNorm[(size_t)r][b] = energy > 0. ? (float)(1. / std::sqrt(energy)) : 0.f;
+                }
+        }
         const int inactive = 1 - lateGcur.load();
         auto& bakeRef=bakeRefPoseBuffers[(size_t)inactive];
-        if (!photo) {
+        if (!photo && !stateKey) {
             bakeRef.resize((size_t)(S+1)*4);for(int k=0;k<4;++k)bakeRef[(size_t)k]=lst[k];for(int s=0;s<S;++s)for(int k=0;k<4;++k)bakeRef[(size_t)(4+4*s+k)]=poses[(size_t)s][(size_t)k];if(initial)bakeAudioRefPose=bakeRef;
             bakeNormBuffers[(size_t)inactive]=Eavg;
             if(initial)bakeAudioNorm=Eavg;
         }
-        std::lock_guard<std::mutex> snapshotLock(irSnapshotMx);
+        std::unique_lock<std::mutex> snapshotLock(irSnapshotMx, std::defer_lock);
+        if (!stateKey) snapshotLock.lock();
         std::vector<float> G((size_t)R * S * 8, 0.f);
         for (int r = 0; r < R; ++r)
             for (int s = 0; s < S; ++s)
@@ -1630,10 +1915,13 @@ struct Engine::Impl {
         // against a boosted tail would cancel its onset-preserving decay change.
         const TailHist unshapedAvg = avg;
         reshapeTailDecay(avg, cfg.decayMultipliers);
-        const size_t N = cfg.decayMultipliers == std::array<double,3>{{1,1,1}} ? (size_t)std::ceil(scn.length * sr) : (size_t)std::ceil(avg.nBins*avg.binDur*sr);
-        renderedSeconds.store(N/sr);
+        size_t N = cfg.decayMultipliers == std::array<double,3>{{1,1,1}} ? (size_t)std::ceil(scn.length * sr) : (size_t)std::ceil(avg.nBins*avg.binDur*sr);
+        if (photo && photo->sampleLimit) N = std::min(N, photo->sampleLimit);
+        const int tailChannels = photo ? photo->tailChannels(R) : R;
+        if (stateBudget) reserveMotionSpectra(*stateBudget, N, stateKey && photo, tailChannels);
+        if (!stateKey) renderedSeconds.store(N/sr);
         // common IRs
-        BandBuf buf((size_t)R);
+        BandBuf buf((size_t)tailChannels);
         for (auto& r : buf)
             for (auto& b : r) b.assign(N, 0.0);
         addTailNoise(scn, avg, scn.seed, buf, execution);
@@ -1649,12 +1937,20 @@ struct Engine::Impl {
         }
         auto ir = combineBands(buf, sr, execution);
         fadeTailEnd(ir, N, sr);
-        auto writeSlot = [&](TailConv& t, Slot& sl, const std::vector<float>& x) {
-            FFTf wf(2*B);std::vector<cf> tmp(2*B);
-            sl.samples=N;
+        const int bins = (B + 1 + 15) & ~15;
+        auto writeSlot = [&](Slot& sl, size_t receiver) {
+            sl.samples = receiver < (size_t)tailChannels ? N : 0;
             sl.revision = workerQuality; sl.sceneRevision = wsnap->serial;
-            sl.partitions = std::min(t.P, (int)((N-1)/B));
-            sl.re.resize((size_t)sl.partitions*t.bins); sl.im.resize(sl.re.size());
+            if (!sl.samples) {
+                std::vector<float>().swap(sl.re);
+                std::vector<float>().swap(sl.im);
+                sl.partitions = 0;
+                return;
+            }
+            const auto& x = ir[receiver];
+            FFTf wf(2*B);std::vector<cf> tmp(2*B);
+            sl.partitions = std::min(tailPartitionsMax, (int)((N-1)/B));
+            sl.re.resize((size_t)sl.partitions*bins); sl.im.resize(sl.re.size());
             for (int k = 0; k < sl.partitions; ++k) {
                 if(cancelled())throw std::runtime_error("Tail rebuild cancelled");
                 for (int i = 0; i < 2 * B; ++i) tmp[(size_t)i] = {0, 0};
@@ -1663,11 +1959,22 @@ struct Engine::Impl {
                     if (idx < N) tmp[(size_t)i].re = x[idx];
                 }
                 wf.run(tmp.data(), false);
-                const size_t o = (size_t)k * t.bins;
+                const size_t o = (size_t)k * bins;
                 for (int b = 0; b <= B; ++b) { sl.re[o + (size_t)b] = tmp[(size_t)b].re; sl.im[o + (size_t)b] = tmp[(size_t)b].im; }
-                for (int b = B + 1; b < t.bins; ++b) { sl.re[o + (size_t)b] = 0.f; sl.im[o + (size_t)b] = 0.f; }
+                for (int b = B + 1; b < bins; ++b) { sl.re[o + (size_t)b] = 0.f; sl.im[o + (size_t)b] = 0.f; }
             }
         };
+        if (stateKey) {
+            auto write = [&](size_t r) { writeSlot(stateKey->slots[r], r); };
+            if (N >= 65536) rebuildFor((size_t)R, write, maxWidth);
+            else for (int r = 0; r < R; ++r) write((size_t)r);
+            if (cancelled()) throw std::runtime_error("State key superseded");
+            if (photo) {
+                photo->feed = std::move(G);
+                storeSharedMotionWindows(*photo, hist);
+            } else stateKey->gain = std::move(G);
+            return true;
+        }
         const uint64_t epoch = ++epochCounter;
         std::vector<int> wslot((size_t)R);
         const int ts = transState.load(std::memory_order_acquire);
@@ -1681,7 +1988,7 @@ struct Engine::Impl {
                 trans.slotX[(size_t)r] = (cur + 1) % 3;
                 trans.slotH[(size_t)r] = (cur + 2) % 3;
                 const int fresh = trans.slotH[(size_t)r];
-                writeSlot(t, t.slot[fresh], ir[(size_t)r]);
+                writeSlot(t.slot[fresh], receiver);
                 for (int row = r; row < groupRows; row += R) {
                     auto& conv = *sconv[(size_t)row];
                     if (row >= R) conv.slot[fresh].shareImpulse(t.slot[fresh]);
@@ -1693,11 +2000,11 @@ struct Engine::Impl {
                 return;
             }
             wslot[(size_t)r] = w;
-            writeSlot(t, t.slot[w], ir[(size_t)r]);
+            writeSlot(t.slot[w], receiver);
             for (int row = r + R; row < groupRows; row += R)
                 sconv[(size_t)row]->slot[w].shareImpulse(t.slot[w]);
         };
-        if (N >= 65536) rebuildFor((size_t)R, finishSlot);
+        if (N >= 65536) rebuildFor((size_t)R, finishSlot, maxWidth);
         else for (size_t receiver = 0; receiver < (size_t)R; ++receiver) finishSlot(receiver);
         if(cancelled()){
             renderedSeconds.store(sconv.front()->slot[sconv.front()->curAtomic.load()].samples/sr);
@@ -1794,7 +2101,7 @@ struct Engine::Impl {
             }
             publishAutoEnergy();
         }
-        if(settle||jumpRebuild)publishTailLength(wsnap,scn.length);
+        if(settle||jumpRebuild)publishTailLength(snapshot,scn.length);
         sharedBusy.store(false,std::memory_order_release);
         ++refreshCount;
         return true;
@@ -1969,6 +2276,375 @@ struct Engine::Impl {
 #include "motion_worker.inc"
 #include "motion_audio.inc"
 
+    bool stateBankCurrent(const StateBank& bank) const noexcept {
+        return bank.matches(geomSerial.load(std::memory_order_acquire),
+                            qualitySerial.load(std::memory_order_acquire),
+                            motionRequest.load(std::memory_order_acquire));
+    }
+
+    size_t stateSpectrumBytes(size_t samples, size_t rows) const noexcept {
+        samples = std::max(size_t{1}, samples);
+        const size_t parts = std::min((size_t)tailPartitionsMax, (samples - 1) / (size_t)B);
+        const size_t bins = (size_t)((B + 1 + 15) & ~15);
+        return rows * parts * bins * 2 * sizeof(float);
+    }
+
+    void reserveStateSpectra(size_t& remaining, size_t samples, size_t rows) const {
+        const size_t bytes = stateSpectrumBytes(samples, rows);
+        if (bytes > remaining) throw StateMemoryBudgetExceeded{};
+        remaining -= bytes;
+    }
+
+    bool buildStateKey(StateBank& bank, int index, const std::function<bool()>& cancelled) {
+        const auto& base = *bank.world;
+        const auto& rawPose = bank.pose;
+        const auto& axis = base.lengthProbe.stateAxes.front();
+        if (axis.keys[(size_t)index].overrides.empty()) return true;
+        Scene authored = buildStateKeyScene(base.lengthProbe, axis.id, axis.keys[(size_t)index].index);
+        const double minimum = authored.length;
+        const size_t voices = (size_t)(shared ? R : S);
+        const size_t overhead = voices * sizeof(Slot) + (shared ? (size_t)R * S * 8 * sizeof(float) : 0u);
+        const size_t used = bank.bytes + bank.earlyBytes;
+        if (used + overhead > bank.memoryLimit) return false;
+        const size_t remaining = bank.memoryLimit - used - overhead;
+        const size_t rows = (size_t)R * (shared ? 1u : (size_t)S);
+        if (stateSpectrumBytes((size_t)std::ceil(std::clamp(minimum, .2, 20.) * sr), rows) > remaining) return false;
+        authored.length = cachedTailSeconds(authored, cfg.erOrder, base.tailAbsorption, cancelled, tailExecution(cancelled));
+        World keyWorld(authored, maxWalls, base.tailAbsorption, minimum);
+        keyWorld.serial = base.serial;
+        keyWorld.constructionPoseScale = base.constructionPoseScale;
+
+        double lst[4];
+        SurfaceSideHist lstHist;
+        resolvePose4(keyWorld.geo, base.serial, lstHist, rawPose.data(), lst);
+        std::vector<Transducer> receivers;
+        resolvedReceivers(keyWorld.geo, lst, receivers, !shared);
+        std::vector<std::array<double, 4>> poses((size_t)S);
+        const Vec3 listener = authored.hasListener ? authored.listenerPos : l0;
+        bool probeMoved = lst[0] != listener.x || lst[1] != listener.y || lst[2] != listener.z || lst[3] != authored.listenerYaw;
+        for (int r = 0; r < R; ++r) {
+            const Vec3 delta = receivers[(size_t)r].pos - authored.receivers[(size_t)r].pos;
+            probeMoved |= norm(delta) > 1e-6;
+        }
+        for (int s = 0; s < S; ++s) {
+            SurfaceSideHist hist;
+            auto& pose = poses[(size_t)s];
+            resolvePose4(keyWorld.geo, base.serial, hist, &rawPose[(size_t)4 * (s + 1)], pose.data());
+            const auto& t = authored.sources[(size_t)s];
+            probeMoved |= pose[0] != t.pos.x || pose[1] != t.pos.y || pose[2] != t.pos.z || pose[3] != t.azimuthDeg;
+        }
+        if (probeMoved)
+            keyWorld.sc.length = settledTailLength(keyWorld, lst, receivers, cancelled, &poses);
+        if (stateSpectrumBytes((size_t)std::ceil(keyWorld.sc.length * sr), rows) > remaining) return false;
+
+        StateKeyTail key;
+        key.slots.resize(voices);
+        size_t budget = remaining;
+        if (shared) {
+            if (!sharedRebuild(true, nullptr, cancelled, false, 0, nullptr, &key, &keyWorld, &budget, &rawPose))
+                throw std::runtime_error("State key superseded");
+        } else {
+            for (int s = 0; s < S; ++s) {
+                const auto& p = poses[(size_t)s];
+                auto source = currentSource(s);
+                source.pos = {p[0], p[1], p[2]};
+                source.azimuthDeg = p[3];
+                buildTail(s, keyWorld.sc, source, receivers, 0, base.serial, cancelled, false, false, false, &key.slots[(size_t)s], &budget);
+            }
+        }
+        if (cancelled()) throw std::runtime_error("State key superseded");
+        size_t bytes = key.slots.capacity() * sizeof(Slot) + key.gain.capacity() * sizeof(float);
+        for (const auto& slot : key.slots) {
+            bytes += (slot.re.capacity() + slot.im.capacity()) * sizeof(float);
+            key.samples = std::max(key.samples, slot.samples);
+        }
+        if (bytes > bank.memoryLimit - used) return false;
+        bank.bytes += bytes;
+        bank.keys[(size_t)index] = std::move(key);
+        return true;
+    }
+
+#include "state_early_worker.inc"
+#include "state_worker.inc"
+
+    bool stateBaseReady(uint64_t scene, uint64_t quality, uint64_t motion) {
+        if (ackSerial.load(std::memory_order_acquire) != scene) return false;
+        // Motion publishes the base slot and its material/anchor bank together.
+        if (motion & 1)
+            return motionReadyRequest.load(std::memory_order_acquire) == motion
+                && motionReadyScene.load(std::memory_order_relaxed) == scene
+                && motionReadyQuality.load(std::memory_order_relaxed) == quality
+                && motionPending.load(std::memory_order_acquire) < 0;
+        const auto ready = [=](const TailConv& tail) {
+            return tail.pending.load(std::memory_order_acquire) < 0
+                && tail.publishedHandover.load(std::memory_order_acquire) < 0
+                && tail.appliedScene.load(std::memory_order_acquire) == scene
+                && tail.appliedRevision.load(std::memory_order_acquire) == quality;
+        };
+        if (shared) {
+            std::lock_guard<std::mutex> lock(irSnapshotMx);
+            if (transState.load(std::memory_order_acquire) != 0
+                || lateGseenPub.load(std::memory_order_acquire) != lateGserial.load(std::memory_order_acquire))
+                return false;
+            for (int r = 0; r < R; ++r) if (!ready(*sconv[(size_t)r])) return false;
+        } else {
+            for (const auto& s : srcs) if (!ready(s->tail)) return false;
+        }
+        return true;
+    }
+
+    void publishStateStatus(const World& world, StateTailPhase phase, const char* reason,
+                            unsigned ready, size_t bytes, bool poseUpdate = false,
+                            int motionAnchorCount = 0, bool motionAnchorsLimited = false,
+                            const MotionStateSet* motionSet = nullptr, size_t motionBase = 0) {
+        constexpr double mib = 1024. * 1024.;
+        StateTailStatus status;
+        status.phase = phase;
+        status.reasonCode = reason;
+        status.extraMemoryMB = (double)bytes / mib;
+        status.motionAnchorCount = motionAnchorCount;
+        status.motionAnchorsLimited = motionAnchorsLimited;
+        if (motionSet && motionSet->anchors) status.motionAnchorMemoryMB = motionSet->anchors->bytes / mib;
+        const auto& keys = world.sc.stateAxes.front().keys;
+        status.keyCount = (int)keys.size();
+        for (size_t i = 0; i < keys.size(); ++i) {
+            status.keys[i] = {keys[i].index, keys[i].pos, (ready & (1u << i)) != 0};
+            if (motionSet && motionSet->world->serial == world.serial)
+                status.keys[i].motionMemoryMB = (i == 0 ? motionBase : motionSet->keyBytes[i]) / mib;
+        }
+        std::lock_guard<std::mutex> lock(stateStatusMx);
+        const auto now = std::chrono::steady_clock::now();
+        if (stateStatusScene != world.serial || stateStatus.phase != phase || std::strcmp(stateStatus.reasonCode, reason) != 0) {
+            if (poseUpdate && !cfg.manualWorker && (stateStatusScene == world.serial
+                    || ((motionRequest.load(std::memory_order_relaxed) & 1) && stateStatus.keyCount > 0))
+                && now - statePhaseSince < std::chrono::milliseconds(250)) {
+                status.phase = stateStatus.phase;
+                status.reasonCode = stateStatus.reasonCode;
+            } else {
+                statePhaseSince = now;
+            }
+        }
+        stateStatus = status;
+        stateStatusScene = world.serial;
+    }
+
+    bool prepareStateTailKey(StateBank& bank, int index) {
+        const auto cancelled = [&] { return !running || !stateBankCurrent(bank); };
+        try {
+            if (buildStateKey(bank, index, cancelled)) {
+                publishStateKey(bank, index);
+                return true;
+            }
+        } catch (const StateMemoryBudgetExceeded&) {
+            return false;
+        } catch (const std::exception&) {
+            bank.buildFailed = !cancelled();
+        }
+        return false;
+    }
+
+    std::unique_ptr<StateBank> newStateBank(std::shared_ptr<const World> world, uint64_t quality, uint64_t motion) {
+        auto bank = std::make_unique<StateBank>();
+        bank->world = std::move(world);
+        bank->quality = quality;
+        bank->motion = motion;
+        bank->baseBuild = refreshCount.load(std::memory_order_acquire);
+        if (!(motion & 1)) {
+            bank->pose = livePose();
+            bank->bytes += bank->pose.capacity() * sizeof(double);
+        }
+        return bank;
+    }
+
+    bool prepareStateReplacement(StateBank& current, unsigned ready) {
+        auto next = newStateBank(current.world, current.quality, current.motion);
+        next->early = current.early;
+        next->earlyBytes = current.earlyBytes;
+        next->earlyMemoryLimited = current.earlyMemoryLimited;
+        next->earlyPrepared = true;
+        next->skipped = current.skipped;
+        next->buildFailed = current.buildFailed;
+        next->memoryLimit -= stateBankBytes(current) - current.earlyBytes;
+        const auto& axis = next->world->sc.stateAxes.front();
+        unsigned remaining = ready & ~1u;
+        while (remaining) {
+            const int key = selectStateWeights(axis, statePosition.load(std::memory_order_relaxed), remaining).selected;
+            if (!prepareStateTailKey(*next, key)) return false;
+            remaining &= ~(1u << key);
+        }
+        if (!stateBankCurrent(*next)) return false;
+        if (next->early) next->pendingEarly.store(next->early.get(), std::memory_order_relaxed);
+        stateBankReplacement = std::move(next);
+        pendingStateReplacement.store(stateBankReplacement.get(), std::memory_order_release);
+        return true;
+    }
+
+    void publishMotionStateStatus(const World& world, uint64_t quality, uint64_t motion, bool earlyLimited) {
+        const int active = motionPublished.load(std::memory_order_acquire);
+        const auto* set = active >= 0 ? motionStateSets[active].get() : nullptr;
+        const bool baseReady = stateBaseReady(world.serial, quality, motion);
+        const bool rejected = rejectedMotionState == std::array<uint64_t, 3>{{world.serial, quality, motion}};
+        const bool havePhoto = active >= 0 && motionPhotos[active].request == motion;
+        if (motionSceneStatesCpuLimited(world)) {
+            publishStateStatus(world, StateTailPhase::Unavailable, "motion-scene-states-cpu-limit-use-512-sample-buffer",
+                               havePhoto ? 1u : 0u, motionStateBytes(), true, havePhoto ? 1 : 0);
+            return;
+        }
+        unsigned ready = havePhoto ? 1u : 0u;
+        if (set && havePhoto) {
+            const auto& current = world.sc.stateAxes.front().keys;
+            const auto& previous = set->world->sc.stateAxes.front().keys;
+            for (size_t k = 1; k < current.size(); ++k)
+                for (size_t j = 1; j < previous.size(); ++j)
+                    if (current[k].index == previous[j].index && (set->ready & (1u << j))) ready |= 1u << k;
+        }
+        const bool anchorLimited = (set && havePhoto && set->anchorsLimited) || (rejected && motionAnchorBudgetRejected);
+        const bool boundedPhoto = set && havePhoto && motionPhotos[active].sampleLimit;
+        const bool budgetLimited = earlyLimited || (baseReady && anchorLimited && (!boundedPhoto || world.exteriorMotionDoor()));
+        const bool topologyLimited = baseReady && world.motionDoorTopologyReason;
+        const auto phase = rejected || budgetLimited || topologyLimited ? StateTailPhase::Unavailable : baseReady ? StateTailPhase::Ready
+            : havePhoto || motionReadyRequest.load(std::memory_order_acquire) != 0 ? StateTailPhase::Stale : StateTailPhase::Preparing;
+        const bool firstOrderTail = boundedPhoto && motionPhotos[active].channelLimit != 0;
+        const char* profileReason = firstOrderTail
+            ? (anchorLimited ? "motion-ambix-first-order-short-tail-single-anchor" : "motion-ambix-first-order-short-tail")
+            : ambisonicReceivers ? (anchorLimited ? "motion-ambix-short-tail-single-anchor" : "motion-ambix-short-tail")
+            : (anchorLimited ? "motion-stereo-short-tail-single-anchor" : "motion-stereo-short-tail");
+        const char* reason = rejected ? motionStateFailure : budgetLimited ? "state-memory-budget"
+            : topologyLimited ? world.motionDoorTopologyReason
+            : phase == StateTailPhase::Stale ? "state-rebuilding" : phase == StateTailPhase::Ready && boundedPhoto ? profileReason : "";
+        const int anchors = !havePhoto ? 0 : set && set->anchors ? set->anchors->layout.poseCount : 1;
+        publishStateStatus(world, phase, reason, ready,
+                           motionStateBytes() + (stateBankOwner ? stateBankBytes(*stateBankOwner) : 0u),
+                           true, anchors, anchorLimited || topologyLimited, havePhoto ? set : nullptr,
+                           havePhoto && set && set->alternate ? motionBaseBytes(motionPhotos[active]) : 0u);
+    }
+
+    void updatePreparedStateBank(StateBank& bank, unsigned ready, unsigned all) {
+        if (bank.motion & 1) {
+            publishMotionStateStatus(*bank.world, bank.quality, bank.motion, bank.earlyMemoryLimited);
+            return;
+        }
+        const auto baseBuild = refreshCount.load(std::memory_order_acquire);
+        const bool changed = bank.world->pauseBake && baseBuild != bank.baseBuild;
+        if (changed && !stateBankReplacement && baseBuild != stateRejectedBuild
+            && stateBaseReady(bank.world->serial, bank.quality, bank.motion)) {
+            if (!prepareStateReplacement(bank, ready)) stateRejectedBuild = baseBuild;
+        }
+        if (!stateBankCurrent(bank)) return;
+        if (!stateBankReplacement && !changed) updateStateCollapse(bank);
+        const bool outside = changed || (bank.world->pauseBake
+            && livePoseFar(bank.pose, cfg.motionDeadbandM, cfg.motionDeadbandDeg));
+        const auto now = std::chrono::steady_clock::now();
+        if (outside) statePoseLastOutside = now;
+        const bool updating = outside || (!cfg.manualWorker && now - statePoseLastOutside < std::chrono::milliseconds(250));
+        const bool limited = bank.earlyMemoryLimited || ready != all || (changed && baseBuild == stateRejectedBuild);
+        const auto phase = limited ? StateTailPhase::Unavailable : updating ? StateTailPhase::Stale : StateTailPhase::Ready;
+        const char* reason = limited ? (bank.buildFailed ? "state-build-failed" : "state-memory-budget")
+            : updating ? "state-rebuilding" : "";
+        const size_t extra = stateBankReplacement ? stateBankBytes(*stateBankReplacement) - bank.earlyBytes : 0u;
+        publishStateStatus(*bank.world, phase, reason, ready, stateBankBytes(bank) + extra, true);
+    }
+
+    void stateWorkerStep() {
+        if (!stateBankOwner && !stateAxisPresent.load(std::memory_order_acquire)) return;
+        // If audio retired the replacement right after its fade, the retire
+        // acknowledgement observes the earlier swap acknowledgement as well.
+        auto* retired = retiredStateBank.exchange(nullptr, std::memory_order_acq_rel);
+        if (swappedStateBank.exchange(nullptr, std::memory_order_acq_rel)) {
+            stateBankOwner = std::move(stateBankReplacement);
+            stateBankOwner->memoryLimit = kStateBankMemoryBudget;
+        }
+        if (retired) stateBankOwner.reset();
+        const bool stale = stateBankOwner && !stateBankCurrent(*stateBankOwner);
+        if ((!stateBankOwner || stale) && pendingStateReplacement.exchange(nullptr, std::memory_order_acq_rel))
+            stateBankReplacement.reset();
+        if (stale && pendingStateBank.exchange(nullptr, std::memory_order_acq_rel)) stateBankOwner.reset();
+        if (stateBankOwner && !stale) {
+            auto& bank = *stateBankOwner;
+            if (!reclaimDisabledEarly(bank)) return;
+            const unsigned all = (1u << bank.world->sc.stateAxes.front().keys.size()) - 1;
+            const unsigned ready = bank.ready.load(std::memory_order_relaxed);
+            if ((ready | bank.skipped) == all) {
+                updatePreparedStateBank(bank, ready, all);
+                return;
+            }
+        }
+        std::shared_ptr<World> world;
+        { std::lock_guard<std::mutex> lock(worldMx); world = latest; }
+        if (world->sc.stateAxes.empty()) return;
+        const auto quality = qualitySerial.load(std::memory_order_acquire);
+        const auto motion = motionRequest.load(std::memory_order_acquire);
+        const bool fixedTail = (motion & 1) != 0;
+        // A new live bundle acknowledges its authored world at construction.
+        // Physics must anchor to the first host pose, including listener yaw.
+        if (!fixedTail && cfg.tailThread && !cfg.manualWorker
+            && streamPos.load(std::memory_order_acquire) == 0) return;
+        const bool baseReady = stateBaseReady(world->serial, quality, motion);
+        const bool canPrepare = fixedTail ? ackSerial.load(std::memory_order_acquire) == world->serial : baseReady;
+        if (!canPrepare || (stale && stateBankOwner)) {
+            if (fixedTail) publishMotionStateStatus(*world, quality, motion, false);
+            else publishStateStatus(*world, stale ? StateTailPhase::Stale : StateTailPhase::Preparing,
+                                    stale ? "state-rebuilding" : "", baseReady ? 1u : 0u, stateBankOwner ? stateBankBytes(*stateBankOwner) : 0);
+            return;
+        }
+        if (!stateBankOwner) {
+            stateRejectedBuild = -1;
+            statePoseLastOutside = {};
+            stateBankOwner = newStateBank(world, quality, motion);
+            pendingStateBank.store(stateBankOwner.get(), std::memory_order_release);
+        }
+        auto& bank = *stateBankOwner;
+        const bool cpuLimited = fixedTail && motionSceneStatesCpuLimited(*world);
+        if (!bank.earlyPrepared) {
+            bank.earlyPrepared = true;
+            if (fixedTail) bank.memoryLimit -= std::min(bank.memoryLimit, motionStateBytes());
+            try { if (!cpuLimited) prepareStateEarly(bank); }
+            catch (const std::bad_alloc&) { disableStateEarly(bank); }
+        }
+        const auto& axis = world->sc.stateAxes.front();
+        const unsigned all = (1u << axis.keys.size()) - 1;
+        if (fixedTail) {
+            // Early geometry follows the new world while the old photos drain.
+            if (cpuLimited) bank.skipped = all & ~1u;
+            bank.ready.store(cpuLimited ? 1u : all, std::memory_order_release);
+            publishMotionStateStatus(*world, quality, motion, bank.earlyMemoryLimited);
+            return;
+        }
+        unsigned ready = bank.ready.load(std::memory_order_relaxed);
+        const unsigned remaining = all & ~(ready | bank.skipped);
+        if (remaining) {
+            publishStateStatus(*world, StateTailPhase::Preparing, "", ready, stateBankBytes(bank));
+            const double x = statePosition.load(std::memory_order_relaxed);
+            const int index = selectStateWeights(axis, x, remaining).selected;
+            if (!prepareStateTailKey(bank, index)) {
+                if (!stateBankCurrent(bank)) return;
+                if (!bank.buildFailed && bank.early) { disableStateEarly(bank); return; }
+                else bank.skipped |= 1u << index;
+            }
+            ready = bank.ready.load(std::memory_order_relaxed);
+        }
+        if (!stateBankCurrent(bank)) return;
+        const bool done = (ready | bank.skipped) == all;
+        const auto phase = !done ? StateTailPhase::Preparing
+            : ready == all && !bank.earlyMemoryLimited ? StateTailPhase::Ready : StateTailPhase::Unavailable;
+        const char* reason = phase != StateTailPhase::Unavailable ? "" : bank.buildFailed ? "state-build-failed" : "state-memory-budget";
+        publishStateStatus(*world, phase, reason, ready, stateBankBytes(bank));
+    }
+
+    void runBakeWorker() {
+        if (!stateBakePaused.load(std::memory_order_acquire)) {
+            if (std::exchange(bakeWorkerPausedForStates, false)) {
+                std::lock_guard<std::mutex> lock(bakeRequestMx);
+                bakeRestoreTriedKey = 0;
+            }
+            bakeWorkerStep();
+        } else if (!std::exchange(bakeWorkerPausedForStates, true)) {
+            const auto action = bakeAction.load();
+            stopBakeTasks();
+            if (bakeRequested.load()) endBake(BakeState::Outdated, 0, action);
+        }
+    }
+
     // One pass of the shared-tail worker (every 10 ms on the worker thread, or Engine::runWorkerStep()).
     bool sharedTailHandoverWaiting = false; // coordinator only
     void sharedWorkerStep() {
@@ -2123,11 +2799,12 @@ struct Engine::Impl {
             sharedWorkerStep();
             if (p7Enabled) {
                 const auto t0 = std::chrono::steady_clock::now();
-                bakeWorkerStep();
+                runBakeWorker();
                 p7.workerBakeStepNs.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
             } else {
-                bakeWorkerStep();
+                runBakeWorker();
             }
+            stateWorkerStep();
         }
     }
 
@@ -2137,7 +2814,8 @@ struct Engine::Impl {
                 jumpSerial.load(std::memory_order_acquire) == workerJumpSeen.load(std::memory_order_relaxed))
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             perSourceWorkerStep();
-            bakeWorkerStep();
+            runBakeWorker();
+            stateWorkerStep();
         }
     }
 
@@ -3103,6 +3781,7 @@ struct Engine::Impl {
 
     // Publishes new walls/materials/floor/ceiling/height (sources, receivers and length stay). Any thread.
     bool setScene(const Scene& ns, double absorption, const std::function<bool()>& cancelled, double constructionPoseScale=1.) {
+        if (!ns.stateAxes.empty() && !validateSceneStates(ns).ok) return false;
         if ((int)ns.walls.size() > maxWalls || ns.floorMat < 0 || ns.floorMat >= (int)ns.mats.size() || ns.ceilMat >= (int)ns.mats.size()) return false;
         for (auto& w : ns.walls)
             if (w.mat < 0 || w.mat >= (int)ns.mats.size()) return false;
@@ -3113,7 +3792,7 @@ struct Engine::Impl {
             for (auto* zl : {&ns.floorZones, &ns.ceilZones}) for (auto& z : *zl) plates += z.z >= 0 && z.mat >= 0;
             if (plates > kMaxPlates) return false;
         }
-        auto releaseRt=estimateRoomRT60(ns);for(int b=0;b<7;++b)freezeRt60[b].store(releaseRt[b],std::memory_order_relaxed);
+        const auto releaseRt = estimateRoomRT60(ns);
         Scene n = sc;
         // Preserve construction anchors for ordinary edits, and scale those same
         // anchors with Size. Mic capsule offsets remain physical distances.
@@ -3130,8 +3809,21 @@ struct Engine::Impl {
         n.roughness = ns.roughness; n.roughSeed = ns.roughSeed; n.diffraction = ns.diffraction;
         n.length = ns.length;
         n.portals = ns.portals;
-        if (!(motionRequest.load(std::memory_order_acquire) & 1))
-            n.length = cachedTailSeconds(n, cfg.erOrder, absorption, cancelled, tailExecution(cancelled));
+        n.stateAxes = ns.stateAxes;
+        if (!n.stateAxes.empty()) {
+            n.floorEditor = ns.floorEditor;
+            n.ceilEditor = ns.ceilEditor;
+        }
+        if (!(motionRequest.load(std::memory_order_acquire) & 1)) {
+            if (!n.stateAxes.empty() || stateAxisPresent.load(std::memory_order_acquire)) {
+                // The loader can prepare a new world while the state worker traces the old one.
+                // Retain the existing worker pool without replacing it from the loader.
+                const auto pool = std::atomic_load(&bakePool);
+                n.length = cachedTailSeconds(n, cfg.erOrder, absorption, cancelled, {pool.get(), rebuildWidth(), cancelled});
+            } else {
+                n.length = cachedTailSeconds(n, cfg.erOrder, absorption, cancelled, tailExecution(cancelled));
+            }
+        }
         roomTailLength.store(n.length, std::memory_order_relaxed);
         auto w = std::make_shared<World>(n, maxWalls, absorption,ns.length);
         w->constructionPoseScale=constructionPoseScale;
@@ -3141,10 +3833,13 @@ struct Engine::Impl {
             worlds.push_back(w);
             latest = w;
             currentAbsorption = absorption;
+            for (int b = 0; b < NB; ++b) freezeRt60[b].store(releaseRt[b], std::memory_order_relaxed);
             std::atomic_store(&analysisScene, std::shared_ptr<const Scene>(w, &w->sc));
+            stateBakePaused.store(w->pauseBake, std::memory_order_release);
+            geomSerial.store(w->serial, std::memory_order_release);
+            stateAxisPresent.store(!n.stateAxes.empty(), std::memory_order_release);
+            pendingWorld.store(w.get(), std::memory_order_release);
         }
-        pendingWorld.store(w.get(), std::memory_order_release);
-        geomSerial.store(w->serial);
         setPortalsImpl(ns.portals);  // portals follow the room (Size scaling); kept by id, never re-traced
         return true;
     }
@@ -3224,46 +3919,47 @@ struct Engine::Impl {
         while (nodes[n].order >= 1) {
             const Node& nd = nodes[n];
             Vec3 P;
-            if (!(nodes[idx].order==1 ? cachedSupport(source,receiver,nd.surf,cur,nd.pos,P,amp) : crossSurfaceLegacy(G(),cur,nd.pos,nd.surf,P,c,amp))) return false;
-            if(nodes[idx].order==1 && wd->sc.diffraction)softEdgeUnitsNow+=softEdgeWorkBound(G());
-            if (!(nodes[idx].order==1 ? cachedSoftLeg(source,receiver,nd.surf,0,cur,P,amp,false,src.pos) : transmitLeg(G(), cur, P, nd.surf, prevSurf, amp))) return false;
+            if (!(nodes[idx].order==1 ? cachedSupport(source,receiver,nd.surf,cur,nd.pos,P,amp) : crossSurfaceLegacy(earlyGeo(),cur,nd.pos,nd.surf,P,c,amp))) return false;
+            if(nodes[idx].order==1 && earlyWorld().sc.diffraction)softEdgeUnitsNow+=softEdgeWorkBound(earlyGeo());
+            if (!(nodes[idx].order==1 ? cachedSoftLeg(source,receiver,nd.surf,0,cur,P,amp,false,src.pos) : transmitLeg(earlyGeo(), cur, P, nd.surf, prevSurf, amp))) return false;
             if (np < 16) pts[np++] = P;
             if (n == idx) first = P;
             last = P;
             cur = P;
             prevSurf = nd.surf;
-            const float* rf = wd->reflAt(nd.surf, P.x, P.y);
+            const float* rf = earlyWorld().reflAt(nd.surf, P.x, P.y);
             for (int b = 0; b < NB; ++b) amp[b] *= rf[b];
             n = nd.parent;
         }
-        if(nodes[idx].order==1 && wd->sc.diffraction)softEdgeUnitsNow+=softEdgeWorkBound(G());
-        if (!(nodes[idx].order==1 ? cachedSoftLeg(source,receiver,prevSurf,1,cur,src.pos,amp) : transmitLeg(G(), cur, src.pos, prevSurf, -1, amp))) return false;
+        if(nodes[idx].order==1 && earlyWorld().sc.diffraction)softEdgeUnitsNow+=softEdgeWorkBound(earlyGeo());
+        if (!(nodes[idx].order==1 ? cachedSoftLeg(source,receiver,prevSurf,1,cur,src.pos,amp) : transmitLeg(earlyGeo(), cur, src.pos, prevSurf, -1, amp))) return false;
         for (int j = 0; j < np; ++j)  // a reflection exactly on another wall's plane (wall foot, corner) is a crossing
-            if (!touchCross(G(), j > 0 ? pts[j - 1] : rc.pos, pts[j], j + 1 < np ? pts[j + 1] : src.pos, amp)) return false;
+            if (!touchCross(earlyGeo(), j > 0 ? pts[j - 1] : rc.pos, pts[j], j + 1 < np ? pts[j + 1] : src.pos, amp)) return false;
         const Vec3 D=retardedD(sp,idx,rc.pos);const double length=norm(D);
         AmpMemo* memo=nullptr;
-        if(nodes[idx].order==1 && wd->sc.diffraction && (!G().freeScreenWalls.empty()||!G().screenRims.empty()||G().freeReflectorHeights||!G().legWelds.empty())){
-            const size_t mi=((size_t)source*RM+receiver)*softStride+nodes[idx].surf;
-            memo=&ampMemo[mi];const size_t slot=mi*4+3;
+        if(nodes[idx].order==1 && earlyWorld().sc.diffraction && (!earlyGeo().freeScreenWalls.empty()||!earlyGeo().screenRims.empty()||earlyGeo().freeReflectorHeights||!earlyGeo().legWelds.empty())){
+            const size_t mi=solverLink(source, receiver)*earlySolve->stride+nodes[idx].surf;
+            memo=&earlySolve->amp[mi];const size_t slot=mi*4+3;
             const size_t base=mi*4;
-            const uint64_t revision=softMemo[base].generation+softMemo[base+1].generation+softMemo[base+2].generation;
-            const bool same=memo->serial==wd->serial&&memo->speed==c&&memo->epoch==sp.earlyEpoch&&memo->revision==revision&&memo->len==length&&memo->early==earlyG;
+            const uint64_t revision=earlySolve->soft[base].generation+earlySolve->soft[base+1].generation+earlySolve->soft[base+2].generation;
+            const bool same=memo->serial==earlyWorld().serial&&memo->speed==c&&memo->epoch==sp.earlyEpoch&&memo->revision==revision&&memo->len==length&&memo->early==earlyG;
             if(same){if(p7Enabled&&!warmingSoft)++p7.validateAmpMemoHit;f=memo->value;++softHits;return true;}
-            if(!warmingSoft && (slot<softCursor || softSpent>=diffBudget/8)){
+            if(!warmingSoft && (slot<earlySolve->cursor || earlySolve->spent>=earlySoftLimit)){
                 if(p7Enabled)++p7.validateAmpMemoDeferred;
-                diffPendingNow=true;if(slot>=softCursor&&!softDeferred){softDeferred=true;softNext=slot;}++softHits;
-                if(memo->serial!=wd->serial||memo->speed!=c)return false;
+                diffPendingNow=true;if(slot>=earlySolve->cursor&&!earlySolve->deferred){earlySolve->deferred=true;earlySolve->next=slot;}++softHits;
+                if(memo->serial!=earlyWorld().serial||memo->speed!=c)return false;
                 f=memo->value;f.delay=std::max(2.,length/c*sr);
                 const float cap=(float)(pathPeakGain[(size_t)source*RM+receiver]*earlyG/std::max(.05,length));
                 for(int band=0;band<NB;++band)f.amp[band]=std::clamp(f.amp[band],-cap,cap);
                 return true;
             }
             if(p7Enabled&&!warmingSoft)++p7.validateAmpMemoEval;
-            softSpent+=NB*8+16;++softEvals;
-            memo->serial=wd->serial;memo->speed=c;memo->epoch=sp.earlyEpoch;memo->revision=revision;memo->len=length;memo->early=earlyG;
+            earlySolve->spent+=NB*8+16;++softEvals;
+            memo->serial=earlyWorld().serial;memo->speed=c;memo->epoch=sp.earlyEpoch;memo->revision=revision;memo->len=length;memo->early=earlyG;
         }
         const Vec3 inDir = unit(first - rc.pos);
         if (coincidentOmni) {
+            f.arrival = inDir;
             evalCoincidentRg(inDir, f.rg);
         } else {
             double rg[NB];
@@ -3317,9 +4013,9 @@ struct Engine::Impl {
 
     bool solveDirectLeg(Vec3 from, Vec3 to, float* damp, bool& screened) const {
         for (int b = 0; b < NB; ++b) damp[b] = 1.f;
-        if (!transmitLeg(G(), from, to, -1, -1, damp)) return false;
+        if (!transmitLeg(earlyGeo(), from, to, -1, -1, damp)) return false;
         screened = damp[3] < 0.5f;
-        if (wd->sc.diffraction) litEdgeAttenuation(G(), from, to, c, damp);
+        if (earlyWorld().sc.diffraction) litEdgeAttenuation(earlyGeo(), from, to, c, damp);
         return true;
     }
 
@@ -3360,21 +4056,20 @@ struct Engine::Impl {
     }
 
     template<bool Profile>
-    void solveLink(int s, int r, const Transducer& src, bool jumpNow, int fadePeriods, int nextGlideLen,
-                   double* occlusionSum) {
+    void findEarlyPaths(int s, int r, const Transducer& src, double* occlusionSum, float* transmission = nullptr) {
         const auto td0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         found.clear();
         const Src& sp = *srcs[s];
         const Transducer& rc = rcvAbs[r];
         float damp[NB];
-        const bool diffr = wd->sc.diffraction;
+        const bool diffr = earlyWorld().sc.diffraction;
         // The sound that bends round a wall end (one or more): added as its own path whenever the straight one is blocked,
         // or only goes through walls that take a good part of it (doors, glass, body panels).
         auto addDiffracted = [&](bool needClear) {
             DiffPath dp;
-            if(!G().plates.empty())softEdgeUnitsNow+=softEdgeWorkBound(G());
+            if(!earlyGeo().plates.empty())softEdgeUnitsNow+=softEdgeWorkBound(earlyGeo());
             const bool wallFound=queryDiffraction(s,r,needClear,src.pos,rc.pos,dp);
-            DiffPath platePath;const bool plateFound=singleEdgePath(G(),src.pos,rc.pos,c,platePath,-1,true);
+            DiffPath platePath;const bool plateFound=singleEdgePath(earlyGeo(),src.pos,rc.pos,c,platePath,-1,true);
             if(plateFound && (!wallFound || platePath.length<dp.length))dp=platePath;
             if(!wallFound && !plateFound)return;
             double L = dp.length;
@@ -3385,6 +4080,7 @@ struct Engine::Impl {
             Found f;
             const Vec3 inDir = unit(dp.last - rc.pos);
             if (coincidentOmni) {
+                f.arrival = inDir;
                 evalCoincidentRg(inDir, f.rg);
             } else {
                 double rg[NB];
@@ -3400,15 +4096,19 @@ struct Engine::Impl {
                 const double gain = dirGain(src, unit(dp.first - src.pos));
                 finish(f, kDiffKey, norm(Vec3{L, 0, 0}), gain, dp.amp);
             }
+            f.ordinal = 1;
             found.push_back(f);
         };
         bool screened = false;
+        if (transmission) *transmission = 0.f;
         if (solveDirectLeg(src.pos, rc.pos, damp, screened)) {
             if (occlusionSum && occlusionIndependent[(size_t)r]) *occlusionSum += directEnergy(damp[3]);
+            if (transmission) *transmission = damp[3];
             Vec3 d = unit(rc.pos - src.pos);
             Found f;
             if (coincidentOmni) {
-                evalCoincidentRg(d * -1.0, f.rg);
+                f.arrival = d * -1.0;
+                evalCoincidentRg(f.arrival, f.rg);
             } else {
                 double rg[NB];
                 dirGainBands(rc, d * -1.0, rg);
@@ -3430,14 +4130,21 @@ struct Engine::Impl {
         }
         const auto tv0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (p7Enabled) p7.spSolveDirectNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tv0 - td0).count();
-        if (!G().separatedShell(src.pos, rc.pos, false)) {
+        if (!earlyGeo().separatedShell(src.pos, rc.pos, false)) {
             for (size_t i = 1; i < nodes.size(); ++i) {
                 Found f;
-                if (found.size() < found.capacity() && validateProfile<Profile>((int)i, sp, rc, src, f,s,r)) found.push_back(f);
+                if (found.size() < 2048 && validateProfile<Profile>((int)i, sp, rc, src, f,s,r)) {
+                    f.ordinal = (uint32_t)i + 1;
+                    found.push_back(f);
+                }
             }
         }
+        if (p7Enabled) p7.spSolveValidateNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tv0).count();
+    }
+
+    void applyEarlyPaths(int s, int r, bool jumpNow, int fadePeriods, int nextGlideLen,
+                         const std::vector<Found>& paths) {
         const auto tt0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        if (p7Enabled) p7.spSolveValidateNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tt0 - tv0).count();
         const double maxDelay = (double)ringMask - 16;
         auto& taps = links[(size_t)s * RM + r];
         const int fadeN = std::max(1, fadePeriods);
@@ -3494,10 +4201,11 @@ struct Engine::Impl {
                 }
                 if (bestIdx >= 0) taps[(size_t)bestIdx] = nt;
             };
-            for (const Found& fc : found) {
+            for (const Found& fc : paths) {
                 if (fc.delay >= maxDelay) continue;
                 Tap t;
                 t.key = fc.key; t.seen = true; t.d0 = t.d1 = fc.delay; t.ref = fc.delay;
+                t.variant = fc.variant;
                 t.glideIdx = 0; t.glideLen = 1;
                 t.jumpFadeIn = true;
                 t.fadeTotal = fadeN;
@@ -3537,12 +4245,12 @@ struct Engine::Impl {
             return (glideN <= 1) ? baseA : (1.0 - std::pow(1.0 - baseA, glideN));
         }();
         bool anyDopplerDiff = false;
-        for (const Found& fc : found) {
+        for (const Found& fc : paths) {
             Found f = fc;
             if (f.delay >= maxDelay) continue;
             Tap* tp = nullptr;
             for (auto& t : taps)
-                if (!t.jumpFadeOut && t.key == f.key && !t.seen) { tp = &t; break; }
+                if (!t.jumpFadeOut && t.key == f.key && t.variant == f.variant && !t.seen) { tp = &t; break; }
             const double tru = f.delay;
             if (tp) {
                 // Doppler strength: blend the true delay with its slow average (k=1: physical, 0: pitch-free)
@@ -3593,6 +4301,7 @@ struct Engine::Impl {
             } else if (taps.size() < taps.capacity()) {
                 Tap t;
                 t.key = f.key; t.seen = true; t.d0 = t.d1 = f.delay; t.ref = tru;
+                t.variant = f.variant;
                 t.glideIdx = 0; t.glideLen = firstSolve ? 1 : glideN;
                 std::memcpy(t.g1, f.amp, sizeof(float) * NB);
                 if (firstSolve) std::memcpy(t.g0, t.g1, sizeof t.g0);
@@ -3618,6 +4327,13 @@ struct Engine::Impl {
         if (p7Enabled) p7.spSolveTapsNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tt0).count();
     }
 
+    template<bool Profile>
+    void solveLink(int s, int r, const Transducer& src, bool jumpNow, int fadePeriods, int nextGlideLen,
+                   double* occlusionSum) {
+        findEarlyPaths<Profile>(s, r, src, occlusionSum);
+        applyEarlyPaths(s, r, jumpNow, fadePeriods, nextGlideLen, found);
+    }
+
     void placeReceivers(const double* lst, double spread) {
         listenerReceivers(lst, rcvBase);
         containCapsulesInRoom(G(), {lst[0], lst[1], lst[2]}, rcvBase.data(), R);
@@ -3637,9 +4353,9 @@ struct Engine::Impl {
     }
 
     // ---- E3d: bounded diffraction search ----
-    size_t diffSlot(int s, int r, bool needClear) const { return ((size_t)s * (size_t)RM + (size_t)r) * 2 + (needClear ? 1 : 0); }
+    size_t diffSlot(int s, int r, bool needClear) const { return solverLink(s, r) * 2 + (needClear ? 1 : 0); }
     void storeAnswer(DiffMemo& m, const DiffractionSearch& q, bool noMiss) {
-        m.S = q.S; m.R = q.R; m.c = q.c; m.serial = wd->serial;
+        m.S = q.S; m.R = q.R; m.c = q.c; m.serial = earlyWorld().serial;
         m.valid = noMiss;  // an undersized scratch is reported on every call, as before
         m.found = q.found;
         if (q.found) { m.dp = q.out; m.seq = q.seq; }
@@ -3647,7 +4363,7 @@ struct Engine::Impl {
     }
     // The way round the wall ends for link (s, r) at positions (S, Rp); false = none. Bounded work: see DiffMemo.
     bool queryDiffraction(int s, int r, bool needClear, Vec3 S, Vec3 Rp, DiffPath& dp) {
-        DiffMemo& m = diffMemo[diffSlot(s, r, needClear)];
+        DiffMemo& m = earlySolve->diffraction[diffSlot(s, r, needClear)];
         if (m.epoch != diffJumpEpoch) { m = DiffMemo{}; m.epoch = diffJumpEpoch; }
         auto exactAnswer = [&](bool f, const DiffPath& p) {
             m.want = false; m.urgent = false; m.exact = true;
@@ -3655,12 +4371,12 @@ struct Engine::Impl {
             else m.hold = 0;
             return f;
         };
-        if (m.valid && m.serial == wd->serial && m.c == c && m.S.x == S.x && m.S.y == S.y && m.S.z == S.z
+        if (m.valid && m.serial == earlyWorld().serial && m.c == c && m.S.x == S.x && m.S.y == S.y && m.S.z == S.z
             && m.R.x == Rp.x && m.R.y == Rp.y && m.R.z == Rp.z)
             return exactAnswer(m.found, m.dp);
         // one wall end: cheap, and exact whenever it decides
         const uint64_t misses = quickScratch.capacityMisses;
-        quickSearch.start(G(), S, Rp, c, needClear, quickScratch);
+        quickSearch.start(earlyGeo(), S, Rp, c, needClear, quickScratch);
         quickSearch.run(-1, true);
         diffUnitsNow += quickSearch.units;
         ++dstats.quick;
@@ -3676,7 +4392,7 @@ struct Engine::Impl {
         if (m.seq.n > 0) {
             int64_t u = 0;
             DiffPath e;
-            const bool ok = evalDiffSeq(G(), S, Rp, c, needClear, m.seq, e, u);
+            const bool ok = evalDiffSeq(earlyGeo(), S, Rp, c, needClear, m.seq, e, u);
             diffUnitsNow += u;
             ++dstats.follows;
             if (ok) { dp = e; m.held = e; m.hold = kDiffHold; return true; }
@@ -3695,39 +4411,40 @@ struct Engine::Impl {
     // Works on the requests within the period's budget: the urgent ones (a followed way has closed) first, then the
     // longest-waiting. One search at a time; it may span many periods. Its answer is stamped with the positions it was
     // asked for; the link follows that answer's wall ends from the next period on.
-    void runDiffractionJobs() {
-        int64_t budget = std::max<int64_t>(0,diffBudget-softSpent), spent = 0;
+    int64_t runDiffractionJobs(int64_t budget) {
+        int64_t spent = 0;
         while (budget > 0) {
-            if (jobSlot < 0) {
+            if (earlySolve->jobSlot < 0) {
                 int best = -1;
-                for (size_t q = 0; q < diffMemo.size(); ++q) {
-                    const DiffMemo& m = diffMemo[q];
+                for (size_t q = 0; q < earlySolve->diffraction.size(); ++q) {
+                    const DiffMemo& m = earlySolve->diffraction[q];
                     if (!m.want || m.wantPeriod + (uint64_t)std::max(1, rrStrideLast) <= diffPeriod || m.epoch != diffJumpEpoch) continue;
                     if (best < 0) { best = (int)q; continue; }
-                    const DiffMemo& b = diffMemo[(size_t)best];
+                    const DiffMemo& b = earlySolve->diffraction[(size_t)best];
                     if ((m.urgent && !b.urgent) || (m.urgent == b.urgent && m.wantSince < b.wantSince)) best = (int)q;
                 }
                 if (best < 0) break;
-                DiffMemo& m = diffMemo[(size_t)best];
-                jobSearch.start(G(), m.wS, m.wR, c, (best & 1) != 0, diffractionScratch);
-                jobSlot = best; jobMisses = diffractionScratch.capacityMisses; jobSince = m.wantSince;
+                DiffMemo& m = earlySolve->diffraction[(size_t)best];
+                earlySolve->job.start(earlyGeo(), m.wS, m.wR, c, (best & 1) != 0, earlySolve->scratch);
+                earlySolve->jobSlot = best; earlySolve->jobMisses = earlySolve->scratch.capacityMisses; earlySolve->jobSince = m.wantSince;
                 m.want = false; m.urgent = false;  // a newer request may follow while this one is worked on
                 ++dstats.jobsStarted;
             }
-            const int64_t before = jobSearch.units;
-            const bool fin = jobSearch.run(budget);
-            const int64_t used = jobSearch.units - before;
+            const int64_t before = earlySolve->job.units;
+            const bool fin = earlySolve->job.run(budget);
+            const int64_t used = earlySolve->job.units - before;
             budget -= used; spent += used;
             if (!fin) break;
-            storeAnswer(diffMemo[(size_t)jobSlot], jobSearch, diffractionScratch.capacityMisses == jobMisses);
+            storeAnswer(earlySolve->diffraction[(size_t)earlySolve->jobSlot], earlySolve->job, earlySolve->scratch.capacityMisses == earlySolve->jobMisses);
             ++dstats.jobsFinished;
-            dstats.maxLatencyPeriods = std::max<unsigned long long>(dstats.maxLatencyPeriods, diffPeriod - jobSince + 1);
-            dstats.latencySumPeriods += diffPeriod - jobSince + 1;
-            dstats.jobUnitsMax = std::max<long long>(dstats.jobUnitsMax, jobSearch.units);
-            jobSlot = -1;
+            dstats.maxLatencyPeriods = std::max<unsigned long long>(dstats.maxLatencyPeriods, diffPeriod - earlySolve->jobSince + 1);
+            dstats.latencySumPeriods += diffPeriod - earlySolve->jobSince + 1;
+            dstats.jobUnitsMax = std::max<long long>(dstats.jobUnitsMax, earlySolve->job.units);
+            earlySolve->jobSlot = -1;
         }
         diffUnitsNow += spent;
         dstats.searchUnitsMax = std::max<long long>(dstats.searchUnitsMax, spent);
+        return spent;
     }
     // Constructor: the initial positions are solved completely (off the audio thread), so the first periods give the same
     // answers as an unbounded search would.
@@ -3749,14 +4466,22 @@ struct Engine::Impl {
                 for (int b = 0; b < NB; ++b) damp[b] = 1.f;
                 bool nc = false;
                 if (transmitLeg(G(), sp, rp, -1, -1, damp)) { if (!(damp[3] < 0.5f)) continue; nc = true; }
-                const uint64_t misses = diffractionScratch.capacityMisses;
-                jobSearch.start(G(), sp, rp, c, nc, diffractionScratch);
-                jobSearch.run(-1);
-                storeAnswer(diffMemo[diffSlot(s, r, nc)], jobSearch, diffractionScratch.capacityMisses == misses);
+                const uint64_t misses = earlySolve->scratch.capacityMisses;
+                earlySolve->job.start(G(), sp, rp, c, nc, earlySolve->scratch);
+                earlySolve->job.run(-1);
+                storeAnswer(earlySolve->diffraction[diffSlot(s, r, nc)], earlySolve->job, earlySolve->scratch.capacityMisses == misses);
             }
         }
-        jobSlot = -1;
+        earlySolve->jobSlot = -1;
     }
+
+    bool bakeForAudio() const noexcept {
+        return !wd->pauseBake && bakeEnabled.load(std::memory_order_relaxed);
+    }
+
+#include "state_audio.inc"
+#include "state_early_audio.inc"
+#include "motion_state_audio.inc"
 
     void startPeriod(double portalAllDb, const PortalLevelDelta* portalLevels, int portalLevelCount,
                      const DirectivityAmountOverlay* directivityAmounts) {
@@ -3782,7 +4507,7 @@ struct Engine::Impl {
             c = pw->c;  // temperature changes the speed of sound, humidity the air absorption
             airAmp = pw->airAmp;
             ackSerial.store(pw->serial);
-            jobSlot = -1;  // a search in progress belongs to the old geometry
+            earlySolve->jobSlot = -1;  // a search in progress belongs to the old geometry
             {
                 std::array<double,7> rt;
                 for(int b=0;b<7;++b)rt[b]=freezeRt60[b].load(std::memory_order_relaxed);
@@ -3791,6 +4516,15 @@ struct Engine::Impl {
             worldChanged = true;
         }
         motionBeginPeriod(motionRequest.load(std::memory_order_acquire));
+        if (audioStateBank || !wd->sc.stateAxes.empty()) updateStateTailControl();
+        if (motionAudio) motionStateControl();
+        auto* earlyBank = currentStateEarly();
+        const bool reprojectEarly = motionAudio && earlyBank && ambisonicReceivers && (shared || wd->exteriorMotionDoor());
+        const bool projectionModeChanged = std::exchange(projectCachedEarly, reprojectEarly) != reprojectEarly;
+        const unsigned earlyReady = earlyBank ? audioStateBank->ready.load(std::memory_order_acquire) : 1u;
+        const unsigned earlyWorlds = earlyBank ? earlyReady & earlyBank->worldMask : 1u;
+        const auto earlyGains = earlyBank ? wantedEarlyGains(*earlyBank, earlyReady) : kBaseEarlyGains;
+        const unsigned earlyActive = earlyBank ? earlyKeyMask(earlyGains) : 1u;
         double rawLst[4];
         for (int i = 0; i < 4; ++i) rawLst[i] = params[S * 4 + i].load(std::memory_order_relaxed);
         const double spread = std::min(std::max(params[S * 4 + 4].load(std::memory_order_relaxed), 0.0), 3.0);
@@ -3815,9 +4549,15 @@ struct Engine::Impl {
         if (audioJumped) {
             audioJumpSeen = jCur;
             ++diffJumpEpoch;
-            jobSlot = -1;
-            softCursor = 0;
-            softDeferred = false;
+            earlySolve->jobSlot = -1;
+            earlySolve->cursor = 0;
+            earlySolve->deferred = false;
+            if (earlyBank) for (auto& key : earlyBank->keys) {
+                if (!key) continue;
+                key->solve.jobSlot = -1;
+                key->solve.cursor = 0;
+                key->solve.deferred = false;
+            }
             audioLstHist.reset(wd->serial);
             for (int s = 0; s < S; ++s) {
                 audioSrcHist[(size_t)s].reset(wd->serial);
@@ -3898,8 +4638,17 @@ struct Engine::Impl {
                     stAccepted.fetch_add(1, std::memory_order_relaxed);
                 }
             }
-            if(!motionAudio && (bakeEnabled.load(std::memory_order_relaxed)||bakeSharedApplied))bakeAudioStep(audioJumped);
-            if (transState.load(std::memory_order_acquire) == 1) {
+            if (wd->pauseBake) {
+                if (bakeSharedApplied && !motionExact && transState.load() == 0) {
+                    std::copy(bakeReferenceGain.begin(), bakeReferenceGain.end(), lateGlocal.begin());
+                    lateGtarget = lateGlocal.data();
+                    gainMode = 1;
+                }
+                bakeSharedApplied = false;
+                bakeAudioValid = false;
+            } else if(!motionAudio && (bakeEnabled.load(std::memory_order_relaxed)||bakeSharedApplied))bakeAudioStep(audioJumped);
+            if (!audioStateReplacement && (stateMixAllowed || (!stateFrom && !stateTo))
+                && transState.load(std::memory_order_acquire) == 1) {
                 for (int row = 0; row < groupRows; ++row) {
                     TailConv& t = *sconv[(size_t)row];
                     t.hoSlot=trans.slotH[(size_t)t.bakeSource]; t.hoAge=0;t.inputStart=gcount;t.inputFadeBlocks=trans.fadeBlocks;t.cAA=t.cBB=t.cAB=0;
@@ -3938,12 +4687,14 @@ struct Engine::Impl {
                         lateGuse[i] = v;
                     }
             }
+            if (audioStateBank) updateStateFeed();
             // Fixed control-period interpolation keeps work bounded and independent
             // of host block boundaries. No transcendental functions in the feed loop.
             if (jumpHandoverAbort) {
                 for(int r=0;r<R;++r)if(sconv[r]->hoSlot>=0)for(int s=0;s<S;++s)for(int b=0;b<7;++b) {
                     const size_t i=((size_t)r*S+s)*8+b;
-                    feedA0[i]=lateGuse[i];feedAd[i]=0.f;
+                    feedA0[i] = stateFeed ? stateFeed[i] : lateGuse[i];
+                    feedAd[i] = stateFeedMoving ? stateFeedDelta[i] : 0.f;
                     feedB0[i]=0.f;feedBd[i]=0.f;
                 }
             } else {
@@ -3998,16 +4749,24 @@ struct Engine::Impl {
                                     else               { cA1 = norm * (1.f - w); cN1 = norm * w; }
                                 }
                             }
-                            const float a0 = glide0[i] * cA0, a1 = glide0[i] * cA1;
-                            const float n0 = g * cN0,         n1 = g * cN1;
-                            feedA0[i] = a0; feedAd[i] = (a1 - a0) * invCtrl;
-                            feedB0[i] = n0; feedBd[i] = (n1 - n0) * invCtrl;
+                            if (stateFeed) {
+                                const float step = stateFeedMoving ? stateFeedDelta[i] : 0.f;
+                                const float from = stateFeed[i] + step;
+                                const float to = from + step * (cfg.ctrlInterval - 1);
+                                feedA0[i] = from * cA0; feedAd[i] = (to * cA1 - feedA0[i]) * invCtrl;
+                                feedB0[i] = from * cN0; feedBd[i] = (to * cN1 - feedB0[i]) * invCtrl;
+                            } else {
+                                const float a0 = glide0[i] * cA0, a1 = glide0[i] * cA1;
+                                const float n0 = g * cN0,         n1 = g * cN1;
+                                feedA0[i] = a0; feedAd[i] = (a1 - a0) * invCtrl;
+                                feedB0[i] = n0; feedBd[i] = (n1 - n0) * invCtrl;
+                            }
                         }
                     }
                 }
             }
         }
-        if(!shared && !motionAudio && bakeEnabled.load(std::memory_order_relaxed))bakeAudioStep(audioJumped);
+        if(!shared && !motionAudio && bakeForAudio())bakeAudioStep(audioJumped);
         else if(!shared){bakeAudioValid=false;passOff.store(false,std::memory_order_relaxed);std::fill(bakeAudioSourceValid.begin(),bakeAudioSourceValid.end(),0);}
         {
             const float gt = (float)std::min(std::max(params[S * 4 + 6].load(std::memory_order_relaxed), 0.0), 1.0);
@@ -4030,13 +4789,20 @@ struct Engine::Impl {
         const bool earlyChanged = (!firstSolve && earlyG != lastEarlyG);
         lastEarlyG = earlyG;
         lastEarlyDb=earlyDb;
-        for (int i = 0; i < 4; ++i) lmoved |= lst[i] != lastListener[i];
+        for (int i = 0; i < 3; ++i) lmoved |= lst[i] != lastListener[i];
+        const bool listenerYawChanged = lst[3] != lastListener[3];
+        const bool earlyGeometryMoved = lmoved || projectionModeChanged || (listenerYawChanged && !projectCachedEarly);
+        lmoved = earlyGeometryMoved || listenerYawChanged;
         lmovedNow = lmoved;
         if (!firstSolve) for(int i=0;i<4;++i) if(lst[i]!=lastListener[i]) autoMovingUntil.store(gcount+(uint64_t)(.4*sr),std::memory_order_relaxed);
         for (int i = 0; i < 4; ++i) lastRawListener[i] = rawLst[i];
         const bool receiverSpreadChanged = M > 1 && spread != lastSpread;
         if (lmoved) {
-            placeReceivers(lst, spread);
+            if (earlyGeometryMoved) placeReceivers(lst, spread);
+            else for (int r = 0; r < R; ++r) {
+                const size_t receiver = (size_t)r;
+                rcvAbs[receiver].azimuthDeg = rcvBase[receiver].azimuthDeg = rcvLocal[receiver].azimuthDeg + lst[3];
+            }
             for (int i = 0; i < 4; ++i) lastListener[i] = lst[i];
             lastSpread = spread;
         }
@@ -4052,6 +4818,7 @@ struct Engine::Impl {
                 findIndependentReceivers(effRM);
         }
         int dirtyCount = 0;
+        unsigned earlyWork = 1;
         const auto tpPose0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         for (int s = 0; s < S; ++s) {
             Src& sp = *srcs[s];
@@ -4085,7 +4852,7 @@ struct Engine::Impl {
             const bool overlayChanged = curDir && (q != 1.0 || sp.solvedWithDirectivityOverlay)
                 && (q == 1.0 ? curAmt : curAmt * q) != sp.solvedAmount;
             const double curAimAz = state.aimAzDeg, curAimEl = state.aimElDeg, curAimRoll = state.aimRollDeg;
-            bool changed = lmoved || firstSolve || worldChanged || audioJumped || (dopK != lastDopK && sp.dopplerSettling) || pat != sp.solvedPattern
+            bool changed = earlyGeometryMoved || firstSolve || worldChanged || audioJumped || (dopK != lastDopK && sp.dopplerSettling) || pat != sp.solvedPattern
                 || curDir != sp.solvedDirectivity
                 || (curDir != nullptr && (curAmt != sp.lastBaseAmount || curAimAz != sp.solvedAimAz || curAimEl != sp.solvedAimEl || curAimRoll != sp.solvedAimRoll));
             sp.solvedPattern = pat;
@@ -4106,6 +4873,14 @@ struct Engine::Impl {
             if (changed) { sp.quiet = 0; sp.pendingSolve = true; }
             else if (overlayChanged) sp.pendingSolve = true;
             else if (!sp.pendingSolve && sp.quiet < (1 << 30)) ++sp.quiet;
+            if (earlyBank) {
+                const unsigned warm = earlyWorlds & ~earlyBank->settledMasks[(size_t)s];
+                earlyWork |= warm | earlyActive;
+                if (warm || (earlyGains != sp.stateEarlyApplied && earlyPoseNeedsSolve(*earlyBank, s, earlyActive)))
+                    sp.pendingSolve = true;
+            } else if (audioStateBank && sp.stateEarlyApplied != kBaseEarlyGains) {
+                sp.pendingSolve = true;
+            }
             for (int i = 0; i < 4; ++i) { sp.solvedPose[i] = pose[i]; sp.solvedRawPose[i] = rawPose[i]; }
             const int srcSettle = baseSettle + ((dopK != 1.0 && sp.dopplerSettling) ? dopSettle : 0);
             const bool want = sp.pendingSolve || (sp.quiet <= srcSettle) || (sp.fadeLeftPeriods > 0);
@@ -4142,11 +4917,24 @@ struct Engine::Impl {
             if (rrPicked > 0) rrCursor = (rrLast + 1) % S;
         }
         if (p7Enabled) p7.spPoseNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tpPose0).count();
+        int solverCount = 1;
+        for (int k = 1; k < kMaxStateKeys; ++k) solverCount += (earlyWork & (1u << k)) != 0;
+        earlySoftLimit = diffBudget / (8 * solverCount);
+        unsigned searched = 1;
         for (int s = 0; s < S; ++s) {
             Src& sp = *srcs[s];
             auto* tracked = (occlusionPoints && s < kDirectOcclusionPoints &&
                              (occlusionPoints & (std::uint64_t{1} << s))) ? &occlusion[(size_t)s] : nullptr;
+            const auto& gains = earlyGains;
+            const unsigned active = earlyActive;
             if (!spDoSolve[(size_t)s]) {
+                if (earlyBank && (earlyBank->pathMasks[(size_t)s] & active) == active) {
+                    if (gains != sp.stateEarlyApplied || (projectCachedEarly && listenerYawChanged)) {
+                        applyStateEarlySource(*earlyBank, s, effRM, gains, false, fadePeriods, 1, tracked);
+                        continue;
+                    }
+                    if (tracked && !tracked->valid) *tracked = stateEarlyOcclusion(*earlyBank, s, effRM, gains);
+                }
                 if (tracked && !tracked->valid)
                     *tracked = measureDirectOcclusion(spPnowCache[(size_t)s], effRM);
                 const bool rescaleEarly = (earlyChanged || sp.solvedEarlyG != earlyG) && sp.solvedEarlyG > 0.0;
@@ -4205,26 +4993,33 @@ struct Engine::Impl {
             diffPendingNow = false;
             double sumT2 = 0.0;
             auto* occlusionSum = tracked ? &sumT2 : nullptr;
-            if (st.directivityView) {
+            if (earlyBank) {
+                const unsigned solveMask = (earlyWorlds & ~earlyBank->settledMasks[(size_t)s]) | active;
+                solveStateEarlySource(*earlyBank, s, effRM, st, solveMask, gains, audioJumped, fadePeriods,
+                                      srcGlideLen, tracked);
+                searched |= solveMask;
+            } else if (st.directivityView) {
                 for (int r = 0; r < effRM; ++r) solveLink<true>(s, r, st, audioJumped, fadePeriods, srcGlideLen, occlusionSum);
             } else {
                 for (int r = 0; r < effRM; ++r) solveLink<false>(s, r, st, audioJumped, fadePeriods, srcGlideLen, occlusionSum);
             }
             sp.solvedAmount = st.instrumentAmount;
             sp.solvedWithDirectivityOverlay = q != 1.0;
-            if (tracked) *tracked = {sumT2, occlusionReceiverCount, occlusionReceiverCount > 0};
+            if (!earlyBank) {
+                sp.stateEarlyApplied = kBaseEarlyGains;
+                if (tracked) *tracked = {sumT2, occlusionReceiverCount, occlusionReceiverCount > 0};
+            }
             if (diffPendingNow) { sp.quiet = 0; sp.pendingSolve = true; }  // an answer is still being searched for: keep solving this source
         }
         const auto tdj0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        runDiffractionJobs();
+        const int64_t softTotal = finishEarlySolveJobs(earlyBank, searched);
         if (p7Enabled) p7.spDiffJobsNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tdj0).count();
         ++diffPeriod;
         ++dstats.periods;
-        softCursor=softDeferred?softNext:0;softDeferred=false;
-        dstats.softActualUnitsLast=softSpent;
-        dstats.softActualUnitsMax=std::max<long long>(dstats.softActualUnitsMax,softSpent);
+        dstats.softActualUnitsLast=softTotal;
+        dstats.softActualUnitsMax=std::max<long long>(dstats.softActualUnitsMax,softTotal);
         dstats.softEvaluations+=softEvals;dstats.softCacheHits+=softHits;
-        softSpent=0;softEvals=softHits=0;
+        softEvals=softHits=0;
         dstats.softEdgeUnitsLast=softEdgeUnitsNow;
         dstats.softEdgeUnitsMax=std::max<long long>(dstats.softEdgeUnitsMax,softEdgeUnitsNow);
         softEdgeUnitsNow=0;
@@ -4791,16 +5586,17 @@ struct Engine::Impl {
 
     void accumulateFdlRangeAdd(const TailConv& t, const Slot& sl, int r, int k0, int k1,
                                const float* fdlRe, const float* fdlIm, const uint8_t* fdlNz,
-                               int headIdx, float* ar, float* ai) const {
+                               int headIdx, float* ar, float* ai, int historyPartitions = 0) const {
         const int hiK = std::min(k1, sl.partitions);
         const int loK = std::max(0, k0);
         if (loK >= hiK) return;
         int* const actK = activePartitions.data();
         int* const actE = activeFdlSlots.data();
+        const int history = historyPartitions ? historyPartitions : t.P;
         int nAct = 0;
         for (int k = loK; k < hiK; ++k) {
             int e = headIdx - k;
-            if (e < 0) e += t.P;
+            if (e < 0) e += history;
             if (fdlNz && !fdlNz[(size_t)e]) continue;
             actK[nAct] = k;
             actE[nAct] = e;
@@ -5079,7 +5875,15 @@ struct Engine::Impl {
         outSplit[4] = partitions;
     }
 
-    void convSlice(TailConv& t, int q, int pending = -1) {
+    void convSlice(TailConv& t, int q, int pending, const Slot* stateOld, const Slot* stateNew, int row) {
+        if (motionStateDsp()) {
+            motionStateSlice(t, row, q);
+            return;
+        }
+        if (audioStateReplacement || ((stateOld || stateNew) && (pending >= 0 || t.hoSlot >= 0 || t.longN > 0))) {
+            t.preDoneQ = 0;
+            return;
+        }
         const int nextHead = (t.head + 1) % t.P;
         if (motionActive >= 0 || motionIncoming >= 0) {
             if (!shared && t.cleanSynced.load(std::memory_order_relaxed) < t.P) {
@@ -5124,7 +5928,8 @@ struct Engine::Impl {
                 return;
             }
             if (haveActiveMotion) {
-                for (int r = 0; r < t.R; ++r) motionAccumulateSlice(t, r, q, false);
+                const int channels = shared ? t.R : motionPhotos[motionActive].tailChannels(t.R);
+                for (int r = 0; r < channels; ++r) motionAccumulateSlice(t, r, q, false);
             } else if (haveActivePlain) {
                 const Slot& sl = t.slot[t.cur];
                 const int k0 = t.preSplit[q], k1 = t.preSplit[q + 1];
@@ -5139,8 +5944,11 @@ struct Engine::Impl {
             return;
         }
         t.motionSlices = 0;
+        const bool stateSwap = stateOld != stateNew;
+        const Slot& active = stateOld ? *stateOld : t.slot[t.cur];
+        const Slot& next = stateNew ? *stateNew : t.slot[t.cur];
         const bool canPre = (t.longN == 0)
-            && !bakeEnabled.load(std::memory_order_relaxed)
+            && !bakeForAudio()
             && (shared || t.cleanSynced.load(std::memory_order_relaxed) >= t.P);
         if (!canPre) { t.preDoneQ = 0; return; }
         if (q == 0) {
@@ -5148,15 +5956,16 @@ struct Engine::Impl {
             t.preHoSlot = t.hoSlot;
             t.prePendingSlot = (pending >= 0 && t.hoSlot < 0 && t.longReq == 0 && pending != t.cur) ? pending : -1;
             t.preDoneQ = 0;
-            computeActiveSplits(t.slot[t.cur].partitions, t.P, nextHead, t.fdlNz.data(), t.preSplit);
+            computeActiveSplits(active.partitions, t.P, nextHead, t.fdlNz.data(), t.preSplit);
             std::fill(t.preRe.begin(), t.preRe.end(), 0.f);
             std::fill(t.preIm.begin(), t.preIm.end(), 0.f);
             if (t.hoSlot >= 0) {
                 computeActiveSplits(t.slot[t.hoSlot].partitions, t.P, nextHead, t.freshNz.data(), t.preFreshSplit);
                 std::fill(t.preFreshRe.begin(), t.preFreshRe.end(), 0.f);
                 std::fill(t.preFreshIm.begin(), t.preFreshIm.end(), 0.f);
-            } else if (t.prePendingSlot >= 0) {
-                computeActiveSplits(t.slot[t.prePendingSlot].partitions, t.P, nextHead, t.fdlNz.data(), t.preFreshSplit);
+            } else if (stateSwap || t.prePendingSlot >= 0) {
+                const Slot& pendingSlot = stateSwap ? next : t.slot[t.prePendingSlot];
+                computeActiveSplits(pendingSlot.partitions, t.P, nextHead, t.fdlNz.data(), t.preFreshSplit);
                 std::fill(t.preFreshRe.begin(), t.preFreshRe.end(), 0.f);
                 std::fill(t.preFreshIm.begin(), t.preFreshIm.end(), 0.f);
             }
@@ -5164,12 +5973,11 @@ struct Engine::Impl {
             t.preDoneQ = 0;
             return;
         }
-        const Slot& sl = t.slot[t.cur];
         const int k0 = t.preSplit[q], k1 = t.preSplit[q + 1];
         for (int r = 0; r < t.R; ++r) {
             float* pr = &t.preRe[(size_t)r * t.bins];
             float* pi = &t.preIm[(size_t)r * t.bins];
-            accumulateFdlRangeAdd(t, sl, r, k0, k1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), nextHead, pr, pi);
+            accumulateFdlRangeAdd(t, active, r, k0, k1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), nextHead, pr, pi);
         }
         if (t.hoSlot >= 0) {
             const Slot& hsl = t.slot[t.hoSlot];
@@ -5179,8 +5987,8 @@ struct Engine::Impl {
                 float* pi = &t.preFreshIm[(size_t)r * t.bins];
                 accumulateFdlRangeAdd(t, hsl, r, hk0, hk1, t.freshRe.data(), t.freshIm.data(), t.freshNz.data(), nextHead, pr, pi);
             }
-        } else if (t.prePendingSlot >= 0) {
-            const Slot& psl = t.slot[t.prePendingSlot];
+        } else if (stateSwap || t.prePendingSlot >= 0) {
+            const Slot& psl = stateSwap ? next : t.slot[t.prePendingSlot];
             const int pk0 = t.preFreshSplit[q], pk1 = t.preFreshSplit[q + 1];
             for (int r = 0; r < t.R; ++r) {
                 float* pr = &t.preFreshRe[(size_t)r * t.bins];
@@ -5191,8 +5999,43 @@ struct Engine::Impl {
         t.preDoneQ = q + 1;
     }
 
+    void renderStateBankPair(TailConv& t, int voice, int r, const StateTailPair& pair, const Slot* folded, float* out) {
+        const auto& base = t.slot[t.cur];
+        const auto& first = folded ? *folded : pair.first ? pair.first->slots[(size_t)voice] : base;
+        accumulate(t, first, r, accRe.data(), accIm.data());
+        if (!folded && pair.gains[1] != 0.f) {
+            const auto& second = pair.second ? pair.second->slots[(size_t)voice] : base;
+            if (&first != &second) {
+                accumulate(t, second, r, accRe2.data(), accIm2.data());
+                for (int b = 0; b <= B; ++b) {
+                    accRe[b] = pair.gains[0] * accRe[b] + pair.gains[1] * accRe2[b];
+                    accIm[b] = pair.gains[0] * accIm[b] + pair.gains[1] * accIm2[b];
+                }
+            }
+        }
+        inverse(accRe.data(), accIm.data(), out);
+    }
+
+    void renderStateDuringBaseSwap(TailConv& t, int r, const Slot& slot, float* out) {
+        if (!shared && t.hoSlot >= 0) {
+            accumulateClean(t, slot, r, accRe.data(), accIm.data());
+        } else {
+            accumulate(t, slot, r, accRe.data(), accIm.data());
+            if (t.hoSlot >= 0) {
+                accumulateFresh(t, slot, r, accRe2.data(), accIm2.data());
+                for (int b = 0; b <= B; ++b) {
+                    accRe[b] += accRe2[b];
+                    accIm[b] += accIm2[b];
+                }
+            }
+        }
+        inverse(accRe.data(), accIm.data(), out);
+    }
+
     // One block of a partitioned convolver; its `t.R` output channels accumulate into rows firstRow.. of tailTmp.
-    void convBlock(TailConv& t, int firstRow, int p) {
+    void convBlock(TailConv& t, int firstRow, int p, const Slot* stateOld, const Slot* stateNew, int voice) {
+        const bool stateMotion = motionStateDsp();
+        if (stateMotion) p = -1;
         bool fade = false, fromSplit = false;
         const int oldCur = t.cur;
         if (p >= 0 && (!t.longFromPending || p!=t.hoSlot)) {
@@ -5283,33 +6126,74 @@ struct Engine::Impl {
                 }
             }
         }
-        const bool preBaseOk = (t.longN == 0 && t.preDoneQ == 3
-                                && !bakeEnabled.load(std::memory_order_relaxed)
+        const bool statesWithBaseSwap = (stateOld || stateNew) && (fade || t.hoSlot >= 0 || t.longN > 0);
+        const bool preBaseOk = (!statesWithBaseSwap && t.longN == 0 && t.preDoneQ == 3
+                                && !bakeForAudio()
                                 && motionActive < 0 && motionIncoming < 0
                                 && gcount > motionNeutralUntil
                                 && (shared || t.cleanSynced.load(std::memory_order_relaxed) >= t.P));
         const bool usePre = !fade && preBaseOk && t.cur == t.preCurSlot && t.hoSlot == t.preHoSlot;
         const bool usePreCurOnly = !fade && preBaseOk && t.hoSlot >= 0 && t.preHoSlot < 0 && t.cur == t.preCurSlot;
-        const bool useFadePrePrev = fade && !fromSplit && preBaseOk && t.prev == t.preCurSlot;
-        const bool useFadePreCur = useFadePrePrev && t.cur == t.prePendingSlot;
+        const bool stateSwap = !statesWithBaseSwap && stateOld != stateNew;
+        const bool useFadePrePrev = preBaseOk && (stateSwap ? t.cur == t.preCurSlot : fade && !fromSplit && t.prev == t.preCurSlot);
+        const bool useFadePreCur = useFadePrePrev && (stateSwap || t.cur == t.prePendingSlot);
         t.preDoneQ = 0;
         const bool useMotionPre = motionActive >= 0 && motionIncoming < 0 && t.motionSlices == 3
                                   && t.cur == t.preCurSlot && t.motionActivePre == motionActive;
         const bool useMotionHoPre = motionIncoming >= 0 && t.hoSlot >= 0 && t.motionSlices == 3
                                     && t.cur == t.preCurSlot && t.hoSlot == t.preHoSlot
                                     && t.motionActivePre == motionActive && t.motionIncomingPre == motionIncoming;
-        t.motionSlices = 0;
+        if (!stateMotion) t.motionSlices = 0;
         if (t.hoSlot >= 0) ++t.hoAge;
+        const int motionRow = shared ? firstRow : voice;
+        if (stateMotion && shared) appendMotionStateHistory(motionRow);
+        const Slot& active = !statesWithBaseSwap && stateOld ? *stateOld : t.slot[t.cur];
         double ab = 0, aa = 0, bb = 0;  // products of the two outputs of a long crossfade, all channels
-        for (int r = 0; r < t.R; ++r) {
+        const int channels = !shared && !stateMotion && motionActive >= 0 && motionIncoming < 0 &&
+            t.hoSlot < 0 && !fade ? motionPhotos[motionActive].tailChannels(t.R) : t.R;
+        for (int r = 0; r < channels; ++r) {
             float* dst = &tailTmp[(size_t)(firstRow + r) * B];
-            if (fade) {
+            if (stateMotion) {
+                motionStateAdd(t, motionRow, r, motionActive, false, dst);
+                if (motionIncoming >= 0) motionStateAdd(t, motionRow, r, motionIncoming, true, dst);
+                continue;
+            }
+            if (audioStateReplacement) {
+                const auto* folded = stateCollapsed ? &stateCollapsed->tail.slots[(size_t)voice] : nullptr;
+                renderStateBankPair(t, voice, r, stateFadeFrom, folded, blkB.data());
+                renderStateBankPair(t, voice, r, stateFadeTo, nullptr, blkA.data());
+                for (int i = 0; i < B; ++i) {
+                    const float w = (i + 0.5f) / B;
+                    dst[i] += (1.f - w) * blkB[i] + w * blkA[i];
+                }
+                continue;
+            }
+            if (statesWithBaseSwap && stateOld && stateNew) {
+                renderStateDuringBaseSwap(t, r, *stateOld, blkB.data());
+                if (stateOld == stateNew) {
+                    for (int i = 0; i < B; ++i) dst[i] += blkB[i];
+                } else {
+                    renderStateDuringBaseSwap(t, r, *stateNew, blkA.data());
+                    for (int i = 0; i < B; ++i) {
+                        const auto& w = stateBlockGains[(size_t)i];
+                        dst[i] += w[0] * blkB[i] + w[1] * blkA[i];
+                    }
+                }
+                continue;
+            }
+            float* output = dst;
+            if (statesWithBaseSwap) {
+                output = stateLegacyOutput.data();
+                std::fill_n(output, B, 0.f);
+            }
+            if (fade || stateSwap) {
+                const Slot& next = !statesWithBaseSwap && stateNew ? *stateNew : t.slot[t.cur];
+                const Slot& previous = stateSwap ? active : t.slot[t.prev < 0 ? oldCur : t.prev];
                 if (useFadePreCur) {
-                    const Slot& sl = t.slot[t.cur];
                     float* fpr = &t.preFreshRe[(size_t)r * t.bins];
                     float* fpi = &t.preFreshIm[(size_t)r * t.bins];
-                    accumulateFdlRangeAdd(t, sl, r, t.preFreshSplit[3], t.preFreshSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, fpr, fpi);
-                    accumulateFdlRangeAdd(t, sl, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, fpr, fpi);
+                    accumulateFdlRangeAdd(t, next, r, t.preFreshSplit[3], t.preFreshSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, fpr, fpi);
+                    accumulateFdlRangeAdd(t, next, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, fpr, fpi);
                     inverseRaw(fpr, fpi, blkA.data());
                 } else {
                     if(fromSplit && shared && !jumpHandoverAbort)accumulateFresh(t,t.slot[t.cur],r,accRe.data(),accIm.data());
@@ -5320,26 +6204,32 @@ struct Engine::Impl {
                         accumulateFresh(t,t.slot[t.cur],r,accRe2.data(),accIm2.data());
                         if(eqPending){inverseRaw(accRe2.data(),accIm2.data(),eqFreshOut.data());eqHasFresh=true;}
                         else for(int b=0;b<t.bins;++b){accRe[b]+=accRe2[b];accIm[b]+=accIm2[b];}
-                    } else accumulate(t, t.slot[t.cur], r, accRe.data(), accIm.data());
+                    } else accumulate(t, next, r, accRe.data(), accIm.data());
                     inverse(accRe.data(), accIm.data(), blkA.data());
                 }
                 if (fromSplit) {
                     accumulateHandover(t,oldCur,r,accRe.data(),accIm.data());
                     inverse(accRe.data(),accIm.data(),blkB.data());
                 } else if (useFadePrePrev) {
-                    const Slot& psl = t.slot[t.prev];
                     float* pr = &t.preRe[(size_t)r * t.bins];
                     float* pi = &t.preIm[(size_t)r * t.bins];
-                    accumulateFdlRangeAdd(t, psl, r, t.preSplit[3], t.preSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
-                    accumulateFdlRangeAdd(t, psl, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    accumulateFdlRangeAdd(t, previous, r, t.preSplit[3], t.preSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    accumulateFdlRangeAdd(t, previous, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
                     inverseRaw(pr, pi, blkB.data());
                 } else {
-                    accumulate(t,t.slot[t.prev],r,accRe2.data(),accIm2.data());
+                    accumulate(t,previous,r,accRe2.data(),accIm2.data());
                     inverse(accRe2.data(),accIm2.data(),blkB.data());
                 }
-                for (int i = 0; i < B; ++i) {
-                    float w = (i + 0.5f) / B;
-                    dst[i] += w * blkA[i] + (1 - w) * blkB[i];
+                if (stateSwap) {
+                    for (int i = 0; i < B; ++i) {
+                        const auto& w = stateBlockGains[(size_t)i];
+                        output[i] += w[0] * blkB[i] + w[1] * blkA[i];
+                    }
+                } else {
+                    for (int i = 0; i < B; ++i) {
+                        float w = (i + 0.5f) / B;
+                        output[i] += w * blkA[i] + (1 - w) * blkB[i];
+                    }
                 }
             } else if (t.longN > 0) {
                 // E4a long crossfade: equal power, corrected for the correlation rho of the two IRs (rho = 1: linear)
@@ -5357,7 +6247,7 @@ struct Engine::Impl {
                     const float sN = 0.5f - 0.5f * std::cos((float)kPi * u), aO = 1.f - sN;
                     const float rh = t.rhoA + (t.rho - t.rhoA) * (float)(i + 1) / (float)B;
                     const float k = 1.f / std::sqrt(std::max(1e-6f, aO * aO + sN * sN + 2.f * rh * aO * sN));
-                    dst[i] += k * (sN * blkA[i] + aO * blkB[i]);
+                    output[i] += k * (sN * blkA[i] + aO * blkB[i]);
                 }
             } else if (t.hoSlot >= 0) {
                 if (usePre) {
@@ -5417,14 +6307,13 @@ struct Engine::Impl {
                     accumulateHandover(t,t.cur,r,accRe.data(),accIm.data());
                     inverse(accRe.data(),accIm.data(),blkA.data());
                 }
-                for(int i=0;i<B;++i)dst[i]+=blkA[i];
+                for(int i=0;i<B;++i)output[i]+=blkA[i];
             } else {
                 if (usePre) {
-                    const Slot& sl = t.slot[t.cur];
                     float* pr = &t.preRe[(size_t)r * t.bins];
                     float* pi = &t.preIm[(size_t)r * t.bins];
-                    accumulateFdlRangeAdd(t, sl, r, t.preSplit[3], t.preSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
-                    accumulateFdlRangeAdd(t, sl, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    accumulateFdlRangeAdd(t, active, r, t.preSplit[3], t.preSplit[4], t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
+                    accumulateFdlRangeAdd(t, active, r, 0, 1, t.fdlRe.data(), t.fdlIm.data(), t.fdlNz.data(), t.head, pr, pi);
                     inverseRaw(pr, pi, blkA.data());
                 } else if (useMotionPre) {
                     const auto& slot = t.slot[t.cur];
@@ -5438,12 +6327,21 @@ struct Engine::Impl {
                     }
                     inverse(accRe.data(), accIm.data(), blkA.data());
                 } else {
-                    accumulate(t, t.slot[t.cur], r, accRe.data(), accIm.data());
+                    accumulate(t, active, r, accRe.data(), accIm.data());
                     inverse(accRe.data(), accIm.data(), blkA.data());
                 }
-                for (int i = 0; i < B; ++i) dst[i] += blkA[i];
+                for (int i = 0; i < B; ++i) output[i] += blkA[i];
+            }
+            if (statesWithBaseSwap) {
+                const bool baseIsFirst = !stateOld;
+                renderStateDuringBaseSwap(t, r, baseIsFirst ? *stateNew : *stateOld, blkA.data());
+                for (int i = 0; i < B; ++i) {
+                    const auto& w = stateBlockGains[(size_t)i];
+                    dst[i] += baseIsFirst ? w[0] * output[i] + w[1] * blkA[i] : w[0] * blkA[i] + w[1] * output[i];
+                }
             }
         }
+        t.motionSlices = t.motionIncomingSlices = 0;
         if (fade) {
             t.curAtomic.store(t.cur);
             t.appliedRevision.store(t.slot[t.cur].revision,std::memory_order_release);
@@ -5479,7 +6377,8 @@ struct Engine::Impl {
                     stTransDone.fetch_add(1, std::memory_order_relaxed);
                 }
             }
-        } else if (t.hoSlot >= 0 && t.hoAge >= (motionIncoming >= 0 ? t.slot[t.cur].partitions : std::max(t.slot[t.hoSlot].partitions, t.slot[t.cur].partitions))+t.inputFadeBlocks+2) {
+        } else if (t.hoSlot >= 0 && t.hoAge >= (motionStateDrain >= 0 ? motionStateDrain
+            : motionIncoming >= 0 ? t.slot[t.cur].partitions : std::max(t.slot[t.hoSlot].partitions, t.slot[t.cur].partitions))+t.inputFadeBlocks+2) {
             if (jumpHandoverAbort && shared) {
                 t.hoSlot = -1; t.hoAge = 0;
                 t.publishedHandover.store(-1, std::memory_order_release); t.legacyHandover = false;
@@ -5497,40 +6396,50 @@ struct Engine::Impl {
 
     void tailSlice(int q) {
         if (q < 0 || q >= 3) return;
+        const bool stateSlots = stateFrom || stateTo;
+        const bool deferBase = audioStateReplacement || (stateSlots && !stateMixAllowed);
         if (shared) {
             for (int r = 0; r < R; ++r) {
-                const int pending = sconv[(size_t)r]->pending.load(std::memory_order_acquire);
+                const auto* old = stateFrom ? &stateFrom->slots[(size_t)r] : nullptr;
+                const auto* next = stateTo ? &stateTo->slots[(size_t)r] : nullptr;
+                const int pending = deferBase ? -1 : sconv[(size_t)r]->pending.load(std::memory_order_acquire);
                 for (int row = r; row < groupRows; row += R)
-                    convSlice(*sconv[(size_t)row], q, pending);
+                    convSlice(*sconv[(size_t)row], q, pending, old, next, row);
             }
         } else {
             for (int s = 0; s < S; ++s) {
                 auto& t = srcs[(size_t)s]->tail;
-                convSlice(t, q, t.pending.load(std::memory_order_acquire));
+                const auto* old = stateFrom ? &stateFrom->slots[(size_t)s] : nullptr;
+                const auto* next = stateTo ? &stateTo->slots[(size_t)s] : nullptr;
+                convSlice(t, q, deferBase ? -1 : t.pending.load(std::memory_order_acquire), old, next, s);
             }
         }
     }
 
     void tailBlock() {
         std::fill(tailTmp.begin(), tailTmp.end(), 0.f);
+        const bool stateSlots = stateFrom || stateTo;
+        const bool deferBase = audioStateReplacement || (stateSlots && !stateMixAllowed);
         if (shared) {
             for (int r = 0; r < R; ++r) {
                 auto& owner = *sconv[(size_t)r];
-                int pending = owner.pending.load(std::memory_order_acquire);
+                const auto* old = stateFrom ? &stateFrom->slots[(size_t)r] : nullptr;
+                const auto* next = stateTo ? &stateTo->slots[(size_t)r] : nullptr;
+                int pending = deferBase ? -1 : owner.pending.load(std::memory_order_acquire);
                 // Live audio: if a legacy IR swap arrived mid-block (after q=0), align it to the next
                 // tail block (+10.7 ms at 48 kHz) so all 4 slices pre-accumulate both slots evenly.
-                if (!cfg.manualWorker && B == 4 * cfg.ctrlInterval && pending >= 0
+                if (!stateSlots && !cfg.manualWorker && B == 4 * cfg.ctrlInterval && pending >= 0
                     && owner.hoSlot < 0 && owner.longReq == 0 && pending != owner.cur
                     && owner.prePendingSlot != pending
                     && motionActive < 0 && motionIncoming < 0 && gcount > motionNeutralUntil
-                    && !bakeEnabled.load(std::memory_order_relaxed)) {
+                    && !bakeForAudio()) {
                     pending = -1;
                 }
                 // All groups consume the same publication. The owner ACKs last so the
                 // worker cannot reuse an IR slot while another group still reads it.
                 for (int row = r + R; row < groupRows; row += R)
-                    convBlock(*sconv[(size_t)row], row, pending);
-                convBlock(owner, r, pending);
+                    convBlock(*sconv[(size_t)row], row, pending, old, next, r);
+                convBlock(owner, r, pending, old, next, r);
             }
             const int ts=transState.load(std::memory_order_relaxed);
             if(ts==2 && gcount>=handoverStart+(uint64_t)trans.fadeBlocks*B)transState.store(3,std::memory_order_release);
@@ -5558,10 +6467,14 @@ struct Engine::Impl {
         } else {
             for (int s = 0; s < S; ++s) {
                 auto& t = srcs[(size_t)s]->tail;
-                convBlock(t, sourceGroupIndex[(size_t)s] * R, t.pending.load());
+                const auto* old = stateFrom ? &stateFrom->slots[(size_t)s] : nullptr;
+                const auto* next = stateTo ? &stateTo->slots[(size_t)s] : nullptr;
+                convBlock(t, sourceGroupIndex[(size_t)s] * R, deferBase ? -1 : t.pending.load(), old, next, s);
             }
         }
+        if (audioStateBank) finishStateTailBlock();
         motionFinishBlock();
+        if (motionAudio && motionActive >= 0 && stateAxisPresent.load(std::memory_order_relaxed)) finishMotionStateBlock();
         const size_t tr = tailMask + 1;
         for (int row = 0; row < groupRows; ++row)
             for (int i = 0; i < B; ++i) tailRing[(size_t)row * tr + ((gcount + i) & tailMask)] = tailTmp[(size_t)row * B + i];
@@ -5614,6 +6527,7 @@ struct Engine::Impl {
             } else if (shared) {
                 const auto tlf0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 // late-field feed: per receiver, the sum over sources of band-weighted source signals
+                const float* gain = stateFeed ? stateFeed : lateGuse.data();
                 for (auto& conv : sconv) {
                     TailConv& t = *conv;
                     const int r = t.bakeSource;
@@ -5624,9 +6538,14 @@ struct Engine::Impl {
                     const size_t idx0 = (size_t)gcount & ringMask;
                     const bool ringContig = (idx0 + (size_t)m <= ringMask + 1);
                     for (int s : sources) {
-                        const float* g = &lateGuse[((size_t)r * S + s) * 8];
-                        if (g[0] == 0.f && g[1] == 0.f && g[2] == 0.f && g[3] == 0.f && g[4] == 0.f && g[5] == 0.f && g[6] == 0.f) continue;
+                        const size_t base = ((size_t)r * S + s) * 8;
+                        const float* g = &gain[base];
                         const float* fr = srcs[(size_t)s]->ring.data();
+                        if (stateFeedMoving) {
+                            accumulateStateFeedRamp(g, stateFeedDelta.data() + base, fr, y, ph, m);
+                            continue;
+                        }
+                        if (g[0] == 0.f && g[1] == 0.f && g[2] == 0.f && g[3] == 0.f && g[4] == 0.f && g[5] == 0.f && g[6] == 0.f) continue;
                         int j = 0;
                        #if VERB_REQUIRE_AVX2
                         if (ringContig) {
@@ -5909,7 +6828,7 @@ struct Engine::Impl {
                 if (p7Enabled) p7.tailBlockNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ttb0).count();
             }
         }
-        publishedDiffractionMisses.store(diffractionScratch.capacityMisses + quickScratch.capacityMisses,std::memory_order_relaxed);
+        publishedDiffractionMisses.store(baseEarlySolve.scratch.capacityMisses + quickScratch.capacityMisses,std::memory_order_relaxed);
         streamPos.store(gcount, std::memory_order_release);
         ++tailWorkCalls;
         tailWorkLast = tailWorkCur;
@@ -6240,6 +7159,7 @@ void Engine::commitGroupRouting(
                 std::swap(a.preSplit, b.preSplit);
                 std::swap(a.preFreshSplit, b.preFreshSplit);
                 std::swap(a.motionSlices, b.motionSlices);
+                std::swap(a.motionIncomingSlices, b.motionIncomingSlices);
                 std::swap(a.motionActivePre, b.motionActivePre);
                 std::swap(a.motionIncomingPre, b.motionIncomingPre);
                 std::swap(a.motionSplit, b.motionSplit);
@@ -6252,8 +7172,12 @@ void Engine::commitGroupRouting(
                 size_t src = dst;
                 while (src < availDense && curAt[src] != want) ++src;
                 if (src < availDense && src != dst) {
-                    for (int r = 0; r < q.R; ++r)
-                        swapFdl(*q.sconv[dst * (size_t)q.R + (size_t)r], *q.sconv[src * (size_t)q.R + (size_t)r]);
+                    for (int r = 0; r < q.R; ++r) {
+                        const size_t a = dst * (size_t)q.R + (size_t)r;
+                        const size_t b = src * (size_t)q.R + (size_t)r;
+                        swapFdl(*q.sconv[a], *q.sconv[b]);
+                        q.swapMotionLanes(a, b);
+                    }
                     std::swap(curAt[dst], curAt[src]);
                 }
             }
@@ -6307,7 +7231,7 @@ void Engine::commitGroupRouting(
                     }
                     if (!carried) {
                         conv.preDoneQ = 0;
-                        conv.motionSlices = 0;
+                        conv.motionSlices = conv.motionIncomingSlices = 0;
                         conv.prePendingSlot = -1;
                         std::fill(conv.fdlNz.begin(), conv.fdlNz.end(), uint8_t(0));
                         std::fill(conv.freshNz.begin(), conv.freshNz.end(), uint8_t(0));
@@ -6315,6 +7239,7 @@ void Engine::commitGroupRouting(
                         std::fill(conv.inAcc.begin(), conv.inAcc.end(), 0.f);
                         std::fill(conv.freshPrev.begin(), conv.freshPrev.end(), 0.f);
                         std::fill(conv.freshIn.begin(), conv.freshIn.end(), 0.f);
+                        q.resetMotionLanes(row);
                     } else if (conv.motionPreRe.size() != owner.motionPreRe.size()) {
                         conv.motionSlices = 0;
                     }
@@ -6418,7 +7343,51 @@ int Engine::numReceivers() const { return p_->R; }
 int Engine::numGroups() const { return p_->cfg.groups; }
 int Engine::groupOf(int source) const { return p_->groupIds[(size_t)p_->sourceGroupIndex[(size_t)source]]; }
 double Engine::sampleRate() const { return p_->sr; }
-double Engine::tailSeconds() const { return std::max(p_->renderedSeconds.load(), p_->portalTailSec.load()); }
+double Engine::tailSeconds() const {
+    const auto samples = p_->audibleStateSamples.load(std::memory_order_relaxed);
+    return std::max(samples ? samples / p_->sr : p_->renderedSeconds.load(), p_->portalTailSec.load());
+}
+void Engine::setSceneState(double x) noexcept {
+    p_->statePosition.store(clampTo(x, 0., 1., 0.), std::memory_order_relaxed);
+}
+
+StateTailRender Engine::stateTailRender() const noexcept {
+    return p_->audibleStateRender.load(std::memory_order_relaxed);
+}
+bool Engine::sceneStatesPauseBake() const noexcept {
+    return p_->stateBakePaused.load(std::memory_order_acquire);
+}
+StateTailStatus Engine::stateTailStatus() const {
+    auto& q = *p_;
+    std::shared_ptr<const World> world;
+    { std::lock_guard<std::mutex> lock(q.worldMx); world = q.latest; }
+    StateTailStatus status;
+    if (world->sc.stateAxes.empty()) return status;
+    {
+        std::lock_guard<std::mutex> lock(q.stateStatusMx);
+        if (q.stateStatusScene == world->serial) status = q.stateStatus;
+        else {
+            const bool haveStatus = q.stateStatus.keyCount > 0;
+            const bool liveMotion = (q.motionRequest.load(std::memory_order_relaxed) & 1) && !q.cfg.manualWorker;
+            if (haveStatus && liveMotion) status = q.stateStatus;
+            else {
+                status.phase = haveStatus ? StateTailPhase::Stale : StateTailPhase::Preparing;
+                status.reasonCode = haveStatus ? "state-rebuilding" : "";
+            }
+            const auto& keys = world->sc.stateAxes.front().keys;
+            status.keyCount = (int)keys.size();
+            for (size_t i = 0; i < keys.size(); ++i) {
+                const auto sameKey = [&](const StateTailStatus::Key& old) { return old.ready && old.index == keys[i].index; };
+                const auto end = q.stateStatus.keys.begin() + q.stateStatus.keyCount;
+                const bool ready = liveMotion && std::any_of(q.stateStatus.keys.begin(), end, sameKey);
+                status.keys[i] = {keys[i].index, keys[i].pos, ready};
+            }
+        }
+    }
+    status.selectedKey = q.audibleStateKey.load(std::memory_order_relaxed);
+    status.bakePaused = world->pauseBake;
+    return status;
+}
 void Engine::setPortals(const std::vector<Portal>& portals) { p_->setPortalsImpl(portals); }
 void Engine::setSourcePosition(int s, double x, double y, double z) {
     p_->params[s * 4 + 0].store(x); p_->params[s * 4 + 1].store(y); p_->params[s * 4 + 2].store(z);
@@ -6528,7 +7497,8 @@ bool Engine::autoLevelMoving() const {return p_->streamPos.load(std::memory_orde
 std::shared_ptr<const AutoLevelEnergy> Engine::autoLevelEnergy() const { return std::atomic_load(&p_->autoEnergy); }
 void Engine::runWorkerStep() {
     if (p_->shared) p_->sharedWorkerStep(); else p_->perSourceWorkerStep();
-    p_->bakeWorkerStep();
+    p_->runBakeWorker();
+    p_->stateWorkerStep();
 }
 Engine::MotionStats Engine::motionStats() const {
     MotionStats m;
@@ -6637,12 +7607,14 @@ bool Engine::copyTailForOffline(const Engine& reference) {
     const auto targetRequest = dst.motionRequest.load(std::memory_order_acquire);
     if ((sourceRequest & 1) != (targetRequest & 1)) return false;
     const MotionPhoto* motion = nullptr;
+    const Impl::MotionStateSet* motionState = nullptr;
     if (sourceRequest & 1) {
         if (reference.motionTailState() != MotionTailState::Ready) return false;
         int bank = src.motionPending.load(std::memory_order_acquire);
         if (bank < 0) bank = src.motionPublished.load(std::memory_order_acquire);
         if (bank < 0) return false;
         motion = &src.motionPhotos[bank];
+        motionState = src.motionStateSets[bank].get();
         if (motion->request != sourceRequest || motion->scene != src.geomSerial.load(std::memory_order_acquire) ||
             motion->quality != src.qualitySerial.load(std::memory_order_acquire)) return false;
     }
@@ -6657,6 +7629,9 @@ bool Engine::copyTailForOffline(const Engine& reference) {
     if(!audibleWorld || (motion && motion->scene != audibleWorld->serial))return false;
     dst.worlds.push_back(audibleWorld);dst.latest=audibleWorld;
     dst.geomSerial=audibleWorld->serial;dst.serialCounter=std::max(dst.serialCounter,audibleWorld->serial);
+    const bool hasStates = !audibleWorld->sc.stateAxes.empty();
+    if (dst.stateAxisPresent.exchange(hasStates, std::memory_order_relaxed) || hasStates) ++dst.refreshCount;
+    dst.stateBakePaused.store(audibleWorld->pauseBake, std::memory_order_relaxed);
     std::atomic_store(&dst.analysisScene,std::shared_ptr<const Scene>(audibleWorld,&audibleWorld->sc));
     dst.pendingWorld.store(audibleWorld.get(),std::memory_order_release);
     size_t longest=0;
@@ -6713,15 +7688,59 @@ bool Engine::copyTailForOffline(const Engine& reference) {
         photo.request = targetRequest;
         photo.quality = dst.qualitySerial.load(std::memory_order_acquire);
         auto& gains = dst.motionGains[0];
-        for (auto& envelope : gains.windows)
-            for (auto& window : envelope) window.fill(1.f);
-        for (auto& feed : gains.feed) feed.fill(1.f);
+        Impl::resetMotionGains(gains, &photo);
         dst.motionActive = 0;
         dst.motionPublished.store(0, std::memory_order_release);
         dst.roomTailLength.store(photo.length, std::memory_order_relaxed);
         dst.motionReadyScene.store(photo.scene, std::memory_order_relaxed);
         dst.motionReadyQuality.store(photo.quality, std::memory_order_relaxed);
         dst.motionReadyRequest.store(photo.request, std::memory_order_release);
+        if (hasStates || dst.motionStateSets[0] || dst.motionStateSets[1]) {
+            // Copy immutable response data. Every stem gets fresh gain, EQ and
+            // input history storage, independent of how long the host has played.
+            dst.motionIncoming = -1;
+            dst.motionStateDrain = -1;
+            dst.audioMotionStates[0] = dst.audioMotionStates[1] = nullptr;
+            dst.motionPending.store(-1, std::memory_order_relaxed);
+            dst.pendingMotionState.store(nullptr, std::memory_order_relaxed);
+            dst.motionStateSets[0].reset();
+            dst.motionStateSets[1].reset();
+            dst.motionFields[0].listenerValid = dst.motionFields[0].photoValid = dst.motionFields[0].exteriorValid = false;
+            for (int i = 0; i < (dst.shared ? dst.groupRows : dst.S); ++i) {
+                auto& conv = dst.motionConv(i);
+                conv.hoSlot = -1;
+                conv.publishedHandover.store(-1, std::memory_order_relaxed);
+            }
+            if (motionState) {
+                auto target = std::make_unique<Impl::MotionStateSet>();
+                target->world = audibleWorld;
+                target->ready = motionState->ready;
+                target->alternate = motionState->alternate;
+                target->anchorsLimited = motionState->anchorsLimited;
+                target->correlation = motionState->correlation;
+                target->partitions = motionState->partitions;
+                target->weights = mixStateWeights(audibleWorld->sc.stateAxes.front(),
+                    dst.statePosition.load(std::memory_order_relaxed), target->ready);
+                target->pair = Impl::stateBlockKeys(target->weights, target->weights, target->ready, true);
+                target->blockGains.resize((size_t)dst.B);
+                if (target->alternate) target->basePower.resize(dst.motionPowerCacheSize());
+                target->bytes += Impl::memoryFor(target->blockGains) + Impl::memoryFor(target->basePower);
+                for (size_t k = 1; k < motionState->keys.size(); ++k) {
+                    const auto& key = motionState->keys[k];
+                    if (!key) continue;
+                    auto copy = dst.cloneMotionStateKey(*key);
+                    target->keyBytes[k] = dst.motionKeyBytes(*copy);
+                    target->bytes += target->keyBytes[k];
+                    target->keys[k] = std::move(copy);
+                }
+                if (motionState->anchors) dst.cloneMotionAnchors(*target, *motionState->anchors);
+                dst.audioMotionStates[0] = target.get();
+                dst.motionStateSets[0] = std::move(target);
+            } else if (hasStates) {
+                dst.rejectedMotionState = {{photo.scene, photo.quality, photo.request}};
+                dst.motionStateFailure = "state-memory-budget";
+            }
+        }
     }
     dst.renderedSeconds.store(longest/dst.sr);
     return true;
@@ -6731,7 +7750,7 @@ bool Engine::copyTailForOffline(const Engine& reference) {
 
 
 namespace verb {
-void Engine::armRecordedPass(){p_->passCommand.store(1,std::memory_order_release);}
+void Engine::armRecordedPass(){if(!sceneStatesPauseBake())p_->passCommand.store(1,std::memory_order_release);}
 void Engine::stopRecordedPass(){p_->passCommand.store(2,std::memory_order_release);}
 void Engine::clearRecordedPass() {
     std::lock_guard<std::mutex> lock(p_->bakeRequestMx);
@@ -6742,7 +7761,16 @@ void Engine::clearRecordedPass() {
     cache.erase(std::remove_if(cache.begin(),cache.end(),[](const auto& entry){return entry.table.path.recorded;}),cache.end());
     p_->applyBakedPathsLocked(p_->declaredPaths);
 }
-void Engine::recordPassAudio(bool playing) noexcept {p_->recordPassAudio(playing);}
+void Engine::recordPassAudio(bool playing) noexcept {
+    if (sceneStatesPauseBake()) {
+        int armed = 1;
+        p_->passCommand.compare_exchange_strong(armed, 0, std::memory_order_acq_rel);
+        if (p_->passState.load(std::memory_order_relaxed) == 1)
+            p_->passCommand.store(2, std::memory_order_release);
+        playing = false;
+    }
+    p_->recordPassAudio(playing);
+}
 Engine::RecordedPassStats Engine::recordedPassStats() const noexcept {
     if(p_->passClearPending.load(std::memory_order_acquire))return {};
     RecordedPassStats s;s.state=p_->passState.load(std::memory_order_acquire);s.samples=p_->passCount.load(std::memory_order_acquire);s.offPass=p_->passOff.load(std::memory_order_relaxed);return s;
@@ -6886,7 +7914,7 @@ void Engine::setBakedPaths(const std::vector<BakedPath>& declared, const std::ve
 }
 void Engine::requestPathBake(unsigned workers) {
     std::lock_guard<std::mutex>lock(p_->bakeRequestMx);
-    if (p_->motionRequest.load(std::memory_order_acquire) & 1) return;
+    if (sceneStatesPauseBake() || (p_->motionRequest.load(std::memory_order_acquire) & 1)) return;
 #if defined(_WIN32)
     if (bake_diag::enabled()) {
         p_->requestedDiagnostics.reset();
@@ -6948,6 +7976,13 @@ Engine::BakeTrace Engine::bakeTrace() const {
 Engine::BakeStats Engine::bakeStats() const {
     BakeStats s;
     std::lock_guard<std::mutex>lock(p_->bakeRequestMx);
+    if (sceneStatesPauseBake()) {
+        s.state = BakeState::Blocked;
+        s.waitReason = BakeStats::sceneStatesPaused;
+        s.hash = p_->bakeHash.load();
+        s.lookups = p_->bakeLookups.load();
+        return s;
+    }
     s.state=p_->bakeState.load();s.waitReason=p_->bakeWaitReason.load();s.workers=p_->bakeWorkers.load();
     if(p_->bakeEnabled.load()&&p_->cfg.motionMode>=2&&!p_->bakePaths.empty()){
         const auto& path=p_->bakePaths.front();
@@ -6995,7 +8030,8 @@ bool Engine::installBakedTables(const std::vector<BakedTable>& tables) {
     std::lock_guard<std::mutex>lock(p_->bakeRequestMx);
     auto&q=*p_;
     auto reject=[](const char*){return false;}; // the reason string at each call site documents why a table is refused
-    if(!q.bakeEnabled.load()||q.bakeRequested.load()||q.bakeGroups.empty()||q.cfg.motionMode<2)return reject("precondition");
+    const bool paused = sceneStatesPauseBake();
+    if(!q.bakeEnabled.load()||(!paused&&q.bakeRequested.load())||q.bakeGroups.empty()||q.cfg.motionMode<2)return reject("precondition");
     if(tables.size()!=q.bakeGroups.size())return reject("group count");
     std::vector<BakedTable> list,shaped;list.reserve(tables.size());
     bool deferred=false;
@@ -7022,7 +8058,7 @@ bool Engine::installBakedTables(const std::vector<BakedTable>& tables) {
         // The live world may still be settling right after a rebuild (the auto tail/pose is applied a moment later), so a
         // mismatch now is not final: the verified-shape tables are parked in the cache and the worker re-checks the content
         // signature until it matches (restored) or never does (edited elsewhere / old estimator / other layout: stays notBaked).
-        if(!q.groupSigMatch(gr.spec,true).matches(t.contentSig,true)){deferred=true;continue;}
+        if(paused||!q.groupSigMatch(gr.spec,true).matches(t.contentSig,true)){deferred=true;continue;}
         q.restampBakedTableLocked(t);
         if(!q.bakeContextTable(t,true))return reject("context after restamp");
         list.push_back(std::move(t));
@@ -7125,6 +8161,10 @@ Engine::P7ProfileStats Engine::p7ProfileStats() const {
     s.workerSettleTriggers = q.workerSettleTriggers.load(std::memory_order_relaxed);
     s.workerLegacyTriggers = q.workerLegacyTriggers.load(std::memory_order_relaxed);
     s.workerJumpTriggers = q.workerJumpTriggers.load(std::memory_order_relaxed);
+    s.motionPhotoBuilds = q.motionPhotoBuilds.load(std::memory_order_relaxed);
+    s.motionGridBuilds = q.motionGridBuilds.load(std::memory_order_relaxed);
+    s.motionAnchorBuilds = q.motionAnchorBuilds.load(std::memory_order_relaxed);
+    s.motionAnchorNs = q.motionAnchorNs.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -7150,5 +8190,9 @@ void Engine::resetP7ProfileStats() {
     q.workerSettleTriggers.store(0, std::memory_order_relaxed);
     q.workerLegacyTriggers.store(0, std::memory_order_relaxed);
     q.workerJumpTriggers.store(0, std::memory_order_relaxed);
+    q.motionPhotoBuilds.store(0, std::memory_order_relaxed);
+    q.motionGridBuilds.store(0, std::memory_order_relaxed);
+    q.motionAnchorBuilds.store(0, std::memory_order_relaxed);
+    q.motionAnchorNs.store(0, std::memory_order_relaxed);
 }
 }

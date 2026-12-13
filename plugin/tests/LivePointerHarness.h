@@ -62,6 +62,7 @@ static int runLivePointerHarness(VerbProcessor& p) {
         if (op == "externalRevision") p.bumpRevision();
         bool roundtrip = true; double impulseEnergy = 0, impulsePeak = 0;
         if (op == "reload") { juce::String why; const auto preset=p.getRoomPresetText(); root.getChildFile("roundtrip.verbroom").replaceWithText(preset); roundtrip=p.loadRoomPresetText(preset,why)&&ready(p); }
+        if (op == "loadSceneFile") { const auto file=juce::File(prop(r,"path").toString()); if (file.existsAsFile()) { p.loadSceneText(file.loadFileAsString(), file.getFileNameWithoutExtension(), true); roundtrip=ready(p); } else roundtrip=false; }
         if (op == "impulse" || op == "reload") {
             for (int i=0;i<400;++i) { block.clear(); if(i==0) block.setSample(0,0,1); p.processBlock(block,midi); impulsePeak=std::max(impulsePeak,(double)block.getMagnitude(0,256)); for(int c=0;c<2;++c) for(int j=0;j<256;++j) impulseEnergy+=std::pow(block.getSample(c,j),2); }
         }

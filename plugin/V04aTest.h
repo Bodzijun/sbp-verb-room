@@ -11,10 +11,10 @@ static int testV04aPathShapes() {
         p.setPlayConfigDetails(2, 2, 48000, 128);
         p.prepareToPlay(48000, 128);
         check(waitReady(p, 90), "V04a Default Room loads");
-        bool hostOrder = p.getParameters().size() == 299;
-        for (int index = 283; index < p.getParameters().size(); ++index) {
+        bool hostOrder = p.getParameters().size() == verbp::kProcessorParamCount;
+        for (int index = verbp::kModOutParamFirstIndex; index <= verbp::kModOutParamLastIndex; ++index) {
             const auto* param = dynamic_cast<const juce::AudioProcessorParameterWithID*>(p.getParameters()[index]);
-            hostOrder &= param && param->paramID == "mo" + juce::String(index - 282);
+            hostOrder &= param && param->paramID == "mo" + juce::String(index - verbp::kModOutParamFirstIndex + 1);
         }
         check(hostOrder, "V04a APVTS count (283) + Mod Out 1..16 (indices 283..298) unchanged");
     }

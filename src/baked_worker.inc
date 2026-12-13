@@ -1096,8 +1096,11 @@
         seen=gcount;
         const float invB=1.f/(float)B;
         const int bins=B+1;
+        const int windows = !shared && motionAudio && wd->exteriorMotionDoor()
+            ? 1 + (int)(std::lower_bound(eqWinEndK.begin(), eqWinEndK.end(), sl.partitions) - eqWinEndK.begin())
+            : kBakeWinCount;
         std::fill_n(out,(size_t)B,0.f);
-        for(int w=0;w<kBakeWinCount;++w){
+        for(int w=0;w<windows;++w){
             inverseRaw(&eqWinRe[(size_t)w*(size_t)bins],&eqWinIm[(size_t)w*(size_t)bins],eqWinTmp.data());
             auto& lp=lpAll[(size_t)w];
             if(resetLp)for(int b=0;b<NB-1;++b)lp[(size_t)b]=eqWinTmp[0];

@@ -4,6 +4,8 @@ import { sourceStripColour } from '../viewport/colour.js';
 import { cornerRepair } from '../pages/edit-room.js';
 import { zonesPanel } from './zones-panel.js';
 import { portalsPanel } from './portals-panel.js';
+import { sceneStatesPanel } from './scene-states-panel.js';
+import { materialDisplayName } from '../state/scene-states.js';
 // Edit-page inspector: two tabs (Selected object / Scene) with accordion sections.
 // Open/closed state and the active tab live in the session view state; only the
 // first section of a tab is open until the user changes it.
@@ -23,6 +25,7 @@ export function editInspector(ctx) {
       { key: 'air', title: 'Air', hint: 'temperature · humidity', nodes: p.air },
       (() => { const z = zonesPanel(ctx); return { key: 'zones', title: 'Zones', hint: z.hint, nodes: z.nodes }; })(),
       { key: 'portals', title: 'Portals (Preview)', ...portalsPanel(ctx) },
+      { key: 'sceneStates', title: 'Scene States (Preview)', ...sceneStatesPanel(ctx) },
       { key: 'clutter', title: 'Clutter', nodes: p.clutter },
       { key: 'rough', title: 'Roughness', nodes: p.roughness },
       { key: 'autoRange', title: 'Automation range', hint: p.autoRangeHint, nodes: p.automationRange },
@@ -39,7 +42,7 @@ export function editInspector(ctx) {
     if (p) body.push(element('div', { className: 'obj-title', text: (surfaces.length > 1 ? `${surfaces.length} surfaces` : [`${p.ref.kind} ${p.ref.index + 1}`, p.obj.editor.name].filter(Boolean).join(' · ')) + (others ? ` + ${others} other object${others > 1 ? 's' : ''}` : '') }),
       ...(p.dimensions?.length ? [element('div', { className: 'surface-dimensions stack' }, p.dimensions)] : []),
       ...accordion(store, 'surface', [
-      { key: 'material', title: 'Material', hint: p.mat ? p.mat.name.replace(/_/g, ' ') : 'opening', nodes: p.material }, { key: 'surface', title: 'Surface', nodes: p.surface },
+      { key: 'material', title: 'Material', hint: p.materialHint ?? (p.mat ? materialDisplayName(p.mat.name) : 'opening'), nodes: p.material }, { key: 'surface', title: 'Surface', nodes: p.surface },
       { key: 'scatter', title: 'Scatter & transmission', nodes: p.scatter }, { key: 'heights', title: 'Heights & openings', nodes: p.heights }]));
   } else body.push(element('div', { className: 'empty-state' }, [element('b', { text: 'Nothing selected' }), note('Click an object in the viewport or outliner. Air, clutter and room settings are on the Scene tab.'), button('Open Scene settings', () => store.setView({ inspectorTab: 'scene' }))]));
   const head = ref && tab === 'selected' ? button('× Clear', () => store.setView({ selection: [] }), { className: 'inspector-clear', 'aria-label': 'Clear selection' }) : null;

@@ -134,6 +134,36 @@ set_tests_properties(r062_orientation_undo PROPERTIES
 add_test(NAME r062b_transitions COMMAND VerbPluginTest)
 set_tests_properties(r062b_transitions PROPERTIES
     ENVIRONMENT "VERB_ONLY_R062B=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 360)
+add_test(NAME r070_c3a_params COMMAND VerbPluginTest)
+set_tests_properties(r070_c3a_params PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_C3A=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
+add_test(NAME r070_c1_state_tail COMMAND VerbPluginTest)
+set_tests_properties(r070_c1_state_tail PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_C1=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
+add_test(NAME r070_c1b_state_mix COMMAND VerbPluginTest)
+set_tests_properties(r070_c1b_state_mix PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_C1B=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
+add_test(NAME r070_c2_state_early COMMAND VerbPluginTest)
+set_tests_properties(r070_c2_state_early PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_C2=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
+add_test(NAME r070_c5b_demo_room COMMAND VerbPluginTest)
+set_tests_properties(r070_c5b_demo_room PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_C5B=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
+add_test(NAME r070_d1_listener_preset COMMAND VerbPluginTest)
+set_tests_properties(r070_d1_listener_preset PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_D1=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
+add_test(NAME r070_d3_motion_preset COMMAND VerbPluginTest)
+set_tests_properties(r070_d3_motion_preset PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_D3=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
+add_test(NAME r070_d5_motion_preset COMMAND VerbPluginTest)
+set_tests_properties(r070_d5_motion_preset PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_D5=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
+add_test(NAME r070_d7_house_preset COMMAND VerbPluginTest)
+set_tests_properties(r070_d7_house_preset PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_D7=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
+add_test(NAME r070_d8_street_preset COMMAND VerbPluginTest)
+set_tests_properties(r070_d8_street_preset PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R070_D8=1;VERB_P7_PROFILE=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
 add_test(NAME vsl_hall_presets COMMAND VerbPluginTest)
 set_tests_properties(vsl_hall_presets PROPERTIES
     ENVIRONMENT "VERB_VSL_HALL_ONLY=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 360)
@@ -148,6 +178,20 @@ target_link_libraries(VerbEditorCommandTest PRIVATE
     juce::juce_recommended_config_flags)
 add_test(NAME editor_commands COMMAND VerbEditorCommandTest)
 set_tests_properties(editor_commands PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
+
+# R070-C3b: WebView contract 1.6 Scene States headless contract test (Windows / macOS / Linux).
+juce_add_console_app(VerbR070C3bContractTest PRODUCT_NAME "VerbR070C3bContractTest")
+target_sources(VerbR070C3bContractTest PRIVATE tests/R070C3bContractTest.cpp ${VERB_PLUGIN_SOURCES})
+target_compile_definitions(VerbR070C3bContractTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1 "VERB_WEB_PLUGIN_VERSION=\"${PROJECT_VERSION}\"")
+target_link_libraries(VerbR070C3bContractTest PRIVATE
+    verbcore
+    juce::juce_audio_utils
+    juce::juce_recommended_config_flags)
+if(MSVC)
+  target_link_options(VerbR070C3bContractTest PRIVATE /STACK:4194304)
+endif()
+add_test(NAME r070_c3b_contract COMMAND VerbR070C3bContractTest)
+set_tests_properties(r070_c3b_contract PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
 
 # Stage 2 regression fixtures and DSP verification (all artifacts stay in the development tree).
 add_executable(stage2_test ../src/stage2_test.cpp)

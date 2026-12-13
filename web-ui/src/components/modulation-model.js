@@ -41,6 +41,7 @@ export const MOD_TARGETS = [
   { id: 'portalLevel', label: 'Portal level Δ', shortLabel: 'Portal level Δ', unit: 'dB', min: -48, max: 48, defaultOut: [0, 0], step: 0.5, global: true, spatial: true },
   { id: 'directivityAmount', label: 'Directivity amount', shortLabel: 'Directivity amount', unit: 'pp', min: -100, max: 0, defaultOut: [0, 0], step: 1, global: false, spatial: true, desc: '0% omni, 100% original profile Amount. Affects direct, diffracted and early sound. The tail and Portal feed stay at their base settings.' },
   { id: 'outBusLevel', label: 'Out bus level Δ', shortLabel: 'Out bus level Δ', unit: 'dB', min: -60, max: 12, defaultOut: [0, 0], step: 0.5, global: true, spatial: true, desc: 'Out bus level Δ scales wet, dry, LFE, Portal return and held Freeze audio.' },
+  { id: 'sceneState', label: 'Scene state Δ', shortLabel: 'Scene state Δ', unit: '', min: -1, max: 1, defaultOut: [0, 1], step: 0.01, global: true, sceneStates: true, desc: 'Modulates Scene State 1 (Creative mode only; summed with host Scene State 1 and clamped to [0, 1]).' },
   { id: 'none', label: 'Host output only', shortLabel: 'Host out', unit: '', min: 0, max: 1, defaultOut: [0, 1], step: 0.01, global: true, hostOnly: true }
 ];
 
@@ -49,7 +50,13 @@ export const TARGET_MAP = new Map(MOD_TARGETS.map(t => [t.id, t]));
 export const driverMeta = id => DRIVER_MAP.get(id) || MOD_DRIVERS[0];
 export const targetMeta = id => TARGET_MAP.get(id) || MOD_TARGETS[0];
 export const hasSpatialRouting = state => state?.capabilities?.features?.['modulation.spatialRouting']?.available === true;
-export const supportsModRoute = (state, route) => hasSpatialRouting(state) || !(driverMeta(route?.driver).spatial || targetMeta(route?.target).spatial);
+export const hasSceneStates = state => state?.capabilities?.features?.['scene.states']?.available === true;
+export const supportsModRoute = (state, route) => {
+  const dm = driverMeta(route?.driver), tm = targetMeta(route?.target);
+  if ((dm.spatial || tm.spatial) && !hasSpatialRouting(state)) return false;
+  if (tm.sceneStates && !hasSceneStates(state)) return false;
+  return true;
+};
 export const hasValidReference = (route, numSources) => Number.isInteger(route.refObject) &&
   route.refObject >= 0 && route.refObject < numSources && route.refObject !== route.object;
 export const isGlobalTarget = id => !!targetMeta(id).global;
@@ -83,6 +90,10 @@ export function audioTargetAvailable(state, route) {
   if (route?.target === 'portalLevel') {
     return (state?.document?.portals ?? []).some(portal =>
       portal.enabled !== false && (!route.portalId || portal.id === route.portalId));
+  }
+  if (route?.target === 'sceneState') {
+    const axis = route.stateAxis ?? 1;
+    return (state?.document?.scene?.stateAxes ?? []).some(ax => ax.id === axis);
   }
   return route?.target !== 'outBusLevel' || (!!route.outBus && stemEnabled(state, route.outBus));
 }
@@ -352,6 +363,8 @@ export function normalizeRoute(raw, numSources = 32) {
       ? { portalId: r.portalId } : {}),
     ...(target === 'outBusLevel' && Number.isInteger(r.outBus) && r.outBus >= 1 && r.outBus <= 4
       ? { outBus: r.outBus } : {}),
+    ...(target === 'sceneState'
+      ? { stateAxis: Number.isInteger(r.stateAxis) && r.stateAxis === 1 ? r.stateAxis : 1 } : {}),
     ...(hostOut > 0 ? { hostOut } : {}),
     attackMs: clampFin(Number(r.attackMs), 0, 2000, 15),
     releaseMs: clampFin(Number(r.releaseMs), 0, 5000, 80)
@@ -746,7 +759,7 @@ export function previewRouteDriverRaw(state, route, tSec = 0, poseCache = null, 
 
 export function evaluateModTargetValue(curve, raw, target) {
   const value = evaluateModCurve(curve, raw);
-  if (target !== 'portalLevel' && target !== 'directivityAmount') return value;
+  if (target !== 'portalLevel' && target !== 'directivityAmount' && target !== 'sceneState') return value;
   const { min, max } = targetMeta(target);
   return Math.max(min, Math.min(max, value));
 }

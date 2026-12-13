@@ -74,12 +74,12 @@ static int testV04dLinkToPath() {
         auto pp = makeProc(2);
         check(pp != nullptr, "V04d Default Room loads");
         if (pp) {
-            bool hostOrder = pp->getParameters().size() == 299;
-            for (int index = 283; index < pp->getParameters().size(); ++index) {
+            bool hostOrder = pp->getParameters().size() == verbp::kProcessorParamCount;
+            for (int index = verbp::kModOutParamFirstIndex; index <= verbp::kModOutParamLastIndex; ++index) {
                 const auto* param = dynamic_cast<const juce::AudioProcessorParameterWithID*>(pp->getParameters()[index]);
-                hostOrder &= param && param->paramID == "mo" + juce::String(index - 282);
+                hostOrder &= param && param->paramID == "mo" + juce::String(index - verbp::kModOutParamFirstIndex + 1);
             }
-            check(hostOrder, "V04d APVTS count 283 + Mod Out 1..16 (host indices 283..298) unchanged — no new parameter");
+            check(hostOrder, "V04d APVTS count 283 + Mod Out 1..16 (host indices 283..298) unchanged");
         }
     }
 

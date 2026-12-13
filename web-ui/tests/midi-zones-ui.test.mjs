@@ -106,18 +106,25 @@ test('V04e Browser: Zones toggle hides zones + labels in every view, keeps the e
       const { page, errors } = await openPage(browser, url, 'zones-creative', viewport);
       const vp = 'section.viewport';
       const drawn = () => page.evaluate(sel => document.querySelector(sel)?.dataset.zonesDrawn, vp);
+      // R070-D4: the Zones switch lives in the Objects menu now (same data-zones-toggle attribute); open it, close it again for shots.
       const toggle = page.locator('[data-zones-toggle]');
+      const openObjects = async () => { if (!(await page.locator('[data-vis-popup=objects]').count())) await page.click('[data-vis-trigger=objects]'); await page.locator('[data-vis-popup=objects]').waitFor(); };
+      const closeObjects = async () => { if (await page.locator('[data-vis-popup=objects]').count()) { await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('.vis-popup')); } };
       await page.evaluate(() => window.verbRoom.store.setView({ projection: 'plan' }));
       await page.waitForFunction(sel => document.querySelector(sel)?.dataset.zonesDrawn === '2', vp);
+      await openObjects();
       assert.equal(await toggle.getAttribute('data-zones-toggle'), 'on');
       assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
       const box = await toggle.boundingBox();
       assert.ok(box && box.x + box.width <= viewport.width && box.y + box.height <= viewport.height, 'toggle visible in the compact toolbar');
+      await closeObjects();
       await page.screenshot({ path: path.join(SHOTS_DIR, `zones-toggle-on-plan-${tag}.png`) });
+      await openObjects();
       await toggle.click();
       await page.waitForFunction(sel => document.querySelector(sel)?.dataset.zonesDrawn === '0', vp);
       assert.equal(await page.evaluate(() => window.verbRoom.store.state.preferences.showZones), false);
       assert.equal(await page.evaluate(() => 'showZones' in window.verbRoom.store.state.document), false, 'not part of the scene document');
+      await closeObjects();
       await page.screenshot({ path: path.join(SHOTS_DIR, `zones-toggle-off-plan-${tag}.png`) });
       for (const projection of ['front', 'side', '3d']) {
         await page.evaluate(p => window.verbRoom.store.setView({ projection: p }), projection);
@@ -141,7 +148,9 @@ test('V04e Browser: Zones toggle hides zones + labels in every view, keeps the e
         assert.equal(hit, 0);
       }
       await page.evaluate(() => window.verbRoom.store.setView({ page: 'main', projection: 'plan' }));
+      await openObjects();
       await page.locator('[data-zones-toggle]').click();
+      await closeObjects();
       await page.waitForFunction(sel => document.querySelector(sel)?.dataset.zonesDrawn === '2', vp);
       assert.equal(await page.evaluate(() => window.verbRoom.store.state.preferences.showZones), true);
       assert.deepEqual(errors, []);

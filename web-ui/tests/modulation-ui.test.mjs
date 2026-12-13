@@ -42,9 +42,9 @@ async function pickScopedOption(container, name, optionText) {
   await container.page().locator('.dd-popup [role=option]', { hasText: optionText }).first().click();
 }
 
-test('modulation-model exports 18 drivers, 12 targets (incl. none), safe range clamping, Path LFO swing & math parity', () => {
+test('modulation-model exports 18 drivers, 13 targets (incl. sceneState and none), safe range clamping, Path LFO swing & math parity', () => {
   assert.equal(MOD_DRIVERS.length, 18);
-  assert.equal(MOD_TARGETS.length, 12);
+  assert.equal(MOD_TARGETS.length, 13);
   assert.equal(MOD_TARGETS.at(-1)?.id, 'none');
   assert.equal(MOD_PRESETS.length, 5);
   assert.equal(MOD_DRIVERS.find(d => d.id === 'pathPosition')?.inLabel, 'In (path 0–1)');

@@ -154,3 +154,19 @@ Because generated clutter obstacles are scattered inside the room perimeter, out
 - Use `ceiling open` (open sky / no ceiling) and enclose the clearing with a wide irregular polygon using high-absorption treeline wall materials (such as `Forest_treeline`) so early reflections from artificial walls/ceiling do not dominate.
 - Set floor absorption to natural terrain (`Soil`, `Grass`, or `Forest_meadow`, plus optional `floor_zone` patches), add optional high `ceil_zone` canopy plates (`Forest_canopy`) for overhead leaf scatter, and enable `clutter` with `materialName` set to `Tree_bark`, higher `count` (`0..100`), tall trunks (`hMin` up to `20 m`, `hMax` up to `25 m`), and `minDist` source clearance.
 - Reference the two built-in presets `Forest (open clearing)` and `Forest (dense canopy)` when authoring outdoor scenes.
+
+## 9. Scene States (Preview, 0.7.0)
+
+Discrete room material states are authored under the `#@verbroom-editor-v2` namespace in `.txt` scenes (and carried inside `.verbroom` format 2 `sceneText`):
+
+```text
+#@verbroom-editor-v2 stateAxis 1 "Studio Door" interp linear minMs 50
+#@verbroom-editor-v2 stateKey 1 0 "Closed" pos 0
+#@verbroom-editor-v2 stateKey 1 1 "Open" pos 1
+#@verbroom-editor-v2 stateSet 1 1 group "Studio_Door" material "Open"
+```
+
+- **Split door / opening segments (CRITICAL):** Always cut a doorway, window, or movable curtain panel out as its own wall segment (with a separate lintel wall above it if needed) and assign it a named surface group (`#@verbroom-editor-v1 wall ... "Studio Door" "Studio_Door" 0 0`). Never place a door segment overlapping an uncut solid partition wall — the solid wall behind it would continue blocking sound even when the door switches to `Open`.
+- **Aperture rule & opaque wall curtains:** Use the built-in `Open` material (UI label **Open aperture**, `α = 0, τ = 1`) for fully transparent openings. For retractable curtains mounted against a solid exterior wall, use the opaque built-in presets `Curtain_heavy_wall` (**Heavy wall curtain (opaque)**) and `Curtain_light_wall` (**Light wall curtain (opaque)**, `τ = 0`) so sound does not leak through the outer shell. Group overrides (`group "Name"`) always take precedence over base-material overrides (`material "BaseMat"`) on the same key.
+- **Preview budgets and invariants:** At most **1** axis (`id = 1`), **2–3** keys per axis (Base Key `0` is mandatory at `pos 0` and holds no overrides; non-base keys have `pos` in `(0, 1]` with distinct positions beyond `1e-6`), and at most **32** overrides per key. `interp` is `linear` or `smooth`; `minMs` is `0..2000` (default `50`). Resident state data shares a **256 MB** engine memory budget. Always keep Key `0` as a valid standalone base scene so 0.6.x builds load it without errors.
+- **Reference implementation:** Inspect `studioDoorStatesRoom()` (`Studio door (Scene States, Preview)`) in `plugin/RoomLibrary.h` and its verification suite in `plugin/R070C5bDemoRoomTest.h`. Verify impulses at both `x = 0` and `x = 1` (and intermediate `x` if multi-key), plus `.verbroom` round-trip with Keep I/O off and on.

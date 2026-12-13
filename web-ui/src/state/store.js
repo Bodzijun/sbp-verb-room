@@ -13,14 +13,20 @@ export function createStore(bridge) {
   const listeners = new Set(), sessionId = `web-${Date.now()}-${Math.random().toString(36).slice(2)}`, transactions = new Map();
   let state = null, serial = 0, queue = Promise.resolve(), ready = false, epoch = 0, queued = 0;
   let telemetry = {}, error = null, cornerJoinResult = null;
-  const view = { page: 'main', tab: 'decay', projection: 'plan', selection: [], portalEdit: null, energy: false, rays: false, tool: 'move', snap: true, autoLink: true, ...timelinePreferences(), bands: [true, true, true, true, true, true, true] };
+  const view = { page: 'main', tab: 'decay', projection: 'plan', selection: [], portalEdit: null, stateKeyEdit: null, stateBakeWarnAck: false, energy: false, rays: false, tool: 'move', snap: true, autoLink: true, ...timelinePreferences(), bands: [true, true, true, true, true, true, true] };
   const persistedViewState = v => {
-    const { pathOldGhost, pathShapePreview, pathShapeLast, pathPointsOpen, portalEdit, timelineFollowDaw, timelineIndependent, timelinePositions, orientLookPending, ...rest } = clone(v);
+    const { menuOpen, pathOldGhost, pathShapePreview, pathShapeLast, pathPointsOpen, portalEdit, stateKeyEdit, stateBakeWarnAck, timelineFollowDaw, timelineIndependent, timelinePositions, orientLookPending, ...rest } = clone(v);
     return rest;
   };
   const clearMissingPortal = () => {
     if (view.portalEdit != null && !state?.document.portals?.some(portal => portal.id === view.portalEdit))
       view.portalEdit = null;
+  };
+  const clearMissingStateKey = () => {
+    if (view.stateKeyEdit == null) return;
+    const axis = state?.document?.scene?.stateAxes?.[0];
+    if (!axis || view.stateKeyEdit === 0 || !axis.keys?.some(k => k.index === view.stateKeyEdit))
+      view.stateKeyEdit = null;
   };
   const notify = reason => listeners.forEach(fn => fn({ state, telemetry, error, ready, view, reason }));
   let resyncPending = false;
@@ -36,6 +42,8 @@ export function createStore(bridge) {
       const first = state === null;
       if (state?.loadSerial !== p.loadSerial) {
         cornerJoinResult = null;
+        view.stateKeyEdit = null;
+        view.stateBakeWarnAck = false;
         if (!view.timelineFollowDaw) view.timelinePositions = Object.fromEntries(
           Object.entries(p.parameters.values).filter(([id]) => /^(s\d+|l)path$/.test(id)));
       }
@@ -44,9 +52,15 @@ export function createStore(bridge) {
         const { motionTail, ...load } = telemetry['status.load'];
         telemetry = { ...telemetry, 'status.load': load };
       }
+      if (p.sceneState) telemetry = { ...telemetry, 'sceneState.live': clone(p.sceneState) };
+      else if ('sceneState.live' in telemetry) {
+        const { 'sceneState.live': _drop, ...rest } = telemetry;
+        telemetry = rest;
+      }
       state = freeze(clone(p)); ready = true;
       if (first && p.preferences?.sessionViewState) Object.assign(view, persistedViewState(p.preferences.sessionViewState));
       clearMissingPortal();
+      clearMissingStateKey();
       notify('snapshot');
     } else if (message.kind === 'patch') {
       if (!state || p.fromRevision !== state.revision) { resync(); return; }
@@ -58,7 +72,9 @@ export function createStore(bridge) {
         if (op.op === 'remove') { if (Array.isArray(parent)) parent.splice(Number(key), 1); else delete parent[key]; }
         else parent[key] = clone(op.value);
       }
-      next.revision = p.toRevision; state = freeze(next); clearMissingPortal(); notify('patch');
+      next.revision = p.toRevision;
+      if (next.sceneState) telemetry = { ...telemetry, 'sceneState.live': clone(next.sceneState) };
+      state = freeze(next); clearMissingPortal(); clearMissingStateKey(); notify('patch');
     } else if (message.kind === 'error') { error = p; if (p.resync) resync(); notify('error'); }
     else if (message.kind === 'event') {
       if (p.event === 'resync.required') { view.selection = []; resync(); }
@@ -83,7 +99,17 @@ export function createStore(bridge) {
               levels:path.bandEnergy.map((energy,b)=>10*Math.log10(Math.max(1e-30,energy)/Math.max(1e-30,directFor(path.pointIndex)?.bandEnergy[b] ?? 1))),
               surfaces:path.surfaces.map(s=>`${s.kind}:${s.index}`),synthetic:false })) };
         }
+        let sceneStateChanged = false;
+        if (p.event === 'status.load' && p.sceneStates && (Array.isArray(p.sceneStates.values) || Array.isArray(p.sceneStates.effective) || Object.hasOwn(p.sceneStates, 'selectedKey'))) {
+          const prev = telemetry['sceneState.live'];
+          const vals = Array.isArray(p.sceneStates.values) && p.sceneStates.values.length === 4 ? p.sceneStates.values.slice() : (prev?.values ?? [0, 0, 0, 0]);
+          const effs = Array.isArray(p.sceneStates.effective) && p.sceneStates.effective.length === 4 ? p.sceneStates.effective.slice() : vals.slice();
+          const sel = Object.hasOwn(p.sceneStates, 'selectedKey') ? p.sceneStates.selectedKey : prev?.selectedKey;
+          sceneStateChanged = !prev || prev.values?.[0] !== vals[0] || prev.effective?.[0] !== effs[0] || prev.selectedKey !== sel;
+          telemetry = { ...telemetry, 'sceneState.live': { values: vals, effective: effs, ...(sel !== undefined ? { selectedKey: sel } : {}) } };
+        }
         notify(p.event);
+        if (sceneStateChanged) notify('sceneState');
       }
     }
   };
@@ -159,6 +185,8 @@ export function createStore(bridge) {
     },
     setView(patch, persist = true) {
       patch={...patch};
+      // R070-D4: a preview menu never survives a page or projection switch.
+      if (('page' in patch || 'projection' in patch) && !('menuOpen' in patch)) patch.menuOpen = null;
       if(patch.energy===true&&!view.energy&&view.projection!=='plan'){patch.energyPreviousView=view.projection;patch.projection='plan';}
       else if(patch.energy===false&&view.energy){if(view.energyPreviousView&&view.projection==='plan')patch.projection=view.energyPreviousView;patch.energyPreviousView=null;}
       else if('projection' in patch&&patch.projection!==view.projection)patch.energyPreviousView=null;
@@ -184,6 +212,7 @@ export function createStore(bridge) {
       }
       Object.assign(view, patch);
       clearMissingPortal();
+      clearMissingStateKey();
       // Sticky ray source: clearing the selection (orbit, click on empty space, selecting the listener) keeps the rays of the last selected source.
       const selectedSource=view.selection.find(s=>s.kind==='source'), raySourceChanged=!!selectedSource&&selectedSource.index!==store.raySource;
       if(selectedSource)store.raySource=selectedSource.index;
@@ -204,8 +233,18 @@ export function createStore(bridge) {
       notify('transactionfailed');
       if (resetSelection) store.command({op:'session.setViewState',viewState:persistedViewState(view)});
     },
+    previewSceneState(x) {
+      const clamped = Math.max(0, Math.min(1, Number(x) || 0));
+      const prev = telemetry['sceneState.live'] || state?.sceneState || { values: [0, 0, 0, 0], effective: [0, 0, 0, 0] };
+      const vals = prev.values ? prev.values.slice() : [0, 0, 0, 0];
+      const effs = prev.effective ? prev.effective.slice() : vals.slice();
+      vals[0] = clamped;
+      effs[0] = clamped;
+      telemetry = { ...telemetry, 'sceneState.live': { values: vals, effective: effs } };
+      notify('sceneState');
+    },
     clearError() { error = null; notify('dismiss'); },
-    async fixture(name) { epoch++; ready = false; telemetry = {}; error = null; view.selection = []; view.camera = null; await bridge.selectFixture(name); await store.command({ op: 'telemetry.subscribe', topics: ['meters', 'tail', 'status', 'analysis'] }); },
+    async fixture(name) { epoch++; ready = false; telemetry = {}; error = null; view.selection = []; view.stateKeyEdit = null; view.stateBakeWarnAck = false; view.camera = null; await bridge.selectFixture(name); await store.command({ op: 'telemetry.subscribe', topics: ['meters', 'tail', 'status', 'analysis'] }); },
     dispose() { off(); offParams(); listeners.clear(); }
   };
   return store;

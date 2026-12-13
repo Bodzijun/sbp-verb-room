@@ -70,7 +70,8 @@ inline int run() {
     {
         auto p = std::make_unique<VerbProcessor>();
         E9bAccess::useManualTailWorker(*p);
-        check(p->getParameters().size() == 299, "R062-B parameter count invariant (283 + 16 = 299)");
+        check(p->getParameters().size() == verbp::kProcessorParamCount,
+              "R062-B parameter count invariant (283 + 16 + 4 = 303)");
         check(p->setBusesLayout(makeLayout(8, juce::AudioChannelSet::stereo(), 15)), "R062-B 4-stem layout accepted");
         p->setTailSettings({4000, false});
         p->prepareToPlay(48000.0, 512);

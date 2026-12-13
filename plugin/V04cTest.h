@@ -223,7 +223,8 @@ static int testV04cZones() {
         std::unique_ptr<VerbProcessor> pp;
         check(makeProc(2, pp), "V04c end-to-end processor ready");
         auto& p = *pp;
-        check(p.getParameters().size() == 299, "V04c host parameter list unchanged: 283 APVTS + Mod Out 1..16 (299)");
+        check(p.getParameters().size() == verbp::kProcessorParamCount,
+              "V04c host parameter list: 283 APVTS + 16 Mod Out + 4 Scene State (303)");
         setP(p, "mode", 1.0);
         const auto sc = p.getDisplayScene();
         const auto mp = circlePath(sc, 4.0);

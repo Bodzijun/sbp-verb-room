@@ -77,7 +77,7 @@ test('R061 Look at: choosing the target zeroes Azimuth in one step; offset stays
     near(await effective(page, 's1az'), bearing, 'object faces the target');
     // R062: the reset is carried by path.setFlags (resetAzimuth: true) so the plug-in performs the host gesture
     // and pairs the parameter with the same undo step (no WebView-side relay companion).
-    assert.equal(await page.evaluate(() => window.verbRoom.store.state.capabilities.contractMinor), 5);
+    assert.ok(await page.evaluate(() => window.verbRoom.store.state.capabilities.contractMinor) >= 5);
     assert.equal(await page.evaluate(() => window.verbRoom.store.state.capabilities.features['orientation.resetAzimuth']?.available), true);
     const sentFlags = await page.evaluate(() => window.verbRoom.bridge.audit.filter(a => a.direction === 'out' && a.message.kind === 'command' && a.message.payload?.op === 'path.setFlags').map(a => a.message.payload));
     assert.equal(sentFlags.at(-1)?.resetAzimuth, true, 'path.setFlags sends resetAzimuth: true');

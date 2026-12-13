@@ -15,6 +15,20 @@ import { materialColour, surfaceRole } from '../viewport/colour.js';
 import { wallSelectionSummary, computeRoomMetrics } from '../viewport/room-metrics.js';
 import { viewportState } from '../viewport/effective-scene.js';
 import { sceneAutomationRange, isDefaultAutomationRange, computeFitRange } from '../bridge/mock-model.js';
+import {
+  BAKE_PAUSED_REASON,
+  BAKE_PAUSED_STATUS,
+  OVERRIDE_TARGET_HINT,
+  findStateKey,
+  findSurfaceOverrideInKey,
+  hasBakedTable,
+  isSceneStatesBakePaused,
+  materialDisplayName,
+  resolveSurfaceOverrideTargets,
+  sceneHasStateOverrides,
+  sceneStateAxis,
+  stateKeyColour
+} from '../state/scene-states.js';
 export const heading = text => element('h3', { text });
 export function parameterToggle(ctx, id, label) {
   const { store, bridge } = ctx, value = store.state.parameters.values[id];
@@ -322,7 +336,7 @@ export function listenerParts(ctx, opts = {}) {
 // ── Scene / room -----------------------------------------------------------
 export function scenePartsRoom(ctx) {
   const { store } = ctx, s = store.state.document.scene;
-  const materials = materialCatalogue(store).map(m => [m.name, m.name.replace(/_/g, ' ')]);
+  const materials = materialCatalogue(store).map(m => [m.name, materialDisplayName(m.name)]);
   const apply = (kind, preset) => store.command({ op: 'surface.applyPreset', refs: [{ kind, index: 0 }], preset });
   const factorRow = slider('Scale factor', 1, .05, 20, .01, () => {}, '×'), factor = factorRow.querySelector('.readout'), include = check('Also move sources, listener and height', false, () => {});
   factor.setAttribute('aria-label', 'Scale factor');
@@ -421,7 +435,7 @@ export function scenePartsRoom(ctx) {
   for (const [key, label] of materials) {
     if (!seenClutterMats.has(key)) { clutterMats.push([key, label]); seenClutterMats.add(key); }
   }
-  if (!seenClutterMats.has(clutterMat)) clutterMats.push([clutterMat, clutterMat.replace(/_/g, ' ')]);
+  if (!seenClutterMats.has(clutterMat)) clutterMats.push([clutterMat, materialDisplayName(clutterMat)]);
 
   return {
     room: [slider('Ceiling height', s.heightM, 1, 30, 0.001, heightM => store.command({ op: 'room.setHeight', heightM }), 'm'),
@@ -472,7 +486,102 @@ export function surfaceParts(ctx, refs) {
     element('div', { className: 'inline' }, [check('Hidden', obj.editor.hidden, hidden => command('surface.setMetadata', { hidden })), check('Locked', obj.editor.locked, locked => command('surface.setMetadata', { locked }))]),
     row('Material class', mat ? `${MATERIAL_CLASSES[mat.classId]} · read only` : 'Opening'));
   if (mat) {
-    out.material.push(materialPicker(ctx, mat.name, preset => command('surface.applyPreset', { preset })), bandEditor(store, refs, mat));
+    const stateAxis = store.view.page === 'edit' ? sceneStateAxis(s) : null;
+    const editKeyIndex = stateAxis && store.view.stateKeyEdit ? store.view.stateKeyEdit : null;
+    const editKey = editKeyIndex ? findStateKey(stateAxis, editKeyIndex) : null;
+    if (editKey) {
+      const targets = resolveSurfaceOverrideTargets(s, refs);
+      const ov = findSurfaceOverrideInKey(s, ref, editKey);
+      const baseLabel = materialDisplayName(mat.name);
+      const ovLabel = ov?.material ? materialDisplayName(ov.material.name) : null;
+      const keyCol = stateKeyColour(editKey.index);
+      const scopeDesc = targets.length === 1
+        ? (targets[0].scope === 'group'
+          ? `Target: Group "${targets[0].label}"`
+          : `Target: Material "${targets[0].label}"`)
+        : `Targets: ${targets.map(t => t.scope === 'group' ? `Group "${t.label}"` : `Material "${t.label}"`).slice(0, 2).join(', ')}${targets.length > 2 ? ` +${targets.length - 2}` : ''}`;
+      out.materialHint = ovLabel ? `${editKey.name}: ${ovLabel}` : `${baseLabel} (inherited)`;
+
+      const applyOverrideTargets = async preset => {
+        if (!targets.length) return;
+        if (targets.length === 1) {
+          await store.command({ op: 'sceneStates.setOverride', key: editKey.index, target: targets[0].target, material: preset });
+          return;
+        }
+        const tx = `state-ov-${Date.now()}`;
+        await store.command({ op: 'transaction.begin', label: 'Edit scene state overrides' }, tx);
+        for (const t of targets) {
+          await store.command({ op: 'sceneStates.setOverride', key: editKey.index, target: t.target, material: preset }, tx);
+        }
+        await store.command({ op: 'transaction.commit' }, tx);
+      };
+
+      let pendingPreset = null;
+      const bakeConfirmBox = element('div', { className: 'state-confirm-box stack', hidden: true, 'data-state-override-bake-confirm': 'true' }, [
+        element('small', { className: 'note', text: 'Adding a Scene State override pauses Bake while overrides exist (the saved table is kept).' }),
+        element('div', { className: 'state-confirm-actions' }, [
+          button('Apply & pause Bake', async () => {
+            const p = pendingPreset;
+            pendingPreset = null;
+            bakeConfirmBox.hidden = true;
+            store.view.stateBakeWarnAck = true;
+            if (p !== null) await applyOverrideTargets(p);
+          }, { className: 'primary', 'data-state-override-bake-ok': 'true' }),
+          button('Cancel', () => { pendingPreset = null; bakeConfirmBox.hidden = true; })
+        ])
+      ]);
+
+      // Always keep the clear button slot reserved so banner height never jumps when toggling an override.
+      const clearBtn = button('×', () => {
+        if (ov) store.command({ op: 'sceneStates.setOverride', key: editKey.index, target: ov.target, material: null });
+      }, {
+        className: `state-override-clear${ov ? '' : ' is-empty'}`,
+        disabled: !ov,
+        'aria-label': ov ? `Remove ${editKey.name} override` : `No ${editKey.name} override to clear`,
+        'data-clear-state-override': ov ? 'true' : 'false',
+        title: ov ? `Remove override for ${editKey.name} (revert to Base)` : 'No override active on this target'
+      });
+
+      const summaryLine = ovLabel
+        ? `Base: ${baseLabel} → ${editKey.name}: ${ovLabel}`
+        : `Base: ${baseLabel} → ${editKey.name}: (inherited)`;
+
+      const banner = element('div', {
+        className: 'state-override-banner stack',
+        style: `--state-key-col:${keyCol}`,
+        'data-state-override-banner': String(editKey.index)
+      }, [
+        element('div', { className: 'state-override-head' }, [
+          element('i', { className: 'state-key-dot', style: `background:${keyCol}`, 'aria-hidden': 'true' }),
+          element('span', { className: 'state-override-summary', 'data-state-override-summary': 'true', text: summaryLine, title: summaryLine }),
+          clearBtn
+        ]),
+        element('small', {
+          className: 'note state-override-scope',
+          'data-state-override-scope': 'true',
+          text: scopeDesc,
+          title: OVERRIDE_TARGET_HINT,
+          'aria-description': OVERRIDE_TARGET_HINT
+        }),
+        bakeConfirmBox
+      ]);
+
+      const onPickOverride = preset => {
+        if (!sceneHasStateOverrides(s) && hasBakedTable(store.state, store.telemetry) && !store.view.stateBakeWarnAck) {
+          pendingPreset = preset;
+          bakeConfirmBox.hidden = false;
+          return;
+        }
+        applyOverrideTargets(preset);
+      };
+      out.material.push(
+        banner,
+        materialPicker(ctx, ov?.material?.name || mat.name, onPickOverride),
+        note(`${OVERRIDE_TARGET_HINT} Base absorption bands stay unchanged in key edit mode.`)
+      );
+    } else {
+      out.material.push(materialPicker(ctx, mat.name, preset => command('surface.applyPreset', { preset })), bandEditor(store, refs, mat));
+    }
     const key = `${mat.name}:${mat.classId}`;
     const chosen = state.preferences?.materialColours?.[key], setColours = materialColours => store.command({ op: 'preferences.set', patch: { materialColours } });
     out.material.push(row('Display colour', element('div', { className: 'inline' }, [
@@ -1168,32 +1277,41 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
             ? `${samples} samples ready: press Bake path to compute the tail or Capture again to replace this capture.`
             : `${samples} samples kept. Bake source shows what Bake path will use.`]
           : ['Capture DAW pass for Bake', recordHelp];
+    const statesBlock = isSceneStatesBakePaused(store.state, store.telemetry);
     const motionBlocks = motionEnabled(store.state) && ![1, 2].includes(pass?.passState);
+    const recordBlocked = motionBlocks || (statesBlock && ![1, 2].includes(pass?.passState));
     recordButton.textContent = recordLabel;
-    recordButton.disabled = motionBlocks;
-    recordButton.title = motionBlocks ? 'Turn off Motion to capture a DAW pass for Bake. Motion follows the movement live and bypasses baked tables.' : recordTitle;
+    recordButton.disabled = recordBlocked;
+    recordButton.title = statesBlock && ![1, 2].includes(pass?.passState)
+      ? BAKE_PAUSED_REASON
+      : motionBlocks ? 'Turn off Motion to capture a DAW pass for Bake. Motion follows the movement live and bypasses baked tables.' : recordTitle;
     clearRecording.disabled = !recorded && ![1, 2].includes(pass?.passState);
     recordingNote.textContent = pass?.recordingNote || '';
     recordingNote.hidden = !pass?.recordingNote;
   };
+  const statesBakeNote = element('small', { className: 'note path-states-bake-note', hidden: true, text: `${BAKE_PAUSED_STATUS} · ${BAKE_PAUSED_REASON}.` });
   const updateBakeStatus = () => {
     const pass = store.telemetry['status.load']?.pathBake;
+    const statesBlock = isSceneStatesBakePaused(store.state, store.telemetry);
     const samples = pass?.passSamples ?? 0;
     const recorded = [3, 4].includes(pass?.passState) && samples >= 2;
     const usesRecording = pass?.bakeSource === 'recorded';
-    const readyToBake = recorded && usesRecording && !['baking', 'baked', 'approximate'].includes(pass.state);
-    const v = pathBakeView(pass, bakeStatusObject);
+    const readyToBake = !statesBlock && recorded && usesRecording && !['baking', 'baked', 'approximate'].includes(pass.state);
+    const v = pathBakeView(pass, bakeStatusObject, { bakePaused: statesBlock });
     bakeStatus.textContent = readyToBake ? `${v.text} · ${afterStop}` : v.text;
     bakeStatus.classList.toggle('warn', v.warn || readyToBake);
+    bakeStatus.title = statesBlock ? BAKE_PAUSED_REASON : '';
+    statesBakeNote.hidden = !statesBlock;
     bakeSource.textContent = `Bake source: ${bakeSourceText(pass)}`;
     const creativeNow = (store.state.parameters?.values?.mode ?? 0) >= 0.5;
     const endlessBypass = hasPath && p.enabled && p.closed && p.endless;
     const wanderBypass = creativeNow && hasPath && p.enabled && !!p.wander?.enabled;
-    bakeButton.classList.toggle('warn', !!v.warn);
+    bakeButton.classList.toggle('warn', !!v.warn && !statesBlock);
     bakeButton.textContent = v.label;
-    bakeButton.disabled = (motionEnabled(store.state) || endlessBypass || wanderBypass) && !v.running;
+    bakeButton.disabled = (statesBlock || motionEnabled(store.state) || endlessBypass || wanderBypass) && !v.running;
     bakeButton.title = bakeButton.disabled
-      ? (motionEnabled(store.state) ? 'Turn off Motion to bake the path.'
+      ? (statesBlock ? BAKE_PAUSED_REASON
+        : motionEnabled(store.state) ? 'Turn off Motion to bake the path.'
         : endlessBypass && wanderBypass ? 'Turn off Endless and Path wander to bake the path.'
         : endlessBypass ? 'Turn off Endless to bake the path.'
         : 'Turn off Path wander (or switch to Physical) to bake the path.')
@@ -1221,9 +1339,9 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
       bakeRow(null, [recordButton, clearRecording]),
       recordingNote,
       bakeRow(null, [bakeButton, clearButton]),
-      motionBakeNote(), bakeSource, bakeStatus
+      statesBakeNote, motionBakeNote(), bakeSource, bakeStatus
     ]);
-    bakeWrap.dispose = store.subscribe(({ reason }) => { if (reason === 'status.load') { updateAuto(); updateBakeStatus(); } });
+    bakeWrap.dispose = store.subscribe(({ reason }) => { if (['status.load', 'snapshot', 'patch'].includes(reason)) { updateAuto(); updateBakeStatus(); } });
     bakeNodes = [
       accordionSection(store, 'main.path.bake', {
         title: element('span', { className: 'path-bake-caption', text: 'Bake late tail' }),
@@ -1236,10 +1354,10 @@ export function pathControls(ctx, object, { collapsible = false } = {}) {
     const bakeActions = element('div', { className: 'path-bake-actions' }, [
       bakeRow('Bake late tail', [recordButton, clearRecording]),
       bakeRow(null, [bakeButton, clearButton]),
-      motionBakeNote(), bakeSource, recordingNote, bakeStatus
+      statesBakeNote, motionBakeNote(), bakeSource, recordingNote, bakeStatus
     ]);
     bakeActions.dispose = store.subscribe(({ reason }) => {
-      if (reason === 'status.load') { updateAuto(); updateBakeStatus(); }
+      if (['status.load', 'snapshot', 'patch'].includes(reason)) { updateAuto(); updateBakeStatus(); }
     });
     bakeNodes = [bakeActions];
   }

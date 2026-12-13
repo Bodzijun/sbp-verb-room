@@ -66,7 +66,9 @@ struct Geo {
         for(size_t z=1;z<zs.size();++z){
             if(xs[b]-xs[a]<.01 || ys[e]-ys[d]<.01)continue;
             bool side[4]={},opaque[4]={};
-            for(const auto& w:s.walls){
+            for(int wi=0;wi<W;++wi){
+                if(stateMask.wallExcludedFromShells(wi))continue;
+                const auto& w=s.walls[(size_t)wi];
                 if(w.z0>zs[z-1] || w.z1<zs[z])continue;
                 int k=-1;
                 if(w.ax==w.bx && std::min(w.ay,w.by)==ys[d] && std::max(w.ay,w.by)==ys[e]){
@@ -108,7 +110,27 @@ struct Geo {
     }
     struct WallCache { double ex, ey, len, invLen, nx, ny, lo, hi; bool blocks; };
     std::vector<WallCache> wallCache;
-    explicit Geo(const Scene& sc) : s(sc), ceilingPlan(sc), W((int)sc.walls.size()), hasCeil(sc.ceilMat >= 0), H(sc.height) {
+    // 0.7 Scene States aperture rule (active only when the scene has state axes or an explicit mask is supplied):
+    // (a) seams touching any state-overridden surface always have differ=true in legWelds;
+    // (b) state-overridden walls that reach tau[3] >= 0.48 in any key are excluded from buildShells().
+    // Without states (stateMask.active == false), Geo is bit-identical to 0.6.2.
+    StateSurfaceMask stateMask;
+    std::vector<uint8_t> plateStateOverridden;
+    bool surfaceStateOverridden(int surf) const noexcept {
+        if (!stateMask.active) return false;
+        if (surf >= 0 && surf < W) return stateMask.wallOverridden(surf);
+        if (surf == W) return stateMask.floor;
+        if (surf == W + 1) return stateMask.ceil;
+        if (surf >= W + 2) {
+            const size_t pi = (size_t)(surf - W - 2);
+            return pi < plateStateOverridden.size() && plateStateOverridden[pi] != 0;
+        }
+        return false;
+    }
+    explicit Geo(const Scene& sc, const StateSurfaceMask* overrideMask = nullptr)
+        : s(sc), ceilingPlan(sc), W((int)sc.walls.size()), hasCeil(sc.ceilMat >= 0), H(sc.height) {
+        if (overrideMask && overrideMask->active) stateMask = *overrideMask;
+        else if (!sc.stateAxes.empty()) stateMask = computeStateSurfaceMask(sc);
         for (const auto& m : sc.mats)  // E3b: every transmission factor sqrt(tau) is in [0, 1] => path amplitudes never grow
             for (int b = 0; b < NB; ++b) ampNonIncreasing = ampNonIncreasing && m.tau[b] >= 0.0 && m.tau[b] <= 1.0;
         wallCache.resize((size_t)W);
@@ -123,12 +145,21 @@ struct Geo {
         }
         buildJunctions();
         buildShells();
-        for (const auto& z : sc.ceilZones) {
+        for (size_t ci = 0; ci < sc.ceilZones.size(); ++ci) {
+            const auto& z = sc.ceilZones[ci];
             hasCeil |= z.mat >= 0 && z.z < 0;  // a ceiling over part of an open sky
-            if (z.z >= 0 && z.mat >= 0 && z.poly.size() >= 3) plates.push_back(&z);
+            if (z.z >= 0 && z.mat >= 0 && z.poly.size() >= 3) {
+                plates.push_back(&z);
+                if (stateMask.active) plateStateOverridden.push_back(stateMask.ceilZoneOverridden((int)ci) ? 1 : 0);
+            }
         }
-        for (const auto& z : sc.floorZones)
-            if (z.z >= 0 && z.mat >= 0 && z.poly.size() >= 3) plates.push_back(&z);
+        for (size_t fi = 0; fi < sc.floorZones.size(); ++fi) {
+            const auto& z = sc.floorZones[fi];
+            if (z.z >= 0 && z.mat >= 0 && z.poly.size() >= 3) {
+                plates.push_back(&z);
+                if (stateMask.active) plateStateOverridden.push_back(stateMask.floorZoneOverridden((int)fi) ? 1 : 0);
+            }
+        }
         auto screen=[](const Material& m){for(int b=0;b<NB;++b)if(m.tau[b]>.2)return false;return true;};
         for(int i=0;i<W;++i)if(screen(mat(i)) && (jStart[2*i]==jStart[2*i+1] || jStart[2*i+1]==jStart[2*i+2]))freeScreenWalls.push_back(i);
         for(int id=W+2;id<nSurf();++id)if(screen(mat(id))) {
@@ -380,6 +411,9 @@ struct Geo {
                 for (int q = 0; q < w.n; ++q) widest = std::max(widest, (q + 1 < w.n ? w.ang[q + 1] : w.ang[0] + 2 * kPi) - w.ang[q]);
                 bool differ = false;
                 for (int q = 1; q < w.n; ++q) if (w.mat[q] != w.mat[0]) differ = true;
+                if (stateMask.active && !differ) {
+                    for (int q = 0; q < w.n; ++q) if (surfaceStateOverridden(w.face[q])) { differ = true; break; }
+                }
                 if (widest > kPi + 1e-9 || differ || w.n >= 3) legWelds.push_back(k);
             }
             if (w.n >= 2) { ends.push_back(w.A); ends.push_back(w.B); }

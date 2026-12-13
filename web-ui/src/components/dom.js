@@ -117,7 +117,7 @@ export function scrollArea(children, attrs = {}) {
 // Collapsible inspector section with chevron header, keyboard support (native button + focus restore), and persisted view state.
 export function accordionSection(store, id, { title, hint = '', hintClass = '', defaultOpen = true, nodes = [], className = '', nested = false, focusKey = `acc-${id}` }) {
   const filtered = nodes.filter(Boolean);
-  if (!filtered.length) return null;
+  if (!filtered.length) { hint?.dispose?.(); return null; }
   const state = store.view.accordion || {};
   const open = state[id] ?? defaultOpen;
   if (!open) {
@@ -138,7 +138,7 @@ export function accordionSection(store, id, { title, hint = '', hintClass = '', 
   }, [
     element('i', { className: 'acc-caret', 'aria-hidden': 'true' }),
     titleEl,
-    hint ? element('small', { ...(hintClass ? { className: hintClass } : {}), text: hint }) : null
+    hint ? (typeof hint === 'string' ? element('small', { ...(hintClass ? { className: hintClass } : {}), text: hint }) : hint) : null
   ]);
   return element('section', {
     className: `acc${open ? ' open' : ''}${nested ? ' acc-nested' : ''}${className ? ` ${className}` : ''}`,

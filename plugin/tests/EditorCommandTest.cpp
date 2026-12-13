@@ -2682,9 +2682,9 @@ static void testR062OrientationAzimuthUndo(Rig& r) {
         const juce::var capSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Capabilities"})");
         std::string cwhy;
         check(schemas.validate(capSchema, caps, "capabilities.schema.json", cwhy, "capabilities")
-                  && (int)caps.getProperty("contractMinor", {}) == 5
+                  && (int)caps.getProperty("contractMinor", {}) >= 5
                   && (bool)caps.getProperty("features", {}).getProperty("orientation.resetAzimuth", {}).getProperty("available", {}),
-              "R062 capabilities: orientation.resetAzimuth available, contractMinor 5, schema-valid " + cwhy);
+              "R062 capabilities: orientation.resetAzimuth available, contractMinor >= 5, schema-valid " + cwhy);
         const juce::var cmdSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/PathsetFlags"})");
         std::string why;
         check(schemas.validate(cmdSchema, J(R"({"op":"path.setFlags","object":0,"orientMode":"lookAt","lookTarget":32,"resetAzimuth":true})"), "command.schema.json", why, "cmd"),
@@ -2870,6 +2870,156 @@ static void testR062OrientationAzimuthUndo(Rig& r) {
     r.reset("R062-A end");
 }
 
+static void testR070C3aUndoAndMod(Rig& r) {
+    std::printf("R070-C3a SceneStates Undo key & sceneState native modulation validation\n");
+    r.reset("R070-C3a start");
+    auto& s = r.p.getEditorSession();
+    s.setRedoEnabled(true);
+
+    // 1. Native modulation.setRoutes validation for sceneState / stateAxis (schema 1.6 comes in C3b)
+    {
+        const auto sendRoute = [&](const char* target, const char* extra) {
+            return r.send((std::string(R"({"op":"modulation.setRoutes","routes":[{"object":32,"driver":"y","curve":{"inputRange":[0,6],"outputRange":[-0.5,0.5],"nodes":[{"x":0,"y":0},{"x":1,"y":1}]},"target":")")
+                + target + '"' + extra + "}]}").c_str());
+        };
+        r.validateCommands = false;
+        check(sendRoute("sceneState", R"(,"stateAxis":1)").ok
+              && r.p.getModulationRoutes().size() == 1
+              && r.p.getModulationRoutes()[0].target == verbp::ModTarget::SceneState
+              && r.p.getModulationRoutes()[0].stateAxis == 1,
+              "C3a native modulation.setRoutes accepts sceneState with stateAxis=1");
+        check(sendRoute("sceneState", "").ok
+              && r.p.getModulationRoutes().size() == 1
+              && r.p.getModulationRoutes()[0].stateAxis == 1,
+              "C3a native modulation.setRoutes defaults omitted stateAxis to 1");
+        check(!sendRoute("sceneState", R"(,"stateAxis":0)").ok
+              && !sendRoute("sceneState", R"(,"stateAxis":2)").ok
+              && !sendRoute("sceneState", R"(,"stateAxis":1,"targetObject":0)").ok
+              && !sendRoute("sceneState", R"(,"portalId":1)").ok
+              && !sendRoute("sceneState", R"(,"outBus":1)").ok
+              && !sendRoute("earlyLevel", R"(,"stateAxis":1)").ok,
+              "C3a native modulation.setRoutes rejects bad stateAxis, non-global targetObject, and mismatched addresses");
+        r.validateCommands = true;
+        check(s.undo().ok && s.undo().ok && r.p.getModulationRoutes().empty(),
+              "C3a Undo clears sceneState modulation routes");
+    }
+
+    // 2. Scoped Undo / Redo for KeyType::SceneStates
+    {
+        // Tag wall 0 with group "Door"
+        check(r.send(R"({"op":"surface.link","refs":[{"kind":"wall","index":0},{"kind":"wall","index":1}],"groupName":"Door"})").ok,
+              "C3a group Door created for state override test");
+        const auto depth0 = s.undoDepth();
+        const auto resAxis = s.applyEdit("Create Door state axis", [](verbp::Model& m) -> verbp::Fail {
+            auto a = verb::setStateAxis(m.scene, 1, "Door", verb::StateInterp::Smooth, 80.0);
+            if (!a.ok) return {"invalid", a.message, "stateAxes"};
+            auto k0 = verb::addStateKey(m.scene, 1, 0.0, "Closed");
+            if (!k0.ok) return {"invalid", k0.message, "stateAxes"};
+            auto k = verb::addStateKey(m.scene, 1, 1.0, "Open");
+            if (!k.ok) return {"invalid", k.message, "stateAxes"};
+            verb::Material openM;
+            openM.name = "Open";
+            openM.alpha.fill(0.0);
+            openM.tau.fill(1.0);
+            m.scene.mats.push_back(openM);
+            verb::StateOverride ov;
+            ov.targetKind = verb::StateOverrideTarget::Group;
+            ov.targetGroup = "Door";
+            ov.mat = (int)m.scene.mats.size() - 1;
+            auto s1 = verb::setStateOverride(m.scene, 1, 1, ov);
+            if (!s1.ok) return {"invalid", s1.message, "stateAxes"};
+            return {};
+        });
+        check(resAxis.ok && s.undoDepth() == depth0 + 1
+              && r.p.getDisplayScene().stateAxes.size() == 1
+              && r.p.getDisplayScene().stateAxes[0].interp == verb::StateInterp::Smooth
+              && std::abs(r.p.getDisplayScene().stateAxes[0].minMs - 80.0) < 1e-6,
+              "C3a applyEdit creates state axis + override in one Undo step");
+
+        // Host parameter st1..st4 change is NOT an Undo step
+        r.p.sceneStateParameter(0)->setValueNotifyingHost(0.6f);
+        check(s.undoDepth() == depth0 + 1, "C3a st1 parameter change does not push an Undo step");
+
+        check(s.undo().ok && r.p.getDisplayScene().stateAxes.empty()
+              && std::abs(r.p.sceneStateValue(0) - 0.6f) < 1e-6f,
+              "C3a Undo removes state axis in one step without changing st1");
+        check(s.redo().ok && r.p.getDisplayScene().stateAxes.size() == 1
+              && r.p.getDisplayScene().stateAxes[0].keys.size() == 2
+              && verb::sceneHasStateOverrides(r.p.getDisplayScene()),
+              "C3a Redo restores state axis + override by value");
+    }
+
+    r.reset("R070-C3a end");
+}
+
+static void testR070C3bSceneStates(Rig& r) {
+    std::printf("R070-C3b WebView contract 1.6 sceneStates.* commands, Undo/Redo, reasonCodes & audition\n");
+    r.reset("R070-C3b start");
+    auto& s = r.p.getEditorSession();
+    s.setRedoEnabled(true);
+
+    // 1. Capabilities 1.6 + scene.states Preview
+    {
+        const auto caps = juce::JSON::parse(juce::String(verbweb::capabilityJson));
+        const juce::var capSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Capabilities"})");
+        std::string cwhy;
+        check(schemas.validate(capSchema, caps, "capabilities.schema.json", cwhy, "capabilities")
+                  && (int)caps.getProperty("contractMinor", {}) == 6
+                  && (bool)caps.getProperty("features", {}).getProperty("scene.states", {}).getProperty("available", {})
+                  && caps.getProperty("features", {}).getProperty("scene.states", {}).getProperty("status", {}).toString() == "preview",
+              "C3b capabilities: scene.states preview available, contractMinor 6, schema-valid " + cwhy);
+    }
+
+    // 2. Commands + 1-step Undo/Redo + reasonCodes + audition gesture
+    check(r.send(R"({"op":"surface.link","refs":[{"kind":"wall","index":0},{"kind":"wall","index":1}],"groupName":"Door"})").ok,
+          "C3b group Door created");
+    const int d0 = s.undoDepth();
+    check(r.send(R"({"op":"sceneStates.setAxis","name":"Door","interp":"smooth","minMs":90})").ok
+          && s.undoDepth() == d0 + 1
+          && r.p.getDisplayScene().stateAxes.size() == 1
+          && std::abs(r.p.sceneStateSlewMs(0) - 90.0f) < 0.01f,
+          "C3b sceneStates.setAxis = 1 Undo step + slew sync");
+    check(r.send(R"({"op":"sceneStates.setOverride","key":1,"target":{"group":"Door"},"material":"Heavy_curtain"})").ok
+          && s.undoDepth() == d0 + 2
+          && r.p.getDisplayScene().stateAxes[0].keys[1].overrides.size() == 1,
+          "C3b sceneStates.setOverride preset name = 1 Undo step");
+
+    R062GestureSpy spy;
+    auto* st1 = r.p.sceneStateParameter(0);
+    st1->addListener(&spy);
+    const int dPreAud = s.undoDepth();
+    check(r.send(R"({"op":"sceneStates.audition","x":0.8})").ok
+          && spy.begins == 1 && spy.ends == 1 && spy.changes == 1
+          && std::abs(r.p.sceneStateValue(0) - 0.8f) < 1e-4f
+          && s.undoDepth() == dPreAud,
+          "C3b sceneStates.audition updates st1 via host gesture without Undo step");
+    st1->removeListener(&spy);
+
+    check(r.send(R"({"op":"sceneStates.addKey","pos":0.5,"name":"Half","from":"current"})").ok
+          && s.undoDepth() == d0 + 3
+          && r.p.getDisplayScene().stateAxes[0].keys.size() == 3
+          && r.p.getDisplayScene().stateAxes[0].keys[1].overrides.size() == 1,
+          "C3b sceneStates.addKey from:current = 1 Undo step");
+
+    const auto errLim = r.send(R"({"op":"sceneStates.addKey","pos":0.25,"name":"Fourth"})");
+    check(!errLim.ok && errLim.code == "budgetExceeded" && errLim.reasonCode == "state-key-limit",
+          "C3b 4th key rejected with budgetExceeded + state-key-limit");
+    const auto errBase = r.send(R"({"op":"sceneStates.removeKey","key":0})");
+    check(!errBase.ok && errBase.code == "invalid" && errBase.reasonCode == "state-base-key-immutable",
+          "C3b removeKey 0 rejected with state-base-key-immutable");
+
+    check(r.send(R"({"op":"sceneStates.removeKey","key":2})").ok
+          && s.undoDepth() == d0 + 4 && r.p.getDisplayScene().stateAxes[0].keys.size() == 2,
+          "C3b sceneStates.removeKey = 1 Undo step");
+    check(r.send(R"({"op":"sceneStates.removeAxis"})").ok
+          && s.undoDepth() == d0 + 5 && r.p.getDisplayScene().stateAxes.empty(),
+          "C3b sceneStates.removeAxis = 1 Undo step");
+    check(s.undo().ok && r.p.getDisplayScene().stateAxes.size() == 1, "C3b Undo removeAxis restores axis");
+    check(s.redo().ok && r.p.getDisplayScene().stateAxes.empty(), "C3b Redo removeAxis removes axis");
+
+    r.reset("R070-C3b end");
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI init;
@@ -2927,6 +3077,8 @@ int main() {
         timed("0.6.1 R061-D4 FX portal modules", testR061FxPortalCommands);
         timed("W2 0.5.2 Decca/AB, clutter material, A/B compare", testWave2Commands);
         timed("0.6.2 R062-A orientation resetAzimuth undo", testR062OrientationAzimuthUndo);
+        timed("0.7 R070-C3a SceneStates undo & modulation", testR070C3aUndoAndMod);
+        timed("0.7 R070-C3b WebView 1.6 sceneStates", testR070C3bSceneStates);
     } catch (const std::exception& e) { std::printf("  [FAIL] unexpected exception: %s\n", e.what()); ++fails; }
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::printf("\neditor_commands: %d PASS, %d FAIL, %.1f s\n", passes, fails, sec);

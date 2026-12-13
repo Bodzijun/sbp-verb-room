@@ -197,6 +197,16 @@ static int testVslHallSuite();
 #include "Wave2_052Test.h"
 #include "R061FxPortalTest.h"
 #include "R062BTransitionTest.h"
+#include "R070C3aParamsTest.h"
+#include "R070C1StateTailTest.h"
+#include "R070C1bStateMixTest.h"
+#include "R070C2StateEarlyTest.h"
+#include "R070D1ListenerTest.h"
+#include "R070C5bDemoRoomTest.h"
+#include "R070D5MultiroomTest.h"
+#include "R070D6AmbixTest.h"
+#include "R070D7HouseTest.h"
+#include "R070D8StreetTest.h"
 
 static int testMotionTailPlugin() {
     using State = verb::Engine::MotionTailState;
@@ -235,12 +245,16 @@ static int testMotionTailPlugin() {
     const auto offXml = juce::parseXML(presetOff);
     check(!p.motionTailEnabled() && offXml && offXml->getChildByName("VerbState")->getStringAttribute("motionTail") == "0",
           "MO3b new instance defaults Off and a new preset exports explicit Off");
-    bool hostOrder = p.getParameters().size() == 299;
-    for (int index = 283; index < p.getParameters().size(); ++index) {
+    bool hostOrder = p.getParameters().size() == verbp::kProcessorParamCount;
+    for (int index = verbp::kModOutParamFirstIndex; index <= verbp::kModOutParamLastIndex; ++index) {
         const auto* param = dynamic_cast<const juce::AudioProcessorParameterWithID*>(p.getParameters()[index]);
-        hostOrder &= param && param->paramID == "mo" + juce::String(index - 282);
+        hostOrder &= param && param->paramID == "mo" + juce::String(index - verbp::kModOutParamFirstIndex + 1);
     }
-    check(hostOrder, "MO3b Mod Out keeps host indices 283 through 298");
+    for (int index = verbp::kSceneStateParamFirstIndex; index <= verbp::kSceneStateParamLastIndex; ++index) {
+        const auto* param = dynamic_cast<const juce::AudioProcessorParameterWithID*>(p.getParameters()[index]);
+        hostOrder &= param && param->paramID == "st" + juce::String(index - verbp::kSceneStateParamFirstIndex + 1);
+    }
+    check(hostOrder, "MO3b Mod Out keeps 283..298 and Scene State sits at 299..302");
 
     p.setMotionTailEnabled(true);
     const auto on = save(p);
@@ -554,6 +568,17 @@ int main() {
         {"VERB_ONLY_R061_FX", r061test::run},
         {"VERB_ONLY_R062_UNDO", testR062NativeEditorUndo},
         {"VERB_ONLY_R062B", r062btest::run},
+        {"VERB_ONLY_R070_C3A", r070c3atest::run},
+        {"VERB_ONLY_R070_C1", r070c1test::run},
+        {"VERB_ONLY_R070_C1B", r070c1btest::run},
+        {"VERB_ONLY_R070_C2", r070c2test::run},
+        {"VERB_ONLY_R070_C5B", r070c5btest::run},
+        {"VERB_ONLY_R070_D1", r070d1test::run},
+        {"VERB_ONLY_R070_D3", r070d1test::runTail},
+        {"VERB_ONLY_R070_D5", r070d5test::run},
+        {"VERB_ONLY_R070_D6", r070d6test::run},
+        {"VERB_ONLY_R070_D7", r070d7test::run},
+        {"VERB_ONLY_R070_D8", r070d8test::run},
         {"VERB_ONLY_V04B", testV04bPathWander},
         {"VERB_ONLY_V04C", testV04cZones},
         {"VERB_ONLY_V04E", testV04eMidiOut},
@@ -2949,6 +2974,8 @@ receiver R 0 0 1.5 0 0
     testWave2_052();
     testR062NativeEditorUndo();
     r062btest::run();
+    r070c3atest::run();
+    r070c5btest::run();
     std::printf(fails ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fails);
     return fails ? 1 : 0;
 }

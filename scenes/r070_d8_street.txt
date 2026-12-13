@@ -1,0 +1,71 @@
+sr 48000
+length 3
+height 3.2
+temp 20
+humidity 50
+order 2
+rays 100000
+seed 101
+detect_radius 0.8
+material Control_wall 0.25 0.35 0.5 0.6 0.65 0.65 0.6 0.15 0.5
+class Control_wall 5
+material Fence_railing 0.02 0.02 0.02 0.03 0.03 0.04 0.04 0.2 0.6
+class Fence_railing 7
+transmit Fence_railing 0.3 0.3 0.4 0.5 0.6 0.8 1
+material Studio_partition 0.1 0.1 0.08 0.08 0.09 0.1 0.1 0.08 0.35
+class Studio_partition 0
+material Wooden_door 0.14 0.1 0.06 0.08 0.1 0.1 0.1 0.1 0.3
+class Wooden_door 2
+transmit Wooden_door 12 15 17 19 21 22 22
+material Brick 0.03 0.03 0.03 0.04 0.05 0.07 0.07 0.1 0.5
+class Brick 0
+material Grass 0.11 0.26 0.6 0.69 0.92 0.99 0.99 0.2 0.6
+class Grass 8
+material Ceiling_tiles 0.1 0.3 0.55 0.7 0.75 0.75 0.7 0.1 0.5
+class Ceiling_tiles 5
+material Asphalt 0.02 0.03 0.03 0.03 0.04 0.05 0.05 0.05 0.2
+class Asphalt 8
+material Ceramic_tiles 0.01 0.01 0.01 0.01 0.02 0.02 0.02 0.02 0.1
+class Ceramic_tiles 0
+material Plaster 0.02 0.03 0.04 0.05 0.06 0.07 0.08 0.05 0.4
+class Plaster 0
+material Open 0 0 0 0 0 0 0 0 0
+class Open 7
+transmit Open -0 -0 -0 -0 -0 -0 -0
+floor Grass
+ceiling open
+#@verbroom-editor-v2 ceilingExtent walls
+zone floor Ceiling_tiles 6 0 6 5 0 5 0 3.6739400000000001e-16
+zone floor Asphalt 8 26 7.5787368977929876 -37.533829474568321 14.578736897792988 -37.533829474568321 15 26
+zone floor Ceramic_tiles 8.8817800000000003e-16 12 6 12 6 5 0 5
+zone ceiling Plaster 6 0 6 5 0 5 0 3.6739400000000001e-16
+wall 6 0 6 5 Control_wall
+wall 6 12 8.8817800000000003e-16 12 Fence_railing
+wall 8.8817800000000003e-16 12 0 5 Fence_railing
+wall 0 5 0 3.6739400000000001e-16 Control_wall
+wall 0 3.6739400000000001e-16 6 0 Control_wall
+wall 6 5 3.7000000000000002 5 Studio_partition
+wall 2.2999999999999998 5 0 5 Studio_partition
+wall 3.7000000000000002 5 2.2999999999999998 5 Studio_partition 2.2 3.2
+wall 3.7000000000000002 5 2.2999999999999998 5 Wooden_door 0 2.2
+wall 17.064182984521384 27 17 -40 Brick 0 6
+wall 6 0 6 -40 Brick 0 8
+wall 6 12 6 30 Brick 0 6
+listener 3.00002 2.50002 1.4 100.437
+source Voice 2.74301 8.78001 1.5 -90 0 3.344 0 instrument=voice_mouth_sphere_model instrumentAmount=1
+source Door 2.99301 4.95401 1.5 0.0890045 0 5.43301 0
+source steps 3.01801 2.43501 0.223 95.949 0 -2.924 0
+source AMbience_outside 15.596 8.69402 1.5 89.824 0 4.139 0
+source roomtone 3.03001 0.470016 1.5 -0.106995 0 -5.611 0
+source Ambient_birds 3.01901 8.75401 3 1.52588e-05 0 3.8147e-06 0
+source car 10.723 19.932 1.5 1.52588e-05 0 4.139 0
+receiver L 2.91 2.5 1.4 120 0.5 0 0
+receiver R 3.09 2.5 1.4 60 0.5 0 0
+#@verbroom-editor-v1 wall 8 "Studio Door" "Studio_Door" 0 0
+#@verbroom-editor-v1 wall 9 "" "Construction" 0 0
+#@verbroom-editor-v1 wall 10 "" "Construction 2" 0 0
+#@verbroom-editor-v1 wall 11 "" "Construction 3" 0 0
+#@verbroom-editor-v2 stateAxis 1 "Studio Door" interp linear minMs 50
+#@verbroom-editor-v2 stateKey 1 0 "Closed" pos 0
+#@verbroom-editor-v2 stateKey 1 1 "Open" pos 1
+#@verbroom-editor-v2 stateSet 1 1 group "Studio_Door" Open

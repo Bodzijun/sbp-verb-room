@@ -13,6 +13,7 @@
         "status": {
           "enum": [
             "available",
+            "preview",
             "partial",
             "unavailable",
             "readOnly",
@@ -25,6 +26,94 @@
         },
         "note": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "available",
+        "status"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "unavailable",
+                  "readOnly",
+                  "planned"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "reasonCode"
+            ]
+          }
+        }
+      ]
+    },
+    "SceneStatesLimits": {
+      "type": "object",
+      "properties": {
+        "axes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "keys": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 16
+        },
+        "overrides": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "stateMemoryMB": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "axes",
+        "keys",
+        "overrides",
+        "stateMemoryMB"
+      ]
+    },
+    "SceneStatesFeature": {
+      "type": "object",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "available",
+            "preview",
+            "partial",
+            "unavailable",
+            "readOnly",
+            "planned"
+          ]
+        },
+        "reasonCode": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "note": {
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/SceneStatesLimits"
         }
       },
       "additionalProperties": false,
@@ -88,6 +177,10 @@
         "features": {
           "type": "object",
           "properties": {
+            "scene.states": {
+              "description": "Contract 1.6 (0.7 Preview): discrete scene material states (1 axis, up to 3 keys, up to 32 overrides per key, 256 MB state memory budget), sceneStates.* commands, snapshot stateAxes/sceneState, status.load.sceneStates and sceneState modulation target.",
+              "$ref": "https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/SceneStatesFeature"
+            },
             "orientation.resetAzimuth": {
               "description": "Contract 1.5: path.setFlags accepts resetAzimuth (boolean). The plug-in zeroes the Azimuth / Yaw host parameter (and a legacy orientOffset) in the same undo step, so Undo / Redo restores the parameter from the WebView, the native editor and the host.",
               "$ref": "https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Feature"
@@ -320,7 +413,7 @@
         "contractMinor": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 5
+          "maximum": 6
         }
       },
       "additionalProperties": false,

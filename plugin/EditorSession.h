@@ -20,7 +20,7 @@ namespace verbp {
 struct CommandResult {
     bool ok = false;        // accepted or noChange
     std::string status;     // "accepted" | "noChange" (empty on error)
-    std::string code, message, field;  // error: code of common.schema.json#ErrorCode
+    std::string code, message, field, reasonCode;  // error: code of common.schema.json#ErrorCode + optional machine reasonCode
     bool resync = false;    // error: the client must discard its state and wait for a snapshot
     bool duplicate = false; // this requestId was executed before: the stored result is returned, nothing is applied again
     int externalConflicts = 0;  // undo / redo: keys whose current value was not the one the step had produced (changed elsewhere meanwhile)
@@ -49,6 +49,8 @@ public:
     // The same without the envelope. `baseRevision` empty = not checked.
     CommandResult run(const juce::var& payload, const juce::String& requestId = {}, const juce::String& baseRevision = {}, const juce::String& transactionId = {});
 
+    // Apply a C++ model mutation (e.g. Scene::stateAxes edits) through the same diff/apply/undo pipeline as JSON commands.
+    CommandResult applyEdit(const std::string& label, const std::function<Fail(Model&)>& mutateFn, bool undoable = true);
     CommandResult undo();
     CommandResult redo();
     bool canUndo();
@@ -62,6 +64,9 @@ public:
     uint64_t revision();    // = the processor's structural revision (bumped by every accepted change, also by the native editor)
     // `history.redo` over JSON is `unsupported` (contract capability history.redo = false) until this is switched on.
     void setRedoEnabled(bool on) { redoEnabled = on; }
+    // R070-C3b: pre-1.6 WebView clients cannot invoke sceneStates.* or sceneState modulation routes.
+    void setSceneStatesEnabled(bool on) { sceneStatesEnabled = on; }
+    bool isSceneStatesEnabled() const { return sceneStatesEnabled; }
     juce::var viewState();       // opaque editor view state (selection, camera ...) sent by the UI; not saved with the project
     bool transactionOpen();
     void abortTransaction();     // reverts the open transaction (the client resynchronises)
@@ -113,6 +118,7 @@ private:
     CommandResult setViewStateOp(const juce::var& payload, const juce::String& requestId);
     CommandResult layersOp(const juce::var& payload, const juce::String& requestId, const juce::String& baseRevision, bool envelope);
     CommandResult comparisonOp(bool activate, const juce::var& payload, const juce::String& requestId, const juce::String& baseRevision, bool envelope);
+    CommandResult sceneStatesAuditionOp(const juce::var& payload, const juce::String& requestId);
     CommandResult stepHistory(bool undoDir, const juce::String& requestId);
     bool applyChanges(const std::vector<KeyChange>& changes, bool useAfter, Fail& fail, int* conflicts = nullptr);
     void ensureRevisionMoved(uint64_t before);
@@ -137,6 +143,7 @@ private:
     char activeSlot = 'A';
     uint64_t seenEpoch = 0;
     bool redoEnabled = false;
+    bool sceneStatesEnabled = true;
     std::function<double()> clock;
     std::deque<HistoryEntry> undoStack, redoStack;
     std::optional<Tx> tx;

@@ -4,7 +4,7 @@ import {
   MOD_MAX_ROUTES, MOD_MAX_HOST_OUTS, MOD_MIN_NODES, MOD_MAX_NODES,
   MOD_DRIVERS, MOD_TARGETS, MOD_PRESETS,
   driverMeta, targetMeta, isGlobalTarget, audioTargetOptions, audioTargetLabel, audioTargetAvailable,
-  createDefaultRoute, normalizeRoute, hasSpatialRouting, supportsModRoute, hasValidReference,
+  createDefaultRoute, normalizeRoute, hasSpatialRouting, hasSceneStates, supportsModRoute, hasValidReference,
   evaluateModTargetValue, evaluateModCurveNormalized, computeModulationTelemetry, formatModValue, routeMatchesObject
 } from './modulation-model.js';
 import { zoneList, zoneLabel, zoneColour, liveOccupancy, computeZoneOccupancy } from '../state/trigger-zones.js';
@@ -504,7 +504,7 @@ function buildRouteEditor({ store, m, actions, register, scope = 'win' }) {
   }, { disabled: disabledEdit, title: r.object === 32 && hasSpatialRouting(store.state)
     ? `${dm.desc}. Choose a source to use source-only drivers.` : dm.desc, 'data-focus-key': `${scope}-mod-drv` }));
 
-  const targetOptions = MOD_TARGETS.filter(t => !t.spatial || hasSpatialRouting(store.state) || t.id === r.target);
+  const targetOptions = MOD_TARGETS.filter(t => ((!t.spatial || hasSpatialRouting(store.state)) && (!t.sceneStates || hasSceneStates(store.state))) || t.id === r.target);
   const tgtSelect = register(select('Modulation target', targetOptions.map(t => [t.id, t.label]), r.target, val => {
     const nextTm = targetMeta(val);
     let tgtObj = r.targetObject;

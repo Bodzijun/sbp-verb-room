@@ -37,6 +37,31 @@ bool eqClutter(const verb::ClutterCfg& a, const verb::ClutterCfg& b) {
     return a.count == b.count && a.minLen == b.minLen && a.maxLen == b.maxLen && a.tlMin == b.tlMin && a.tlMax == b.tlMax && a.hMin == b.hMin
            && a.hMax == b.hMax && a.minDist == b.minDist && a.seed == b.seed && a.material == b.material;
 }
+bool eqStateOverride(const StateOverrideSnap& a, const StateOverrideSnap& b) {
+    if (a.targetKind != b.targetKind || a.hasMat != b.hasMat) return false;
+    if (a.hasMat && !eqMat(a.mat, b.mat)) return false;
+    if (a.targetKind == verb::StateOverrideTarget::Group) return a.targetGroup == b.targetGroup;
+    if (a.hasTargetMat != b.hasTargetMat) return false;
+    return !a.hasTargetMat || eqMat(a.targetMat, b.targetMat);
+}
+bool eqStateKey(const StateKeySnap& a, const StateKeySnap& b) {
+    if (a.index != b.index || a.pos != b.pos || a.name != b.name || a.overrides.size() != b.overrides.size()) return false;
+    for (size_t i = 0; i < a.overrides.size(); ++i)
+        if (!eqStateOverride(a.overrides[i], b.overrides[i])) return false;
+    return true;
+}
+bool eqStateAxis(const StateAxisSnap& a, const StateAxisSnap& b) {
+    if (a.id != b.id || a.name != b.name || a.interp != b.interp || a.minMs != b.minMs || a.keys.size() != b.keys.size()) return false;
+    for (size_t i = 0; i < a.keys.size(); ++i)
+        if (!eqStateKey(a.keys[i], b.keys[i])) return false;
+    return true;
+}
+bool eqStateAxes(const SceneStatesSnap& a, const SceneStatesSnap& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!eqStateAxis(a[i], b[i])) return false;
+    return true;
+}
 
 size_t matBytes(const verb::Material& m) { return sizeof(verb::Material) + m.name.capacity(); }
 size_t surfBytes(const SurfaceSnap& s) {
@@ -47,6 +72,54 @@ size_t sourceBytes(const SourceCfg& c) {
     return sizeof(SourceCfg) + c.name.capacity() + c.color.capacity() + c.instrument.capacity() + c.customDirectivityData.capacity()
            + c.customDirectivityName.capacity() + c.customDirectivityPath.capacity() + c.directivityWarning.capacity()
            + (c.ox.capacity() + c.oy.capacity() + c.oz.capacity()) * sizeof(float);
+}
+size_t stateAxesBytes(const SceneStatesSnap& axes) {
+    size_t n = sizeof(SceneStatesSnap) + axes.capacity() * sizeof(StateAxisSnap);
+    for (const auto& ax : axes) {
+        n += ax.name.capacity() + ax.keys.capacity() * sizeof(StateKeySnap);
+        for (const auto& k : ax.keys) {
+            n += k.name.capacity() + k.overrides.capacity() * sizeof(StateOverrideSnap);
+            for (const auto& ov : k.overrides)
+                n += ov.targetGroup.capacity() + matBytes(ov.targetMat) + matBytes(ov.mat);
+        }
+    }
+    return n;
+}
+SceneStatesSnap stateAxesSnap(const verb::Scene& s) {
+    SceneStatesSnap out;
+    out.reserve(s.stateAxes.size());
+    for (const auto& ax : s.stateAxes) {
+        StateAxisSnap axs;
+        axs.id = ax.id;
+        axs.name = ax.name;
+        axs.interp = ax.interp;
+        axs.minMs = ax.minMs;
+        axs.keys.reserve(ax.keys.size());
+        for (const auto& k : ax.keys) {
+            StateKeySnap ks;
+            ks.index = k.index;
+            ks.pos = k.pos;
+            ks.name = k.name;
+            ks.overrides.reserve(k.overrides.size());
+            for (const auto& ov : k.overrides) {
+                StateOverrideSnap ovs;
+                ovs.targetKind = ov.targetKind;
+                ovs.targetGroup = ov.targetGroup;
+                if (ov.targetKind == verb::StateOverrideTarget::Material && ov.targetMat >= 0 && ov.targetMat < (int)s.mats.size()) {
+                    ovs.targetMat = s.mats[(size_t)ov.targetMat];
+                    ovs.hasTargetMat = true;
+                }
+                if (ov.mat >= 0 && ov.mat < (int)s.mats.size()) {
+                    ovs.mat = s.mats[(size_t)ov.mat];
+                    ovs.hasMat = true;
+                }
+                ks.overrides.push_back(std::move(ovs));
+            }
+            axs.keys.push_back(std::move(ks));
+        }
+        out.push_back(std::move(axs));
+    }
+    return out;
 }
 
 SurfaceSnap surfaceSnap(const verb::Scene& s, int kind, int index) {
@@ -200,6 +273,39 @@ int applySceneTargets(verb::Scene& s, const std::vector<Target>& targets, bool t
         case KeyType::Clutter: s.clutter = std::get<verb::ClutterCfg>(*t.snap); break;
         case KeyType::Rough: s.roughness = std::get<RoughSnap>(*t.snap).roughness; s.roughSeed = std::get<RoughSnap>(*t.snap).seed; break;
         case KeyType::Diffraction: s.diffraction = std::get<DiffSnap>(*t.snap).on; break;
+        case KeyType::SceneStates: {
+            if (tagOnly) break;
+            const auto& axesSnap = std::get<SceneStatesSnap>(*t.snap);
+            s.stateAxes.clear();
+            s.stateAxes.reserve(axesSnap.size());
+            for (const auto& axs : axesSnap) {
+                verb::StateAxis ax;
+                ax.id = axs.id;
+                ax.name = axs.name;
+                ax.interp = axs.interp;
+                ax.minMs = axs.minMs;
+                ax.keys.reserve(axs.keys.size());
+                for (const auto& ks : axs.keys) {
+                    verb::StateKey k;
+                    k.index = ks.index;
+                    k.pos = ks.pos;
+                    k.name = ks.name;
+                    k.overrides.reserve(ks.overrides.size());
+                    for (const auto& ovs : ks.overrides) {
+                        verb::StateOverride ov;
+                        ov.targetKind = ovs.targetKind;
+                        ov.targetGroup = ovs.targetGroup;
+                        ov.targetMat = (ov.targetKind == verb::StateOverrideTarget::Material && ovs.hasTargetMat)
+                            ? matIndexByValue(s, ovs.targetMat) : -1;
+                        ov.mat = ovs.hasMat ? matIndexByValue(s, ovs.mat) : -1;
+                        k.overrides.push_back(std::move(ov));
+                    }
+                    ax.keys.push_back(std::move(k));
+                }
+                s.stateAxes.push_back(std::move(ax));
+            }
+            break;
+        }
         default: break;
         }
     }
@@ -208,7 +314,7 @@ int applySceneTargets(verb::Scene& s, const std::vector<Target>& targets, bool t
 
 bool isSceneKey(KeyType t) {
     return t == KeyType::Surface || t == KeyType::SurfaceList || t == KeyType::Height || t == KeyType::Air || t == KeyType::Clutter
-           || t == KeyType::Rough || t == KeyType::Diffraction;
+           || t == KeyType::Rough || t == KeyType::Diffraction || t == KeyType::SceneStates;
 }
 
 bool structuralEqual(const SourceCfg& a, const SourceCfg& b) {
@@ -265,6 +371,7 @@ std::string Key::path() const {
     case KeyType::Modulation: return "document.modulation";
     case KeyType::Zones: return "document.zones";
     case KeyType::Portals: return "document.portals";
+    case KeyType::SceneStates: return "document.scene.stateAxes";
     case KeyType::Param: return "parameters." + id;
     }
     return {};
@@ -328,6 +435,10 @@ std::vector<KeyChange> diffModels(const Model& a, const Model& b) {
     if (!eqClutter(sa.clutter, sb.clutter)) { Key k; k.type = KeyType::Clutter; add(k, sa.clutter, sb.clutter, true); }
     if (sa.roughness != sb.roughness || sa.roughSeed != sb.roughSeed) { Key k; k.type = KeyType::Rough; add(k, RoughSnap{sa.roughness, sa.roughSeed}, RoughSnap{sb.roughness, sb.roughSeed}, true); }
     if (sa.diffraction != sb.diffraction) { Key k; k.type = KeyType::Diffraction; add(k, DiffSnap{sa.diffraction}, DiffSnap{sb.diffraction}, true); }
+    {
+        const auto sta = stateAxesSnap(sa), stb = stateAxesSnap(sb);
+        if (!eqStateAxes(sta, stb)) { Key k; k.type = KeyType::SceneStates; add(k, sta, stb, true); }
+    }
     if (a.sources.size() != b.sources.size()) {
         Key k; k.type = KeyType::SourceList; add(k, a.sources, b.sources, true);
     } else {
@@ -387,6 +498,7 @@ std::optional<Snap> captureKey(const Model& m, const Key& k) {
     case KeyType::Modulation: return Snap(m.modRoutes);
     case KeyType::Zones: return Snap(m.zones);
     case KeyType::Portals: return Snap(m.portals);
+    case KeyType::SceneStates: return Snap(stateAxesSnap(s));
     case KeyType::Param: {
         auto it = m.params.find(k.id);
         if (it == m.params.end()) return std::nullopt;
@@ -425,6 +537,7 @@ bool snapsEqual(const Snap& a, const Snap& b) {
     if (auto* x = std::get_if<std::vector<ModulationRoute>>(&a)) return *x == std::get<std::vector<ModulationRoute>>(b);
     if (auto* x = std::get_if<std::vector<TriggerZone>>(&a)) return *x == std::get<std::vector<TriggerZone>>(b);
     if (auto* x = std::get_if<std::vector<verb::Portal>>(&a)) return *x == std::get<std::vector<verb::Portal>>(b);
+    if (auto* x = std::get_if<SceneStatesSnap>(&a)) return eqStateAxes(*x, std::get<SceneStatesSnap>(b));
     if (auto* x = std::get_if<float>(&a)) return std::fabs(*x - std::get<float>(b)) < 1e-4f;  // parameters are quantised to 0.001
     return false;
 }
@@ -434,6 +547,7 @@ size_t snapBytes(const Snap& s) {
     if (auto* x = std::get_if<std::vector<ModulationRoute>>(&s)) return sizeof(*x) + x->capacity() * sizeof(ModulationRoute);
     if (auto* x = std::get_if<std::vector<TriggerZone>>(&s)) { size_t n = sizeof(*x) + x->capacity() * sizeof(TriggerZone); for (const auto& z : *x) n += z.name.capacity() + z.colour.capacity() + z.points.capacity() * sizeof(z.points[0]); return n; }
     if (auto* x = std::get_if<std::vector<verb::Portal>>(&s)) { size_t n = sizeof(*x) + x->capacity() * sizeof(verb::Portal); for (const auto& pt : *x) n += pt.name.capacity(); return n; }
+    if (auto* x = std::get_if<SceneStatesSnap>(&s)) return stateAxesBytes(*x);
     if (auto* x = std::get_if<SurfaceSnap>(&s)) return surfBytes(*x);
     if (auto* x = std::get_if<std::vector<SurfaceSnap>>(&s)) { size_t n = sizeof(*x); for (auto& e : *x) n += surfBytes(e); return n; }
     if (auto* x = std::get_if<SourceCfg>(&s)) return sourceBytes(*x);
@@ -482,15 +596,21 @@ Fail applyTargets(VerbProcessor& proc, const std::vector<Target>& targets, int* 
                 if(t.key.id=="makeup")p->endChangeGesture();
             }
     // 2. the scene, in one call
-    bool anyScene = false, anyAcoustic = false;
-    for (const auto& t : targets)
+    bool anyScene = false, anyAcoustic = false, anySceneStates = false;
+    for (const auto& t : targets) {
         if (isSceneKey(t.key.type)) { anyScene = true; anyAcoustic |= t.acoustic; }
+        if (t.key.type == KeyType::SceneStates) anySceneStates = true;
+    }
     if (anyScene) {
         int s = 0;
         const bool ok = anyAcoustic ? proc.editScene([&](verb::Scene& sc) { s = applySceneTargets(sc, targets, false); })
                                     : proc.editSceneMetadata([&](verb::Scene& sc) { s = applySceneTargets(sc, targets, true); });
         if (!ok) return {"notReady", proc.isRoomLoadPending() ? "A room is loading; the edit was discarded." : "The scene edit was rejected.", ""};
         skipped += s;
+        if (anySceneStates) {
+            const auto sc = proc.getDisplayScene();
+            proc.setSceneStateSlewMs(0, sc.stateAxes.empty() ? (float)verb::kStateMinMsDefault : (float)sc.stateAxes[0].minMs);
+        }
     }
     // 3. sources
     {
@@ -541,6 +661,14 @@ Fail normalizeAndValidate(Model& cand, const Model& before) {
         if (drop[i] > baseDrop[i])
             return {"invalid", "The scene sanitiser would silently change this edit (zero-length wall, invalid zone, or more than 8 plates).", ""};
     if (cand.scene.walls.size() > 128) return {"budgetExceeded", "At most 128 walls.", "walls"};
+    if (!cand.scene.stateAxes.empty()) {
+        const auto sr = verb::validateSceneStates(cand.scene);
+        if (!sr.ok) {
+            const char* code = (sr.reasonCode == "state-axis-limit" || sr.reasonCode == "state-key-limit" || sr.reasonCode == "state-override-limit")
+                ? "budgetExceeded" : "invalid";
+            return {code, sr.message, "stateAxes", sr.reasonCode};
+        }
+    }
     return {};
 }
 
@@ -1441,6 +1569,7 @@ Fail opClear(const juce::var&, Model& m, const Ctx&) {
     for (auto* l : {&s.floorZones, &s.ceilZones}) for (auto& z : *l) if (z.editor.locked) return lockedFail("A zone");
     s.walls.clear(); s.floorZones.clear(); s.ceilZones.clear();
     s.clutter.count = 0; s.roughness = 0;
+    s.stateAxes.clear();
     return {};
 }
 
@@ -2176,7 +2305,7 @@ Fail opPath(const juce::var& p,Model& m,const Ctx& ctx) {
     return {};
 }
 
-Fail opModulation(const juce::var& p, Model& m, const Ctx&) {
+Fail opModulation(const juce::var& p, Model& m, const Ctx& c) {
     Args a(p);
     const auto op = a.get("op").toString();
     auto parseRoute = [&](const juce::var& item, ModulationRoute& out, std::string& fieldOut, std::string& msgOut) -> bool {
@@ -2258,8 +2387,10 @@ Fail opModulation(const juce::var& p, Model& m, const Ctx&) {
             address = (int)x;
             return true;
         };
+        if (r.target == ModTarget::SceneState) r.stateAxis = 1;
         if (!readAddress("portalId", ModTarget::PortalLevel, 0, verb::kMaxPortalId, r.portalId) ||
-            !readAddress("outBus", ModTarget::OutBusLevel, 1, kModOutBusCount, r.outBus)) return false;
+            !readAddress("outBus", ModTarget::OutBusLevel, 1, kModOutBusCount, r.outBus) ||
+            !readAddress("stateAxis", ModTarget::SceneState, 1, verb::kMaxStateAxes, r.stateAxis)) return false;
         if (item.hasProperty("targetObject")) {
             const auto tov = item.getProperty("targetObject", {});
             if (!(tov.isInt() || tov.isInt64() || (tov.isDouble() && std::floor((double)tov) == (double)tov))) {
@@ -2402,6 +2533,8 @@ Fail opModulation(const juce::var& p, Model& m, const Ctx&) {
         if (!a.has("route")) return {"invalid", "route is required", "route"};
         ModulationRoute r; std::string fld, msg;
         if (!parseRoute(a.get("route"), r, fld, msg)) return {"invalid", msg, fld};
+        if (r.target == ModTarget::SceneState && !c.sceneStatesEnabled)
+            return {"unsupported", "Scene state modulation requires WebView contract 1.6 or newer.", "target", "contract-minor-required"};
         m.modRoutes.push_back(r);
         return {};
     }
@@ -2412,6 +2545,8 @@ Fail opModulation(const juce::var& p, Model& m, const Ctx&) {
         if (!a.has("route")) return {"invalid", "route is required", "route"};
         ModulationRoute r; std::string fld, msg;
         if (!parseRoute(a.get("route"), r, fld, msg)) return {"invalid", msg, fld};
+        if (r.target == ModTarget::SceneState && !c.sceneStatesEnabled)
+            return {"unsupported", "Scene state modulation requires WebView contract 1.6 or newer.", "target", "contract-minor-required"};
         m.modRoutes[(size_t)idx] = r;
         return {};
     }
@@ -2431,6 +2566,8 @@ Fail opModulation(const juce::var& p, Model& m, const Ctx&) {
         for (const auto& item : *arr) {
             ModulationRoute r; std::string fld, msg;
             if (!parseRoute(item, r, fld, msg)) return {"invalid", msg, fld};
+            if (r.target == ModTarget::SceneState && !c.sceneStatesEnabled)
+                return {"unsupported", "Scene state modulation requires WebView contract 1.6 or newer.", "target", "contract-minor-required"};
             nextRoutes.push_back(r);
         }
         m.modRoutes = std::move(nextRoutes);
@@ -2725,6 +2862,314 @@ Fail opPortal(const juce::var& p, Model& m, const Ctx& c) {
     }
     return {"unsupported", "Unknown portal operation", "op"};
 }
+
+// 0.7 (R070-C3b, contract 1.6): discrete scene material states (1 axis, 2..3 keys, up to 32 overrides/key).
+// Every structural command maps cleanly to C0 mutators and returns C0's exact reasonCode on validation failure.
+Fail stateFail(const verb::StateValidationResult& sr, const std::string& field) {
+    const char* code = (sr.reasonCode == "state-axis-limit" || sr.reasonCode == "state-key-limit" || sr.reasonCode == "state-override-limit")
+        ? "budgetExceeded" : "invalid";
+    return {code, sr.message, field, sr.reasonCode};
+}
+Fail checkAllowedStateKeys(const juce::var& p, std::initializer_list<const char*> allowed) {
+    auto* o = p.getDynamicObject();
+    if (!o) return {"invalid", "Payload must be an object", ""};
+    for (const auto& nv : o->getProperties()) {
+        const auto k = nv.name.toString();
+        bool ok = false;
+        for (const char* a : allowed) if (k == a) { ok = true; break; }
+        if (!ok) return {"invalid", "Unknown field: " + k.toStdString(), k.toStdString()};
+    }
+    return {};
+}
+Fail opSceneStates(const juce::var& p, Model& m, const Ctx& c) {
+    Args a(p);
+    const auto op = a.get("op").toString();
+
+    if (op == "sceneStates.setAxis") {
+        if (auto f = checkAllowedStateKeys(p, {"op", "name", "interp", "minMs"}); f.bad()) return f;
+        int given = 0;
+        std::optional<std::string> nameOpt;
+        if (a.has("name")) {
+            auto n = a.optStr("name", 64);
+            if (a.bad()) return a.f;
+            const std::string trimmed = juce::String(cleanText(*n)).trim().toStdString();
+            if (trimmed.empty()) return {"invalid", "Axis name must not be empty", "name", "state-invalid-name"};
+            nameOpt = trimmed;
+            ++given;
+        }
+        std::optional<verb::StateInterp> interpOpt;
+        if (a.has("interp")) {
+            const auto iv = a.get("interp");
+            if (!iv.isString()) return {"invalid", "interp must be \"linear\" or \"smooth\"", "interp", "state-invalid-interp"};
+            verb::StateInterp parsed;
+            if (!verb::stateInterpFromName(iv.toString().toStdString(), parsed))
+                return {"invalid", "interp must be \"linear\" or \"smooth\"", "interp", "state-invalid-interp"};
+            interpOpt = parsed;
+            ++given;
+        }
+        std::optional<double> minMsOpt;
+        if (a.has("minMs")) {
+            const auto mv = a.get("minMs");
+            if (!Args::isNum(mv) || !std::isfinite((double)mv))
+                return {"invalid", "minMs must be a finite number", "minMs", "state-minms-out-of-range"};
+            const double d = (double)mv;
+            if (d < verb::kStateMinMsMin || d > verb::kStateMinMsMax)
+                return {"invalid", "minMs must be within [0, 2000]", "minMs", "state-minms-out-of-range"};
+            minMsOpt = d;
+            ++given;
+        }
+        const bool creating = m.scene.stateAxes.empty();
+        if (!creating && given == 0)
+            return {"invalid", "Give at least one of name, interp, or minMs", "name"};
+        const std::string name = nameOpt ? *nameOpt : (creating ? std::string("State 1") : m.scene.stateAxes[0].name);
+        const verb::StateInterp interp = interpOpt ? *interpOpt : (creating ? verb::StateInterp::Linear : m.scene.stateAxes[0].interp);
+        const double minMs = minMsOpt ? *minMsOpt : (creating ? verb::kStateMinMsDefault : m.scene.stateAxes[0].minMs);
+        if (auto r = verb::setStateAxis(m.scene, 1, name, interp, minMs); !r.ok)
+            return stateFail(r, "name");
+        if (creating) {
+            // Initialize axis 1 in a valid 2-key state (base key 0 at 0.0 + key 1 at 1.0) so serializeScene/parseScene
+            // and .verbroom/DAW round-trips are always valid immediately after sceneStates.setAxis.
+            if (auto r0 = verb::addStateKey(m.scene, 1, 0.0, "Base"); !r0.ok) return stateFail(r0, "keys");
+            if (auto r1 = verb::addStateKey(m.scene, 1, 1.0, "State 2"); !r1.ok) return stateFail(r1, "keys");
+        }
+        return {};
+    }
+
+    if (op == "sceneStates.removeAxis") {
+        if (auto f = checkAllowedStateKeys(p, {"op"}); f.bad()) return f;
+        verb::clearStateAxis(m.scene, 1);
+        return {};
+    }
+
+    if (op == "sceneStates.addKey") {
+        if (auto f = checkAllowedStateKeys(p, {"op", "pos", "name", "from"}); f.bad()) return f;
+        if (m.scene.stateAxes.empty())
+            return {"invalid", "Create state axis 1 before adding keys", "op", "state-axis-not-found"};
+        if (!a.has("pos")) return {"invalid", "pos is required", "pos", "state-key-pos-out-of-range"};
+        const auto pv = a.get("pos");
+        if (!Args::isNum(pv) || !std::isfinite((double)pv))
+            return {"invalid", "pos must be a finite number in [0, 1]", "pos", "state-key-pos-out-of-range"};
+        const double pos = (double)pv;
+        if (pos < 0.0 || pos > 1.0)
+            return {"invalid", "Key position must be within [0, 1]", "pos", "state-key-pos-out-of-range"};
+        auto nameOpt = a.optStr("name", 64);
+        if (a.bad()) return a.f;
+        if (!nameOpt) return {"invalid", "name is required", "name", "state-invalid-name"};
+        const std::string name = juce::String(cleanText(*nameOpt)).trim().toStdString();
+        if (name.empty()) return {"invalid", "Key name must not be empty", "name", "state-invalid-name"};
+        std::string from = "base";
+        if (a.has("from")) {
+            const auto fv = a.get("from");
+            if (!fv.isString() || (fv.toString() != "base" && fv.toString() != "current"))
+                return {"invalid", "from must be \"current\" or \"base\"", "from"};
+            from = fv.toString().toStdString();
+        }
+        std::vector<verb::StateOverride> seedOverrides;
+        if (from == "current" && !m.scene.stateAxes[0].keys.empty()) {
+            const double curX = std::clamp((double)c.proc.effectiveSceneState(0), 0.0, 1.0);
+            const verb::StateKey* best = &m.scene.stateAxes[0].keys[0];
+            double bestDist = std::abs(best->pos - curX);
+            for (const auto& k : m.scene.stateAxes[0].keys) {
+                const double d = std::abs(k.pos - curX);
+                if (d + 1e-9 < bestDist || (std::abs(d - bestDist) <= 1e-9 && k.pos < best->pos)) {
+                    best = &k;
+                    bestDist = d;
+                }
+            }
+            seedOverrides = best->overrides;
+        }
+        int newKey = -1;
+        if (auto r = verb::addStateKey(m.scene, 1, pos, name, &newKey); !r.ok)
+            return stateFail(r, r.reasonCode == "state-key-limit" ? "keys" : "pos");
+        for (const auto& ov : seedOverrides) {
+            if (auto ro = verb::setStateOverride(m.scene, 1, newKey, ov); !ro.ok)
+                return stateFail(ro, "overrides");
+        }
+        if (c.details) {
+            auto* dObj = new juce::DynamicObject();
+            dObj->setProperty("key", newKey);
+            *c.details = juce::var(dObj);
+        }
+        return {};
+    }
+
+    if (op == "sceneStates.setKey") {
+        if (auto f = checkAllowedStateKeys(p, {"op", "axis", "key", "name", "pos"}); f.bad()) return f;
+        int axisId = 1;
+        if (a.has("axis")) {
+            const auto av = a.get("axis");
+            if (!(av.isInt() || av.isInt64() || (av.isDouble() && std::floor((double)av) == (double)av)))
+                return {"invalid", "axis must be an integer", "axis"};
+            axisId = (int)(double)av;
+            if (axisId < 1 || axisId > verb::kMaxStateAxes)
+                return {"budgetExceeded", "State axis id must be within 1.." + std::to_string(verb::kMaxStateAxes), "axis", "state-axis-limit"};
+        }
+        const int key = a.integer("key", 0, 2147483647);
+        if (a.bad()) return a.f;
+        verb::StateAxis* ax = verb::findStateAxis(m.scene, axisId);
+        if (!ax)
+            return {"invalid", "No state axis exists", "key", "state-axis-not-found"};
+        if (key == 0)
+            return {"invalid", "Base key 0 is read-only", "key", "state-base-key-readonly"};
+        auto keyIt = std::find_if(ax->keys.begin(), ax->keys.end(), [key](const verb::StateKey& k) { return k.index == key; });
+        if (keyIt == ax->keys.end())
+            return {"invalid", "State key does not exist", "key", "state-key-not-found"};
+        int given = 0;
+        std::optional<std::string> nameOpt;
+        if (a.has("name")) {
+            const auto nv = a.get("name");
+            if (!nv.isString() || nv.toString().length() > 64)
+                return {"invalid", "Key name must be 1..64 non-empty characters", "name", "state-invalid-name"};
+            const std::string trimmed = juce::String(cleanText(nv.toString().toStdString())).trim().toStdString();
+            if (trimmed.empty())
+                return {"invalid", "Key name must not be empty", "name", "state-invalid-name"};
+            nameOpt = verb::sanitizeStateName(trimmed, "Key");
+            ++given;
+        }
+        std::optional<double> posOpt;
+        if (a.has("pos")) {
+            const auto pv = a.get("pos");
+            if (!Args::isNum(pv) || !std::isfinite((double)pv))
+                return {"invalid", "pos must be a finite number in (0, 1]", "pos", "state-key-pos-out-of-range"};
+            const double pos = (double)pv;
+            if (pos <= 0.0 || pos > 1.0)
+                return {"invalid", "Key position must be within (0, 1]", "pos", "state-key-pos-out-of-range"};
+            for (const auto& other : ax->keys) {
+                if (other.index == key) continue;
+                if (std::fabs(other.pos - pos) <= verb::kStatePosEps)
+                    return {"invalid", "A state key already exists at this position", "pos", "state-key-pos-duplicate"};
+            }
+            posOpt = pos;
+            ++given;
+        }
+        if (given == 0)
+            return {"invalid", "Give at least one of name or pos", "name"};
+        if (nameOpt) keyIt->name = *nameOpt;
+        if (posOpt) {
+            keyIt->pos = *posOpt;
+            std::stable_sort(ax->keys.begin(), ax->keys.end(), [](const verb::StateKey& lhs, const verb::StateKey& rhs) {
+                if (lhs.pos != rhs.pos) return lhs.pos < rhs.pos;
+                return lhs.index < rhs.index;
+            });
+        }
+        return {};
+    }
+
+    if (op == "sceneStates.removeKey") {
+        if (auto f = checkAllowedStateKeys(p, {"op", "key"}); f.bad()) return f;
+        const int key = a.integer("key", 0, 2147483647);
+        if (a.bad()) return a.f;
+        if (m.scene.stateAxes.empty())
+            return {"invalid", "No state axis exists", "key", "state-axis-not-found"};
+        if (key == 0)
+            return {"invalid", "Base key 0 cannot be removed", "key", "state-base-key-immutable"};
+        const auto& keys = m.scene.stateAxes[0].keys;
+        const bool exists = std::any_of(keys.begin(), keys.end(), [key](const verb::StateKey& k) { return k.index == key; });
+        if (!exists)
+            return {"invalid", "State key does not exist", "key", "state-key-not-found"};
+        if ((int)keys.size() <= verb::kMinStateKeys)
+            return {"invalid", "A state axis requires at least 2 keys; use sceneStates.removeAxis to remove the axis.", "key", "state-too-few-keys"};
+        if (auto r = verb::removeStateKey(m.scene, 1, key); !r.ok)
+            return stateFail(r, "key");
+        return {};
+    }
+
+    if (op == "sceneStates.setOverride") {
+        if (auto f = checkAllowedStateKeys(p, {"op", "key", "target", "material"}); f.bad()) return f;
+        const int key = a.integer("key", 0, 2147483647);
+        if (a.bad()) return a.f;
+        if (m.scene.stateAxes.empty())
+            return {"invalid", "No state axis exists", "key", "state-axis-not-found"};
+        if (key == 0)
+            return {"invalid", "Base key 0 cannot hold material overrides", "key", "state-base-key-override"};
+        const auto& keys = m.scene.stateAxes[0].keys;
+        auto keyIt = std::find_if(keys.begin(), keys.end(), [key](const verb::StateKey& k) { return k.index == key; });
+        if (keyIt == keys.end())
+            return {"invalid", "State key does not exist", "key", "state-key-not-found"};
+        if (!a.has("target") || !a.get("target").isObject())
+            return {"invalid", "target must be {group} or {material}", "target"};
+        const auto tv = a.get("target");
+        auto* to = tv.getDynamicObject();
+        const bool hasGroup = to->hasProperty("group");
+        const bool hasMat = to->hasProperty("material");
+        if ((hasGroup == hasMat) || to->getProperties().size() != 1)
+            return {"invalid", "target must specify exactly one of group or material", "target"};
+        verb::StateOverride ov;
+        if (hasGroup) {
+            const auto gv = to->getProperty("group");
+            if (!gv.isString() || gv.toString().trim().isEmpty() || gv.toString().length() > 64)
+                return {"invalid", "target.group must be a non-empty string (1..64 chars)", "target.group", "state-unknown-group"};
+            ov.targetKind = verb::StateOverrideTarget::Group;
+            ov.targetGroup = gv.toString().toStdString();
+        } else {
+            const auto mv = to->getProperty("material");
+            if (!(mv.isInt() || mv.isInt64() || (mv.isDouble() && std::floor((double)mv) == (double)mv)))
+                return {"invalid", "target.material must be a non-negative integer", "target.material", "state-unknown-material"};
+            const int tm = (int)(double)mv;
+            if (tm < 0 || tm >= (int)m.scene.mats.size())
+                return {"invalid", "Unknown target material index", "target.material", "state-unknown-material"};
+            ov.targetKind = verb::StateOverrideTarget::Material;
+            ov.targetMat = tm;
+        }
+        if (!a.has("material"))
+            return {"invalid", "material is required (index, preset/material name, or null to clear)", "material"};
+        if (a.isNull("material")) {
+            const bool existsOv = std::any_of(keyIt->overrides.begin(), keyIt->overrides.end(), [&](const verb::StateOverride& e) {
+                return e.targetKind == ov.targetKind
+                    && (ov.targetKind == verb::StateOverrideTarget::Group ? e.targetGroup == ov.targetGroup : e.targetMat == ov.targetMat);
+            });
+            if (!existsOv) {
+                // Validate target even when removing a non-existent override so typos get exact C0 reasonCode.
+                if (ov.targetKind == verb::StateOverrideTarget::Group) {
+                    if (!verb::sceneHasSurfaceGroup(m.scene, verb::sanitizeStateGroup(ov.targetGroup)))
+                        return {"invalid", "Unknown surface group: " + ov.targetGroup, "target.group", "state-unknown-group"};
+                }
+                return {};  // valid target with no override present -> clean noChange
+            }
+            if (auto r = verb::removeStateOverride(m.scene, 1, key, ov.targetKind, ov.targetGroup, ov.targetMat); !r.ok)
+                return stateFail(r, "target");
+            return {};
+        }
+        const auto mv = a.get("material");
+        int replMat = -1;
+        if (mv.isInt() || mv.isInt64() || (mv.isDouble() && std::floor((double)mv) == (double)mv)) {
+            replMat = (int)(double)mv;
+            if (replMat < 0 || replMat >= (int)m.scene.mats.size())
+                return {"invalid", "Unknown replacement material index", "material", "state-unknown-material"};
+        } else if (mv.isString()) {
+            const std::string matName = mv.toString().toStdString();
+            if (matName.empty() || mv.toString().length() > 64)
+                return {"invalid", "Replacement material name must be 1..64 characters", "material", "state-unknown-material"};
+            // 1) Exact match in scene materials
+            for (size_t i = 0; i < m.scene.mats.size(); ++i)
+                if (m.scene.mats[i].name == matName) { replMat = (int)i; break; }
+            // 2) Case-insensitive match in scene materials
+            if (replMat < 0) {
+                for (size_t i = 0; i < m.scene.mats.size(); ++i)
+                    if (juce::String(m.scene.mats[i].name).equalsIgnoreCase(juce::String(matName))) { replMat = (int)i; break; }
+            }
+            // 3) Built-in preset (appended to scene.mats; compactMaterials keeps it because the override references it)
+            if (replMat < 0) {
+                const int pi = findPreset(matName);
+                if (pi >= 0) {
+                    m.scene.mats.push_back(verb::surfacePresets()[(size_t)pi]);
+                    replMat = (int)m.scene.mats.size() - 1;
+                }
+            }
+            if (replMat < 0)
+                return {"invalid", "Unknown replacement material: " + matName, "material", "state-unknown-material"};
+        } else {
+            return {"invalid", "material must be a material index, material/preset name, or null", "material"};
+        }
+        ov.mat = replMat;
+        if (auto r = verb::setStateOverride(m.scene, 1, key, ov); !r.ok)
+            return stateFail(r, r.reasonCode == "state-unknown-group" ? "target.group"
+                              : r.reasonCode == "state-override-limit" ? "overrides" : "material");
+        return {};
+    }
+
+    return {"unsupported", "Unknown sceneStates operation", "op"};
+}
 // ============================================================================================ labels / coalescing
 std::string lbl(const char* s) { return s; }
 std::string refsCount(const juce::var& p, const char* one, const char* many) {
@@ -2797,6 +3242,12 @@ static const Descriptor kDescriptors[] = {
     {"portal.create",true,[](const juce::var&){return lbl("Create FX portal");},noKey,opPortal},
     {"portal.set",true,[](const juce::var&){return lbl("Edit portal");},[](const juce::var& p){return std::string("portal:")+p.getProperty("id",{}).toString().toStdString();},opPortal},
     {"portal.delete",true,[](const juce::var&){return lbl("Delete portal");},noKey,opPortal},
+    {"sceneStates.setAxis",true,[](const juce::var&){return lbl("Edit scene state axis");},noKey,opSceneStates},
+    {"sceneStates.removeAxis",true,[](const juce::var&){return lbl("Remove scene states");},noKey,opSceneStates},
+    {"sceneStates.addKey",true,[](const juce::var&){return lbl("Add scene state key");},noKey,opSceneStates},
+    {"sceneStates.setKey",true,[](const juce::var&){return lbl("Edit scene state key");},noKey,opSceneStates},
+    {"sceneStates.removeKey",true,[](const juce::var&){return lbl("Remove scene state key");},noKey,opSceneStates},
+    {"sceneStates.setOverride",true,[](const juce::var&){return lbl("Edit scene state override");},noKey,opSceneStates},
     {"output.autoMakeup", true, [](const juce::var&) {return lbl("Auto makeup");}, noKey,
         [](const juce::var&, Model& m, const Ctx& c)->Fail { float v=0; if(!c.proc.autoMakeupDb(v))return {"notReady","No complete energy result or enabled source", ""}; m.params["makeup"]=v; return {}; }},
     {"surface.translate", true, labelMove, keyRefs, opTranslate},

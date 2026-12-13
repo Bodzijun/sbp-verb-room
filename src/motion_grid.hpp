@@ -24,10 +24,15 @@ public:
     size_t cells() const noexcept { return cells_.size(); }
     int channels() const noexcept { return channels_; }
     int numChannels() const noexcept { return channels_; }
+    static size_t memoryBound(size_t walls, int channels) noexcept {
+        constexpr size_t cells = 160;
+        return sizeof(MotionGrid) + cells * (sizeof(Cell) + 2 * channels * sizeof(MotionEnvelope))
+            + walls * sizeof(Wall);
+    }
     size_t memoryBytes() const noexcept {
-        return sizeof(*this) + cells_.size() * sizeof(Cell) +
-               (sourceCh_.size() + listenerCh_.size()) * sizeof(MotionEnvelope) +
-               walls_.size() * sizeof(Wall);
+        return sizeof(*this) + cells_.capacity() * sizeof(Cell) +
+               (sourceCh_.capacity() + listenerCh_.capacity()) * sizeof(MotionEnvelope) +
+               walls_.capacity() * sizeof(Wall);
     }
 
 private:

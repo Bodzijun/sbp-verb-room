@@ -1,6 +1,7 @@
 #pragma once
 #include "WebParameterBindings.h"
 #include "EditorSession.h"
+#include "SceneStatesStatus.h"
 #include "UpdateChecker.h"
 #include "energy.hpp"
 #include <mutex>
@@ -29,6 +30,9 @@ public:
     void setUpdateClock(UpdateClock fn);
     void setUpdateManifestUrl(const juce::String& url);
     bool isUpdateCheckInFlight() const;
+    using SceneStatesStatusProvider = std::function<verbp::SceneStatesStatus()>;
+    void setSceneStatesStatusProvider(SceneStatesStatusProvider fn) { sceneStatesProvider = std::move(fn); }
+    int clientContractMinor() const { return clientMinor; }
     void windowSize(int w, int h);
     std::pair<int, int> preferredSize() const;
     juce::File directivityInitialDir(bool createDefault = true) const;
@@ -43,7 +47,10 @@ private:
     std::map<juce::String, juce::String> lastEvents;
     juce::var envelope(const char* kind, juce::var payload, const juce::String& requestId = {}) const;
     juce::var ack(const juce::String&, const juce::String& job = {}) const;
-    juce::var error(const juce::String&, const char*, const juce::String&, bool resync = false) const;
+    juce::var error(const juce::String&, const char*, const juce::String&, bool resync = false, const juce::String& reasonCode = {}) const;
+    juce::var sceneStateValuesJson() const;
+    verbp::SceneStatesStatus liveSceneStatesStatus() const;
+    juce::var sceneStatesStatusJson() const;
     juce::var document() const;
     juce::var host() const;
     juce::String hostSignature() const;
@@ -110,7 +117,10 @@ private:
     double visibleSinceMs = -1.0;
     bool autoUpdateChecked = false;
     uint64_t lastUpdateGenSeen = 0;
+    int clientMinor = 6;
+    SceneStatesStatusProvider sceneStatesProvider;
 };
 juce::var sceneJson(const verb::Scene&, const double* home = nullptr);
+juce::var sceneJson(const verb::Scene&, const verbp::AutomationRange& range, const double* home = nullptr, bool includeStateAxes = true);
 juce::var materialJson(const verb::Material&);
 }

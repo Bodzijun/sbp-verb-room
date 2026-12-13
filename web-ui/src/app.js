@@ -22,8 +22,10 @@ import { snapFace } from './viewport/snap.js';
 import { viewportPalette, THEME_LABELS } from './viewport/palette.js';
 import { historyButtons } from './components/history.js';
 import { roomOptions, roomCommand } from './state/catalogs.js';
-import { decorateIcon } from './components/icons.js';
 import { createAboutDialog } from './components/about.js';
+import { viewportMenus, closeViewportMenus } from './components/viewport-menus.js';
+import { mainSceneStateBar } from './components/scene-states-panel.js';
+import { findStateKey, mapSceneStatesStatus, sceneStateAxis, stateKeyColour } from './state/scene-states.js';
 const app = document.getElementById('app'), notification = document.getElementById('notification');
 app.addEventListener('scroll', e => {
   const el = e.target;
@@ -44,7 +46,7 @@ function errorMessage(error) {
   notification.classList.add('visible');
 }
 // Surfaces are edited only in Edit room; going back to Main drops any surface selection.
-function leaveEdit() { viewport?.cancelGesture?.();store.setView({ page: 'main', pathDrawing: null, pathDraft: null, pathRedo: null, selection: store.view.selection.filter(mainSelectable) }); }
+function leaveEdit() { viewport?.cancelGesture?.();store.setView({ page: 'main', stateKeyEdit: null, pathDrawing: null, pathDraft: null, pathRedo: null, selection: store.view.selection.filter(mainSelectable) }); }
 function themePanel() {
   const state = store.state, preferences = state.preferences || {};
   const set = patch => store.command({ op: 'preferences.set', patch });
@@ -216,24 +218,8 @@ function header() {
     element('div', {className:'preset-actions'}, [button('Save', () => store.command({ op:'preset.save', name:state.document.sceneName })), button('Load file', () => store.command({ op: 'preset.load', source: 'file' })), exportIrControls()]),
     element('div', { className: 'header-actions' }, [...historyButtons(store), abCompareControls(), element('div', { className: 'mode-switch' }, [modeButton(0, 'Physical'), modeButton(1, 'Creative'), motionButton, element('small', { text: state.parameters.effective.mode === 'physical' ? 'ROOM-DERIVED' : 'CREATIVE OVERRIDES' })]), themePanel(), aboutButton(), button(store.view.page === 'main' ? 'Edit room ↗' : '✓ Done', () => {viewport?.cancelGesture?.();if(store.view.page==='main')store.setView({page:'edit',pathDrawing:null,pathDraft:null,pathRedo:null});else leaveEdit();}, { className: 'primary' })])]);
 }
-// N1: show / hide the engine's clutter objects. Remembered in preferences (default ON); only has an effect while clutter count > 0.
-function pathsButton() {
-  const on = store.state.preferences?.showPaths !== false, count = (store.state.document.paths || []).filter(p => p?.points?.length >= 2).length;
-  return button('Paths', () => store.command({ op: 'preferences.set', patch: { showPaths: !on } }), { className: `${on ? 'active' : ''}${count ? '' : ' idle'}`.trim(), 'aria-pressed': String(on), 'data-paths-toggle': on ? 'on' : 'off',
-    title: count ? `${on ? 'Hide' : 'Show'} movement paths (${count}). A path being drawn or edited always stays visible.` : 'No movement paths yet. Select a source or the listener and press Draw path.' });
-}
-// V04e: show / hide drawn trigger zones (and their labels) in every view. A remembered UI preference like Paths
-// (absent = ON), never part of the scene or .verbroom. A zone selected in the Zones list or a zone tool keeps them visible.
-function zonesButton() {
-  const on = store.state.preferences?.showZones !== false, count = (store.state.document.zones || []).length;
-  return button('Zones', () => store.command({ op: 'preferences.set', patch: { showZones: !on } }), { className: `${on ? 'active' : ''}${count ? '' : ' idle'}`.trim(), 'aria-pressed': String(on), 'data-zones-toggle': on ? 'on' : 'off',
-    title: count ? `${on ? 'Hide' : 'Show'} trigger zones (${count}). A zone selected in the Zones list or being drawn always stays visible.` : 'No trigger zones yet. Edit room → Scene → Zones, or the T / G tools.' });
-}
-function clutterButton() {
-  const on = store.state.preferences?.showClutter !== false, count = store.state.document.scene.clutter?.count || 0;
-  return button('Clutter', () => store.command({ op: 'preferences.set', patch: { showClutter: !on } }), { className: `${on ? 'active' : ''}${count ? '' : ' idle'}`.trim(), 'aria-pressed': String(on), 'data-clutter-toggle': on ? 'on' : 'off',
-    title: count ? `${on ? 'Hide' : 'Show'} the ${count} clutter objects the engine placed (same seed as the sound)` : 'Clutter count is 0 — nothing to show. Set Clutter objects in Edit room → Scene.' });
-}
+// R070-D4: the Paths / Zones / Clutter switches (and the new preview layers) now live in the Objects / Helpers menus
+// (components/viewport-menus.js). Same preference keys as before; a missing key still means visible.
 function modButton() {
   const on = !!store.view.modEditorOpen, count = store.state?.document?.modulation?.routes?.length || 0;
   return button('Mod', () => {
@@ -250,24 +236,33 @@ function modButton() {
   });
 }
 function toolbar() {
-  const nav=element('details', { className: 'nav-tools', open:!!store.view.navOpen }, [element('summary', { text: '⌖', title: 'Frame / navigation', 'aria-label': 'Viewport navigation' }), element('div', {}, [button('Frame all', () => viewport.frameAll()), button('Frame sel.', () => viewport.frameSelection()), select('Ray preview order', [[0,'Direct only'],[1,'Direct + first'],[2,'Direct + first + second']], store.view.rayOrder ?? 2, n=>store.setView({rayOrder:Number(n)})), check('Lock pan', store.state.document.editorFlags.navLocked, navLocked => store.flags({ navLocked }))])]);
-  nav.addEventListener('toggle',()=>{store.view.navOpen=nav.open;});
-  decorateIcon(nav.firstElementChild,'nav');nav.firstElementChild.title='Frame / navigation · F frame all, Shift+F selection, Home reset';
   // T6 B1/B2: perspectives on the left; overlays/options separated on the right.
   // The room-name caption stays on Main only: the Edit header already carries it.
   const perspectives = [['plan', 'Plan'], ['front', 'Front'], ['side', 'Side'], ['3d', '3D']].map(([projection, text]) => button(text, () => store.setView({ projection }), { className: store.view.projection === projection ? 'active' : '', 'aria-pressed': String(store.view.projection === projection) }));
+  const stateAxis = store.view.page === 'edit' ? sceneStateAxis(store.state) : null;
+  const editStateKey = stateAxis && store.view.stateKeyEdit ? findStateKey(stateAxis, store.view.stateKeyEdit) : null;
+  const stateEditChip = editStateKey ? element('button', {
+    type: 'button',
+    className: 'state-edit-chip',
+    style: `--state-key-col:${stateKeyColour(editStateKey.index)}`,
+    'data-state-edit-chip': String(editStateKey.index),
+    'aria-label': `Exit key edit mode for ${editStateKey.name}`,
+    title: `Key edit mode: picking a surface material writes an override for "${editStateKey.name}". Click or press Esc to exit.`,
+    onclick: () => store.setView({ stateKeyEdit: null }, false)
+  }, [
+    element('i', { className: 'state-key-dot', style: `background:${stateKeyColour(editStateKey.index)}`, 'aria-hidden': 'true' }),
+    element('span', { text: `Editing: ${editStateKey.name}` }),
+    element('span', { className: 'state-edit-chip-x', text: '×', 'aria-hidden': 'true' })
+  ]) : null;
   return element('div', { className: `viewport-toolbar panel-title toolbar-${store.view.page}` }, [
     store.view.page === 'main' ? element('span', { className: 'room-label', text: `${store.state.document.sceneName} / source placement` }) : null,
-    element('div', { className: 'inline view-buttons persp-buttons', role: 'group', 'aria-label': 'View perspective' }, [...perspectives, ...(store.view.page==='main'?[button(store.state.preferences?.mainViewportLocked?'🔒':'🔓',()=>store.command({op:'preferences.set',patch:{mainViewportLocked:!store.state.preferences?.mainViewportLocked}}),{'aria-label':'Lock Main viewport','aria-pressed':String(!!store.state.preferences?.mainViewportLocked),className:store.state.preferences?.mainViewportLocked?'active':''})]:[])]),
+    element('div', { className: 'inline view-buttons persp-buttons', role: 'group', 'aria-label': 'View perspective' }, [...perspectives, ]),
+    stateEditChip,
     element('div', { className: 'inline view-buttons overlay-buttons', role: 'group', 'aria-label': 'Overlays and options' }, [
       button('Energy', () => store.setView({ energy: !store.view.energy }), { className: store.view.energy ? 'active' : '', 'aria-pressed': String(store.view.energy) }),
       button('Rays', () => store.setView({ rays: !store.view.rays }), { className: store.view.rays ? 'active' : '', 'aria-pressed': String(store.view.rays) }),
-      clutterButton(),
-      pathsButton(),
-      zonesButton(),
       modButton(),
-      ...(store.view.page==='edit'?[button('▧',()=>store.setView({perspectivePreview:!(store.view.perspectivePreview??['room','wall','floorZone','ceilingZone','plate','zoneBox','zonePoly'].includes(store.view.tool))}),{'aria-label':'Perspective preview','aria-pressed':String(store.view.perspectivePreview??['room','wall','floorZone','ceilingZone','plate','zoneBox','zonePoly'].includes(store.view.tool)),title:'3D inset · default follows drawing tool'})]:[]),
-      nav])]);
+      ...viewportMenus({ store, viewport })])]);
 }
 let cpuWarningLevel = 'none';
 let lastBakeState='',bakeFinishedUntil=0,analysisJob=null,analysisStarted=0;
@@ -302,7 +297,7 @@ function render() {
   document.documentElement.dataset.theme = state.preferences?.viewportTheme || 'Amber';
   document.documentElement.dataset.wheelValues = state.preferences?.wheelChangesValues === true ? 'on' : 'off';
   if (!viewport) { viewport = createViewport(store, bridge); viewport.addEventListener('snapstep', refreshSnapFace); viewport.addEventListener('interactionend', () => { if (pendingRender) { pendingRender = false; render(); } }); }
-  const centre = element('div', { className: 'viewport-section' }, [toolbar(), store.view.page === 'edit' ? layerBar(ctx) : null, viewport]);
+  const centre = element('div', { className: 'viewport-section' }, [toolbar(), store.view.page === 'edit' ? layerBar(ctx) : null, viewport, store.view.page === 'main' ? mainSceneStateBar(ctx) : null]);
   viewport.querySelector(':scope > .analysis')?.remove();
   if(store.view.energy)viewport.append(analysisPanel(ctx)); viewport.querySelector(':scope > .timeline-panel')?.remove(); if (store.view.timelineOpen) viewport.append(timelinePanel(ctx));
   viewport.querySelector(':scope > .mod-editor-panel')?.remove(); if (store.view.modEditorOpen) viewport.append(modulationEditorPanel(ctx));
@@ -356,13 +351,18 @@ function updateStatus() {
   if(analysis && analysis.jobId!==analysisJob){analysisJob=analysis.jobId;analysisStarted=Date.now();setTimeout(()=>{if(!closed)updateStatus();},1050);}
   if(analysisNode){const footer=analysisFooterState(analysis,result,analysisStarted,Date.now());analysisNode.hidden=!footer.visible;analysisNode.querySelector('.footer-analysis-text').textContent=footer.text;}
 
+  const statesStatus = mapSceneStatesStatus(store.state, store.telemetry);
+  viewport?.setStateBadges?.({ motionTailFixed: statesStatus.motionTailFixed, bakePaused: statesStatus.bakePaused });
   const bake=store.telemetry['status.load']?.pathBake,bakeNode=app.querySelector('.footer-bake');
   if(bakeNode){
     if(bake?.state==='baked'&&lastBakeState!=='baked'){bakeFinishedUntil=Date.now()+4000;setTimeout(()=>{if(!closed)updateStatus();},4100);}
-    lastBakeState=bake?.state||'';const text=bakeFooterText(bake);bakeNode.hidden=!!motionText||!text||(bake?.state==='baked'&&!bake?.reason&&Date.now()>bakeFinishedUntil);
+    lastBakeState=bake?.state||'';
+    const text=bakeFooterText(bake, { bakePaused: statesStatus.bakePaused });
+    const expiredBaked = !statesStatus.bakePaused && bake?.state==='baked'&&!bake?.reason&&Date.now()>bakeFinishedUntil;
+    bakeNode.hidden=!!motionText||!text||expiredBaked;
     bakeNode.querySelector('.footer-bake-text').textContent=text;bakeNode.querySelector('.footer-bake-cancel').hidden=bake?.state!=='baking';
-    // An outdated bake is a standing warning with its own action, not a passing status line.
-    const stale=bake?.state==='outdated';bakeNode.classList.toggle('warn',stale);bakeNode.querySelector('.footer-bake-again').hidden=!stale;
+    // An outdated or paused bake is a standing warning; Bake again is hidden while paused by Scene States.
+    const stale=bake?.state==='outdated';bakeNode.classList.toggle('warn',stale||statesStatus.bakePaused);bakeNode.querySelector('.footer-bake-again').hidden=!stale||statesStatus.bakePaused;
   }
   const rebuilding=!motionText && !!load?.rebuilding;
   document.body.classList.toggle('rebuilding',rebuilding);
@@ -552,11 +552,13 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     e.preventDefault();
     if (document.querySelector('.dd-popup')) { closeDropdowns(); return; }
+    if (store.view.menuOpen) { closeViewportMenus({ restoreFocus: true }); return; }
     const inModWin = !!e.target?.closest?.('.mod-editor-panel');
     if (inModWin && store.view.modEditorOpen) { requestModReturnFocus(); store.setView({ modEditorOpen: false }); }
     else if (store.view.timelineOpen) store.setView({ timelineOpen: false }, false);
     else if (store.view.modEditorOpen) { requestModReturnFocus(); store.setView({ modEditorOpen: false }); }
     else if (store.view.pathDrawing != null || store.view.pathDraft) store.setView({ pathDrawing: null, pathDraft: null });
+    else if (store.view.page === 'edit' && store.view.stateKeyEdit != null) store.setView({ stateKeyEdit: null }, false);
     else store.setView({ selection: [], themeOpen: false, pathEditing: null, pathPoint: null, azKey: null });
   }
   if(store.view.page==='edit'&&!modKey(e)&&!e.ctrlKey&&!e.altKey){const tool={v:'move',b:'box',r:'room',w:'wall',z:'floorZone',c:'ceilingZone',p:'plate',t:'zoneBox',g:'zonePoly'}[e.key.toLowerCase()];if(tool){e.preventDefault();store.setView({tool,...(['zoneBox','zonePoly'].includes(tool)?{projection:'plan',zoneEdit:null}:{})});viewport?.querySelector('canvas').focus();}}

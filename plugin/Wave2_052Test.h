@@ -107,7 +107,8 @@ inline void testDeccaTreeAndSpacedAB() {
     p.setPlayConfigDetails(6, 6, 48000, 512);
     p.prepareToPlay(48000, 512);
     check(waitReady(p, 90), "W2 A1: 6-ch processor ready");
-    check(p.getParameters().size() == 299, "W2 A2: zero new APVTS parameters (299 total)");
+    check(p.getParameters().size() == verbp::kProcessorParamCount,
+          "W2 A2: processor parameter count matches kProcessorParamCount (303)");
 
     // Legacy default OutputCfg XML must omit the 4 new attributes.
     {

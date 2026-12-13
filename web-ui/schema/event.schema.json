@@ -57,6 +57,11 @@
         "field": {
           "type": "string"
         },
+        "reasonCode": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$",
+          "description": "Optional machine-readable kebab-case rejection code (for example C0 scene-state validation codes)."
+        },
         "resync": {
           "type": "boolean",
           "description": "true => client MUST discard local state and request/await a snapshot."
@@ -317,6 +322,9 @@
             "occupancy"
           ],
           "additionalProperties": false
+        },
+        "sceneStates": {
+          "$ref": "https://verbroom.invalid/web-ui/schema/event.schema.json#/$defs/SceneStatesStatus"
         }
       },
       "additionalProperties": false,
@@ -1622,6 +1630,125 @@
         "event",
         "state",
         "currentVersion"
+      ],
+      "additionalProperties": false
+    },
+    "SceneStateKeyStatus": {
+      "type": "object",
+      "description": "Contract 1.6: per-key build/runtime status reported inside status.load.sceneStates.keys.",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "state": {
+          "enum": [
+            "empty",
+            "preparing",
+            "ready",
+            "stale",
+            "error",
+            "unavailable"
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "SceneStatesStatus": {
+      "type": "object",
+      "description": "Contract 1.6 (0.7 Preview): engine state-switching readiness, key statuses, policy flags and memory telemetry.",
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "phase": {
+          "enum": [
+            "preparing",
+            "ready",
+            "stale",
+            "unavailable"
+          ]
+        },
+        "keys": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "https://verbroom.invalid/web-ui/schema/event.schema.json#/$defs/SceneStateKeyStatus"
+          }
+        },
+        "motionTailFixed": {
+          "type": "boolean"
+        },
+        "bakePaused": {
+          "type": "boolean"
+        },
+        "extraMemoryMB": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "reasonCode": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "selectedKey": {
+          "description": "Contract 1.6: authored index of the state key currently sounding in the engine, or null when no states are active or ready.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "values": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "effective": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "required": [
+        "phase",
+        "keys",
+        "motionTailFixed",
+        "bakePaused",
+        "extraMemoryMB"
       ],
       "additionalProperties": false
     }

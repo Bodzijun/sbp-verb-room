@@ -5,7 +5,8 @@ import { computeModulationTelemetry, resolveModulatedPoseState, simulateMidiOut,
 import { computeZoneOccupancy } from '../state/trigger-zones.js';
 import { makeSyntheticEnergy } from '../viewport/energy-layer.js';
 import { mockClutterEvent, mockClutterSignature } from './mock-clutter.js';
-export const FIXTURES = ['default-physical', 'legacy-creative', 'small-room', 'large-hall', 'energy-result', 'error-resync', 'zones-creative', 'zones-midi-creative', 'spatial-routing', 'direct-occlusion', 'portal-out-targets', 'directivity-amount', 'rig-walk'];
+import { BAKE_PAUSED_REASON, STATE_CATALOG_PRESETS, evaluateStateAxis, sceneHasStateOverrides } from '../state/scene-states.js';
+export const FIXTURES = ['default-physical', 'legacy-creative', 'small-room', 'large-hall', 'energy-result', 'error-resync', 'zones-creative', 'zones-midi-creative', 'spatial-routing', 'direct-occlusion', 'portal-out-targets', 'directivity-amount', 'rig-walk', 'scene-states'];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const SOURCES_LAYOUT_KEY = 'verbroom.sourcesLayout';
 export async function createMockBridge(options = {}) {
@@ -21,6 +22,7 @@ export async function createMockBridge(options = {}) {
   const featureOverrides = { ...(options.features || {}) };
   const audit = [], resources = new Map(), history = [], redo = [], seen = new Map(), timers = new Set(), gestures = new Set();
   let state, selected = 'default-physical', sessionId = 'editor-mock', generation = 0, job = null, tx = null, closed = false, seq = 0, meterToken = 0, targetToken = 0, tailSubscribed = false, tailTimer = null;
+  let clientContractMinor = 6, sceneStatesStatusOverride = null;
   const latency = options.delayMs ?? 35;
   const emptyBake=()=>({state:'notBaked',object:-1,name:'',percent:0,reason:'',done:0,total:0,workers:0,paths:[]});
   const enabledPaths=doc=>(doc.paths||[]).map((path,object)=>({path,object})).filter(x=>x.path?.enabled&&x.path.points.length>=2);
@@ -90,7 +92,61 @@ export async function createMockBridge(options = {}) {
   function bakeEvent(overrides = {}) {
     statusEvent({ pathBake: { ...bakeStatus, ...bakeFields(bakeInput()), ...overrides } });
   }
+  function mockSelectedKey(st, effX) {
+    const ax = st?.document?.scene?.stateAxes?.[0];
+    if (!ax || !Array.isArray(ax.keys) || !ax.keys.length) return null;
+    if (st.document?.motionTail) return 0;
+    const ev = evaluateStateAxis(ax, effX);
+    if (!ev) return 0;
+    return ev.weightB > ev.weightA ? ev.keyB.index : ev.keyA.index;
+  }
+  function syncSceneStates(st) {
+    if (!st) return;
+    if (clientContractMinor < 6) {
+      delete st.sceneState;
+      if (st.load) delete st.load.sceneStates;
+      if (st.document?.scene) delete st.document.scene.stateAxes;
+      return;
+    }
+    const vals = Array.isArray(st.sceneState?.values) && st.sceneState.values.length === 4
+      ? st.sceneState.values.map(v => Math.max(0, Math.min(1, Number(v) || 0))) : [0, 0, 0, 0];
+    let delta0 = 0;
+    const routes = st.document?.modulation?.routes || [];
+    if ((st.parameters?.values?.mode ?? 0) >= 0.5 && routes.some(r => r.target === 'sceneState' && r.enabled)) {
+      const tel = computeModulationTelemetry(st, (Date.now() - modEpochMs) / 1000);
+      routes.forEach((r, i) => {
+        if (r.target === 'sceneState' && tel.routes[i]?.active) delta0 += tel.routes[i].value;
+      });
+    }
+    const effs = vals.slice();
+    effs[0] = Math.max(0, Math.min(1, vals[0] + delta0));
+    st.sceneState = { values: vals, effective: effs };
+    if (sceneStatesStatusOverride) {
+      st.load.sceneStates = clone(sceneStatesStatusOverride);
+      return;
+    }
+    const axes = st.document?.scene?.stateAxes;
+    if (!Array.isArray(axes) || !axes.length) {
+      st.load.sceneStates = {
+        phase: 'ready', keys: [], motionTailFixed: false, bakePaused: false, extraMemoryMB: 0,
+        selectedKey: null, x: effs[0], values: vals.slice(), effective: effs.slice()
+      };
+    } else {
+      st.load.sceneStates = {
+        phase: 'ready',
+        keys: axes[0].keys.map(k => ({ index: k.index, state: 'ready' })),
+        motionTailFixed: !!st.document?.motionTail,
+        bakePaused: sceneHasStateOverrides(st),
+        extraMemoryMB: Math.round((axes[0].keys.length - 1) * 12 * 10) / 10,
+        selectedKey: mockSelectedKey(st, effs[0]),
+        x: effs[0],
+        values: vals.slice(),
+        effective: effs.slice()
+      };
+    }
+  }
   function statusEvent(extra = {}) {
+    syncSceneStates(state);
     event({ event: 'status.load', ...state.load, sceneSerial: state.sceneSerial || '0', loadSerial: state.loadSerial || '0',
       rebuilding: false, pathBake: { ...bakeStatus, ...bakeFields(bakeInput()) }, ...transportFields(), ...modFields(), ...zoneFields(), ...extra });
   }
@@ -154,12 +210,24 @@ export async function createMockBridge(options = {}) {
     else delete next.document.portals;
     return inverse;
   }
+  function restoreSceneStates(next, edit) {
+    const inverse = {
+      sceneStatesBefore: clone(next.document.scene.stateAxes ?? []),
+      sceneMaterialsBefore: clone(next.document.scene.materials),
+      undoLabel: edit.undoLabel
+    };
+    next.document.scene.materials = clone(edit.sceneMaterialsBefore);
+    if (edit.sceneStatesBefore.length) next.document.scene.stateAxes = clone(edit.sceneStatesBefore);
+    else delete next.document.scene.stateAxes;
+    syncSceneStates(next);
+    return inverse;
+  }
   function historyEvent() { event({event:'history.changed',canUndo:history.length>0,undoDepth:history.length,canRedo:redo.length>0,undoLabel:history.length ? (history.at(-1).undoLabel || 'Scene edit') : '',redoLabel:redo.at(-1)?.undoLabel || ''}); }
   let clutterSignature = null;
   let mockUpdate = null;
   let slotA = null, slotB = null, activeSlot = 'A';
   function buildMockUpdateEvent(override) {
-    const currentVersion = String(state?.capabilities?.pluginVersion || '0.6.2');
+    const currentVersion = String(state?.capabilities?.pluginVersion || '0.7.0');
     if (!override) {
       return {
         event: 'status.update',
@@ -196,11 +264,24 @@ export async function createMockBridge(options = {}) {
     state.capabilities.features = state.capabilities.features || {};
     state.capabilities.features['colours.source'] = { available: true, status: 'available' };
     state.capabilities.features['tail.motion'] = { available: true, status: 'available' };
-    state.capabilities.contractMinor = 5;
+    state.capabilities.contractMinor = Math.min(6, clientContractMinor);
     state.capabilities.features['portals.modules'] ??= { available: true, status: 'available', note: 'Preview: FX portal modules Echo and Dispersion, contract 1.4' };
     state.capabilities.features['orientation.resetAzimuth'] ??= { available: true, status: 'available', note: 'Preview: path.setFlags resetAzimuth is one undo step with the Azimuth / Yaw parameter, contract 1.5' };
+    if (clientContractMinor >= 6) {
+      state.capabilities.features['scene.states'] ??= {
+        available: true,
+        status: 'preview',
+        limits: { axes: 1, keys: 3, overrides: 32, stateMemoryMB: 256 },
+        note: 'Preview: discrete scene material states (1 state control, up to 3 keys, up to 32 overrides per key, 256 MB state memory budget), contract 1.6'
+      };
+    } else {
+      delete state.capabilities.features['scene.states'];
+    }
     if (state.document.portals) state.document.portals = state.document.portals.map(withPortalModules);
-    for (const [key, feature] of Object.entries(featureOverrides)) state.capabilities.features[key] = clone(feature);
+    for (const [key, feature] of Object.entries(featureOverrides)) {
+      if (key === 'scene.states' && clientContractMinor < 6) continue;
+      state.capabilities.features[key] = clone(feature);
+    }
     state.capabilities.features['modulation.spatialRouting'] = { available: true, status: 'available' };
     state.capabilities.features['ab.compare'] = { available: true, status: 'available' };
     state.limits = state.limits || {};
@@ -213,21 +294,22 @@ export async function createMockBridge(options = {}) {
     } catch { /* storage unavailable */ }
     if (name === 'error-resync') state.revision = '43';
     updateStemWarnings(state);
+    syncSceneStates(state);
     validateModel(state, validator);
   }
-  function change(next, requestId, paths = ['document', 'host', 'parameters', 'preferences'], editedPathObject = null) {
+  function change(next, requestId, paths = ['document', 'host', 'parameters', 'preferences'], editedPathObject = null, { preserveBake = false } = {}) {
     // Compare the acoustic document without the format choices. This also keeps
     // a bake current when output-only changes are undone.
     const acousticDocument = ({ output, scene, modulation, paths, motionTail, ...document }) => {
       const { ambisonicsNormalization, ambisonicsLevelDb, dryFoldDown, ...receivers } = output;
-      const { automationRange, ...sceneRest } = scene || {};
+      const { automationRange, stateAxes, ...sceneRest } = scene || {};
       const acousticPaths = Array.isArray(paths)
         ? paths.map(p => { if (!p || typeof p !== 'object' || (!('lfo' in p) && !('wander' in p))) return p; const { lfo, wander, ...rest } = p; return rest; })
         : paths;
       return { ...document, scene: sceneRest, output: receivers, ...(acousticPaths !== undefined ? { paths: acousticPaths } : {}) };
     };
     const posMoved = ['s', 'l'].some(p => Object.keys(next.parameters?.values || {}).some(k => /^(?:s\d+|l)[xyz]$/.test(k) && next.parameters.values[k] !== state.parameters.values[k]));
-    const acousticChange = posMoved || JSON.stringify(acousticDocument(next.document)) !== JSON.stringify(acousticDocument(state.document));
+    const acousticChange = !preserveBake && (posMoved || JSON.stringify(acousticDocument(next.document)) !== JSON.stringify(acousticDocument(state.document)));
     const motionChanged = next.document.motionTail !== state.document.motionTail;
     const motionPrepare = motionChanged || (next.document.motionTail &&
       JSON.stringify([next.document.scene, next.document.tail]) !== JSON.stringify([state.document.scene, state.document.tail]));
@@ -241,6 +323,7 @@ export async function createMockBridge(options = {}) {
     const bakeInvalid=acousticChange&&(['baking','baked','approximate'].includes(bakeStatus.state)||(Array.isArray(bakeStatus.paths)&&bakeStatus.paths.some(x=>['baking','baked','approximate'].includes(x.state))));
     const oldPaths=state.document?.paths;
     const fromRevision = state.revision; next.revision = (BigInt(fromRevision) + 1n).toString();
+    syncSceneStates(next);
     validateModel(next, validator); state = next;
     const ops = paths.filter(key => state[key] !== undefined).map(key => ({ op: 'replace', path: `/${key}`, value: clone(state[key]) }));
     emit('patch', { fromRevision, toRevision: state.revision, originRequestId: requestId, ops });
@@ -306,7 +389,16 @@ export async function createMockBridge(options = {}) {
       if (!(message.transactionId && message.payload?.op === 'path.set')) await delay(latency);
       else await delay(0);
       if (gen !== generation) return null;
-      if (message.kind === 'hello') { if (!state) fresh(selected); const result = snapshot(); if (mockUpdate) event(buildMockUpdateEvent(mockUpdate)); if (selected === 'energy-result') replayEnergy(); return result; }
+      if (message.kind === 'hello') {
+        const wantMinor = Number.isInteger(message.payload?.contractMinor) ? Math.max(0, Math.min(6, message.payload.contractMinor)) : 6;
+        const minorChanged = wantMinor !== clientContractMinor;
+        clientContractMinor = wantMinor;
+        if (!state || minorChanged) fresh(selected);
+        const result = snapshot();
+        if (mockUpdate) event(buildMockUpdateEvent(mockUpdate));
+        if (selected === 'energy-result') replayEnergy();
+        return result;
+      }
       if (message.kind !== 'command') throw new Error('Only hello / command messages may be sent');
       if (seen.has(message.requestId)) return clone(seen.get(message.requestId));
       const p = message.payload, op = p.op;
@@ -326,6 +418,7 @@ export async function createMockBridge(options = {}) {
         let result;
         if(op==='path.recordPass'||op==='path.recordStop'||op==='path.recordClear'){
           if(op==='path.recordPass'){
+            if (state.load?.sceneStates?.bakePaused) reject('notReady', BAKE_PAUSED_REASON);
             const outdated=bakeOrigin==='recorded'&&['baking','baked','approximate'].includes(bakeStatus.state);
             if(outdated)bakeToken++;
             bakeStatus={...bakeStatus,...(outdated?{state:'outdated',percent:0,reason:'Room, quality or recorded pass changed - bake again'}:{}),passState:1,passSamples:0};
@@ -344,6 +437,7 @@ export async function createMockBridge(options = {}) {
           bakeToken++;bakeOrigin='none';bakeStatus={...emptyBake(),passState:bakeStatus.passState??0,passSamples:bakeStatus.passSamples??0};bakeEvent();result=ack();
         }
         else if(op==='path.bake'||op==='path.bakeCancel'){
+          if (op === 'path.bake' && state.load?.sceneStates?.bakePaused) reject('notReady', BAKE_PAUSED_REASON);
           if (op === 'path.bake' && state.document.motionTail) reject('notReady', 'Turn off Motion to bake the path');
           const token=++bakeToken;
           const keepPass={passState:bakeStatus.passState??0,passSamples:bakeStatus.passSamples??0};
@@ -477,7 +571,7 @@ export async function createMockBridge(options = {}) {
           if (old.document.editorFlags.keepRouting) {
             state.document.sources = old.document.sources; state.document.output = old.document.output;
             const localN = old.document.sources.length;
-            const roomGlobalTargets = new Set(['earlyLevel', 'tailLevel', 'mix', 'portalLevel']);
+            const roomGlobalTargets = new Set(['earlyLevel', 'tailLevel', 'mix', 'portalLevel', 'sceneState']);
             const refOk = r => !driverMeta(r.driver).hasReference || hasValidReference(r, localN);
             const localRoutes = (old.document.modulation?.routes || []).filter(r =>
               refOk(r) && !roomGlobalTargets.has(r.target)
@@ -504,7 +598,11 @@ export async function createMockBridge(options = {}) {
           updateHost(state); validateModel(state, validator);
           state.revision = (BigInt(old.revision) + 1n).toString(); event({ event: 'resync.required', reason: 'asyncLoad', currentRevision: state.revision }); snapshot(); scheduleTail(35); result = ack();
         } else if (op === 'catalogs.list') {
-          result = ack(); event({event:'catalogs.list',requestId:message.requestId,materials:clone(state.document.scene.materials),builtinRooms:FIXTURES.slice(0,4).map((name,id)=>({id,name})),userPresets:[]});
+          const seenMat = new Set((state.document.scene.materials || []).map(m => m.name.toLowerCase()));
+          const extraPresets = STATE_CATALOG_PRESETS
+            .filter(m => !seenMat.has(m.name.toLowerCase()))
+            .map(({ tags: _t, ...m }) => clone(m));
+          result = ack(); event({event:'catalogs.list',requestId:message.requestId,materials:[...clone(state.document.scene.materials), ...extraPresets],builtinRooms:FIXTURES.slice(0,4).map((name,id)=>({id,name})),userPresets:[]});
         } else if (op === 'reflections.query') { result = ack(); event({event:'diagnostics.paths',revision:state.revision,sceneSerial:state.sceneSerial || '0',sourceIndex:p.sourceIndex,paths:[],truncated:false,stale:false,engineOrder:1,receiver:'listener-centre'}); }
         else if (op === 'app.openExternal') {
           const allowed = new Set(['ko-fi.com', 'send.monobank.ua', 'github.com', 'bodzijun.github.io']);
@@ -573,11 +671,28 @@ export async function createMockBridge(options = {}) {
             }
           }
         }
+        else if (op === 'sceneStates.audition') {
+          if (clientContractMinor < 6 || state.capabilities?.features?.['scene.states']?.available !== true) {
+            reject('unsupported', 'Scene states require WebView contract 1.6 or newer.', 'op',
+              clientContractMinor < 6 ? 'contract-minor-required' : 'feature-unavailable');
+          }
+          if (!Number.isFinite(p.x) || p.x < 0 || p.x > 1)
+            reject('invalid', 'x must be within [0, 1]', 'x', 'state-key-pos-out-of-range');
+          state.sceneState ??= { values: [0, 0, 0, 0], effective: [0, 0, 0, 0] };
+          state.sceneState.values[0] = p.x;
+          syncSceneStates(state);
+          validateModel(state, validator);
+          result = ack({ changed: ['sceneState'] });
+          snapshot();
+        }
         else if (op === 'history.redo') {
           if (!redo.length) reject('unsupported', 'No edit to redo');
           const next = clone(state), edit = redo.pop();
+          const isSceneStates = 'sceneStatesBefore' in edit;
           if ('portalsBefore' in edit) {
             history.push(restorePortals(next, edit));
+          } else if (isSceneStates) {
+            history.push(restoreSceneStates(next, edit));
           } else if (edit.timingEdit) {
             history.push({ ...edit, pathBefore: clone(state.document.paths[edit.pathObject]) });
             next.document.paths[edit.pathObject] = edit.pathBefore;
@@ -593,7 +708,12 @@ export async function createMockBridge(options = {}) {
             history.push({ dryBefore: state.document.output.dryFoldDown, undoLabel: edit.undoLabel });
             applyMutation(next, { op: 'output.set', dryFoldDown: edit.dryBefore });
           }
-          change(next, message.requestId);
+          if (isSceneStates) {
+            change(next, message.requestId, ['document', 'load', 'sceneState'], null, { preserveBake: true });
+            bakeEvent();
+          } else {
+            change(next, message.requestId);
+          }
           result = ack();
         }
         else if (op === 'history.undo') {
@@ -602,6 +722,13 @@ export async function createMockBridge(options = {}) {
             const next = clone(state);
             redo.push(restorePortals(next, history.pop()));
             change(next, message.requestId);
+            result = ack();
+          }
+          else if ('sceneStatesBefore' in history.at(-1)) {
+            const next = clone(state);
+            redo.push(restoreSceneStates(next, history.pop()));
+            change(next, message.requestId, ['document', 'load', 'sceneState'], null, { preserveBake: true });
+            bakeEvent();
             result = ack();
           }
           else if (history.at(-1).timingEdit) {
@@ -628,7 +755,10 @@ export async function createMockBridge(options = {}) {
           else { const next = clone(state); const previous=history.pop(); if(!previous.paramsBefore) redo.length = 0; if('makeupBefore' in previous) next.parameters.values.makeup=previous.makeupBefore; else if('pathObject' in previous) {if(previous.paramsBefore){ /* R062: orientation step = path flags + Azimuth / Yaw, undone and redone together */ redo.push(previous); Object.assign(next.parameters.values, previous.paramsBefore); updateEffective(next);} next.document.paths[previous.pathObject]=clone(previous.pathBefore);} else if(previous.transactionDocument) { next.document=previous.transactionDocument; if(previous.transactionParams) next.parameters.values=previous.transactionParams; syncDescriptorsWithRange(next); } else next.document.scene=previous; change(next, message.requestId); event({ event: 'resync.required', reason: 'undo', currentRevision: state.revision }); snapshot(); scheduleTail(35); result = ack(); }
         } else {
           if (message.transactionId && tx?.id !== message.transactionId) reject('invalid', 'Unknown transaction');
-          const next = clone(state), materials = [...data.values()].flatMap(f => f.messages?.find(m => m.kind === 'snapshot')?.payload.document.scene.materials || []);
+          const next = clone(state), materials = [
+            ...[...data.values()].flatMap(f => f.messages?.find(m => m.kind === 'snapshot')?.payload.document.scene.materials || []),
+            ...STATE_CATALOG_PRESETS.map(({ tags: _t, ...m }) => m)
+          ];
           const commands = tx && message.transactionId ? [...tx.commands] : null;
           let details;
           const slot = commands ? (
@@ -659,13 +789,28 @@ export async function createMockBridge(options = {}) {
           validateModel(next, validator);
           if (commands) tx.commands = commands;
           if (op === 'portal.create') nextPortalId = Math.max(nextPortalId, details.portalId + 1);
-          const extra = op === 'scene.joinCorners' || (['zone.create', 'portal.create'].includes(op) && details) ? { details } : {};
+          const extra = op === 'scene.joinCorners' || (['zone.create', 'portal.create', 'sceneStates.addKey'].includes(op) && details) ? { details } : {};
           if (JSON.stringify(next) === JSON.stringify(state)) result = ack({ status: 'noChange', ...extra });
           else {
             if (!tx || !portalOp) redo.length = 0;
             if (!tx && portalOp) {
               const undoLabel = { 'portal.create': 'Create FX portal', 'portal.set': 'Edit portal', 'portal.delete': 'Delete portal' }[op];
               history.push({ portalsBefore: clone(state.document.portals ?? []), undoLabel });
+            }
+            if (!tx && op.startsWith('sceneStates.')) {
+              const undoLabel = {
+                'sceneStates.setAxis': 'Edit scene state control',
+                'sceneStates.removeAxis': 'Remove scene states',
+                'sceneStates.addKey': 'Add scene state key',
+                'sceneStates.setKey': 'Edit scene state key',
+                'sceneStates.removeKey': 'Remove scene state key',
+                'sceneStates.setOverride': 'Edit scene state override'
+              }[op] || 'Edit scene states';
+              history.push({
+                sceneStatesBefore: clone(state.document.scene.stateAxes ?? []),
+                sceneMaterialsBefore: clone(state.document.scene.materials),
+                undoLabel
+              });
             }
             if (!tx && op === 'tail.setMotion') history.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
             const rigOp=op==='path.link'||op==='path.setFollow'||op==='path.unlink'||(op==='path.clear'&&(state.document.paths||[]).some((q,i)=>i!==p.object&&q?.follow?.target===p.object));  // V04d: several paths change -> one document undo step
@@ -681,19 +826,20 @@ export async function createMockBridge(options = {}) {
             if (!tx && (op === 'room.scale' || op === 'room.fitAutomationRange' || op === 'room.setAutomationRange' || op === 'source.setDirectivity' || op === 'source.setInstrument' || op === 'source.remove' || op.startsWith('modulation.') || op.startsWith('zone.'))) history.push({ transactionDocument: clone(state.document), transactionParams: clone(state.parameters.values), undoLabel: op === 'room.fitAutomationRange' ? 'Fit automation range' : op === 'room.setAutomationRange' ? (p.reset ? 'Reset automation range' : 'Set automation range') : op.startsWith('modulation.') ? 'Edit modulation' : op === 'zone.create' ? 'Add zone' : op === 'zone.delete' ? 'Delete zone' : op === 'zone.move' ? 'Reorder zones' : op === 'zone.set' ? ('points' in p && !('name' in p) ? 'Edit zone shape' : 'Edit zone') : undefined });
             else if (!tx && (op.startsWith('surface.') || ['room.setHeight', 'room.setOpening', 'room.setClutter', 'room.clear', 'scene.joinCorners'].includes(op))) history.push(clone(state.document.scene));
             history.splice(0, Math.max(0, history.length - 60)); if (tx) tx.changed = true;
-            change(next, message.requestId, undefined, op.startsWith('path.') ? (p.object ?? p.objects?.[0] ?? null) : null);
+            change(next, message.requestId, op.startsWith('sceneStates.') ? ['document', 'load', 'sceneState'] : undefined, op.startsWith('path.') ? (p.object ?? p.objects?.[0] ?? null) : null, { preserveBake: op.startsWith('sceneStates.') });
+            if (op.startsWith('sceneStates.')) bakeEvent();
             if (job?.resultId) event({ event: 'analysis.stale', resultId: job.resultId, stale: true });
             if (['surface.delete', 'surface.create', 'source.add', 'source.remove'].includes(op)) { event({ event: 'resync.required', reason: 'structuralChange', currentRevision: state.revision }); snapshot(); }
-            if (/^(surface|room|scene|tail)\./.test(op) || op === 'source.setDirectivity' || op === 'source.setInstrument') scheduleTail(35);
+            if (/^(surface|room|scene|sceneStates|tail)\./.test(op) || op === 'source.setDirectivity' || op === 'source.setInstrument') scheduleTail(35);
             if (op.startsWith('modulation.') && !tx) later(() => emitModIfChanged(), 0);  // V04e: refresh live route telemetry (MIDI indicator) after an edit
             result = ack(extra);
           }
         }
-        if ((/^(history|surface|room|scene|transaction|path|modulation|zone|portal)\./.test(op)&&!['path.bake','path.bakeCancel','path.bakeClear','path.recordPass','path.recordStop','path.recordClear'].includes(op)) || op === 'tail.setMotion' || op === 'output.autoMakeup' || (op === 'output.set' && !tx) || op === 'source.setDirectivity' || op === 'source.setInstrument' || op === 'source.remove' || (op === 'source.setConfig' && !tx)) historyEvent();
+        if ((/^(history|surface|room|scene|sceneStates|transaction|path|modulation|zone|portal)\./.test(op)&&!['path.bake','path.bakeCancel','path.bakeClear','path.recordPass','path.recordStop','path.recordClear','sceneStates.audition'].includes(op)) || op === 'tail.setMotion' || op === 'output.autoMakeup' || (op === 'output.set' && !tx) || op === 'source.setDirectivity' || op === 'source.setInstrument' || op === 'source.remove' || (op === 'source.setConfig' && !tx)) historyEvent();
         if (/^(zone|history|transaction)\./.test(op) && (state.document?.zones?.length || lastModSig.includes('occupancy'))) emitModIfChanged();
         seen.set(message.requestId, result); if (seen.size > 512) seen.delete(seen.keys().next().value); return result;
       } catch (error) {
-        const result = emit('error', { requestId: message.requestId, code: error.code || 'invalid', message: error.message, currentRevision: state.revision, ...(error.field ? { field: error.field } : {}), ...(error.code === 'staleRevision' ? { resync: true } : {}) }, message.requestId);
+        const result = emit('error', { requestId: message.requestId, code: error.code || 'invalid', message: error.message, currentRevision: state.revision, ...(error.field ? { field: error.field } : {}), ...(error.reasonCode ? { reasonCode: error.reasonCode } : {}), ...(error.code === 'staleRevision' ? { resync: true } : {}) }, message.requestId);
         if (error.code === 'staleRevision') { tx = null; event({ event: 'resync.required', reason: 'staleRevision', currentRevision: state.revision }); snapshot(); }
         seen.set(message.requestId, result); return result;
       }
@@ -759,6 +905,27 @@ export async function createMockBridge(options = {}) {
     setMockUpdate(payload) {
       mockUpdate = payload ? clone(payload) : null;
       event(buildMockUpdateEvent(mockUpdate || { state: 'idle' }));
+    },
+    setSceneStatesStatus(override) {
+      sceneStatesStatusOverride = override ? clone(override) : null;
+      syncSceneStates(state);
+      statusEvent();
+    },
+    setSceneStateValue(x, effective) {
+      const clamp01 = v => Math.max(0, Math.min(1, Number(v) || 0));
+      state.sceneState ??= { values: [0, 0, 0, 0], effective: [0, 0, 0, 0] };
+      state.sceneState.values[0] = clamp01(x);
+      syncSceneStates(state);
+      if (effective !== undefined) {
+        state.sceneState.effective[0] = clamp01(effective);
+        const ss = clone(state.load.sceneStates);
+        ss.effective = state.sceneState.effective.slice();
+        ss.x = state.sceneState.effective[0];
+        if (!sceneStatesStatusOverride) ss.selectedKey = mockSelectedKey(state, state.sceneState.effective[0]);
+        statusEvent({ sceneStates: ss });
+        return;
+      }
+      statusEvent();
     },
     dispose() { closed = true; stopJobs(); gestures.clear(); listeners.clear(); parameterListeners.clear(); },
     get openGestures() { return [...gestures]; }

@@ -7,6 +7,7 @@
 #endif
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "../HostParamLayout.h"
 
 #include <pluginterfaces/base/ipluginbase.h>
 #include <pluginterfaces/vst/ivstaudioprocessor.h>
@@ -132,7 +133,7 @@ static bool queryRawVst3ParameterInfo(const juce::String& vst3BundlePath,
                         cpCtrl->connect(cpComp);
                     }
                     const Steinberg::int32 count = ctrl->getParameterCount();
-                    outMatchedCount = (count == 300);
+                    outMatchedCount = (count == verbp::kVst3HostParamCount);
                     if (paramIndex >= 0 && paramIndex < count
                         && ctrl->getParameterInfo(paramIndex, outInfo) == Steinberg::kResultOk) {
                         ok = true;
@@ -164,20 +165,21 @@ static int runG8HostTest(juce::AudioPluginInstance& inst, const juce::String& vs
     };
 
     const auto& params = inst.getParameters();
-    check(params.size() == 300, "VST3 host sees 283 + 16 Mod Out + 1 VST3 Bypass = 300 parameters");
+    check(params.size() == verbp::kVst3HostParamCount,
+          "VST3 host sees 283 APVTS + 16 Mod Out + 4 Scene State + 1 VST3 Bypass = 304 parameters");
     auto* p0 = params.size() > 0 ? params[0] : nullptr;
-    auto* pMakeup = params.size() > 249 ? params[249] : nullptr;
-    auto* pLpath = params.size() > 282 ? params[282] : nullptr;
-    auto* pBypass = params.size() > 299 ? params[299] : nullptr;
+    auto* pMakeup = params.size() > verbp::kParamIndexMakeup ? params[verbp::kParamIndexMakeup] : nullptr;
+    auto* pLpath = params.size() > verbp::kParamIndexLastPath ? params[verbp::kParamIndexLastPath] : nullptr;
+    auto* pBypass = params.size() > verbp::kVst3BypassParamIndex ? params[verbp::kVst3BypassParamIndex] : nullptr;
     check(p0 && p0->getName(64).contains("Source 1")
           && pMakeup && pMakeup->getName(64) == "Makeup"
           && pLpath && pLpath->getName(64).contains("Path")
           && pBypass && pBypass->getName(64) == "Bypass",
-          "VST3 first 283 parameter slots preserve legacy positions and VST3 Bypass sits at 299");
+          "VST3 first 283 parameter slots preserve legacy positions and VST3 Bypass sits at 303");
 
-    bool outParamsOk = params.size() == 300;
-    for (int s = 0; s < 16 && outParamsOk; ++s) {
-        auto* prm = params[283 + s];
+    bool outParamsOk = params.size() == verbp::kVst3HostParamCount;
+    for (int s = 0; s < verbp::kModOutParamCount && outParamsOk; ++s) {
+        auto* prm = params[verbp::kModOutParamFirstIndex + s];
         if (!prm || prm->getName(64) != "Mod Out " + juce::String(s + 1)
             || !prm->isAutomatable()
             || prm->getCategory() != juce::AudioProcessorParameter::genericParameter
@@ -188,9 +190,22 @@ static int runG8HostTest(juce::AudioPluginInstance& inst, const juce::String& vs
     }
     check(outParamsOk, "VST3 host sees Mod Out 1..16 at indices 283..298 as automatable genericParameter (neutral 0.5)");
 
+    bool stateParamsOk = params.size() == verbp::kVst3HostParamCount;
+    for (int s = 0; s < verbp::kSceneStateParamCount && stateParamsOk; ++s) {
+        auto* prm = params[verbp::kSceneStateParamFirstIndex + s];
+        if (!prm || prm->getName(64) != "Scene State " + juce::String(s + 1)
+            || !prm->isAutomatable()
+            || prm->getCategory() != juce::AudioProcessorParameter::genericParameter
+            || std::abs(prm->getDefaultValue() - 0.0f) > 1e-6f
+            || std::abs(prm->getValue() - 0.0f) > 1e-6f) {
+            stateParamsOk = false;
+        }
+    }
+    check(stateParamsOk, "VST3 host sees Scene State 1..4 at indices 299..302 as automatable genericParameter (default 0.0)");
+
     Steinberg::Vst::ParameterInfo mo1Info{};
     bool rawCountOk = false;
-    const bool gotRawInfo = queryRawVst3ParameterInfo(vst3Path, 283, mo1Info, rawCountOk);
+    const bool gotRawInfo = queryRawVst3ParameterInfo(vst3Path, verbp::kModOutParamFirstIndex, mo1Info, rawCountOk);
     if (gotRawInfo) {
         const juce::String mo1Title(juce::CharPointer_UTF16(reinterpret_cast<const juce::CharPointer_UTF16::CharType*>(mo1Info.title)));
         const juce::String mo1Short(juce::CharPointer_UTF16(reinterpret_cast<const juce::CharPointer_UTF16::CharType*>(mo1Info.shortTitle)));
@@ -272,7 +287,7 @@ static int runG8HostTest(juce::AudioPluginInstance& inst, const juce::String& vs
         void parameterGestureChanged(int, bool) override {}
     } hostLst;
 
-    auto* mo1 = params[283];
+    auto* mo1 = params[verbp::kModOutParamFirstIndex];
     auto* pS1x = params[0];
     auto* pMode = [&]() -> juce::AudioProcessorParameter* {
         for (auto* prm : params)
@@ -775,10 +790,15 @@ static int runMidiBusTest(juce::AudioPluginInstance& inst, const juce::String& s
         names = names && inst.getBus(true, 0)->getName() == "Sources" && inst.getBus(true, 1)->getName() == "Sources 2";
         ck(names, "VST3 exposes Out 1-4 and the existing Sources input names");
     }
-    // The hosted VST3 lists the plugin's 299 parameters plus the wrapper's Bypass (300), exactly as before V04e.
-    ck(inst.getParameters().size() == 300 && inst.getParameters()[299]->getName(64) == "Bypass"
-       && inst.getParameters()[283]->getName(64) == "Mod Out 1" && inst.getParameters()[298]->getName(64) == "Mod Out 16",
-       "host parameter list unchanged: 283 + Mod Out 1..16 at 283..298 + wrapper Bypass (300)");
+    // The hosted VST3 lists 283 APVTS + 16 Mod Out + 4 Scene State + 1 wrapper Bypass = 304 (older build without expectMidi: 300).
+    const int expectedHostCount = expectMidi ? verbp::kVst3HostParamCount : (verbp::kApvtsParamCount + verbp::kModOutParamCount + 1);
+    const int expectedBypassIdx = expectMidi ? verbp::kVst3BypassParamIndex : (verbp::kApvtsParamCount + verbp::kModOutParamCount);
+    ck(inst.getParameters().size() == expectedHostCount && inst.getParameters()[expectedBypassIdx]->getName(64) == "Bypass"
+       && inst.getParameters()[verbp::kModOutParamFirstIndex]->getName(64) == "Mod Out 1"
+       && inst.getParameters()[verbp::kModOutParamLastIndex]->getName(64) == "Mod Out 16"
+       && (!expectMidi || (inst.getParameters()[verbp::kSceneStateParamFirstIndex]->getName(64) == "Scene State 1"
+                           && inst.getParameters()[verbp::kSceneStateParamLastIndex]->getName(64) == "Scene State 4")),
+       "host parameter list: 283 APVTS + Mod Out 1..16 (283..298) + Scene State 1..4 (299..302) + wrapper Bypass (303)");
     if (statePath.isNotEmpty()) {
         juce::MemoryBlock st;
         ck(juce::File(statePath).loadFileAsData(st) && st.getSize() > 0, "project with MIDI routes read from disk");
@@ -830,6 +850,327 @@ static int runMidiBusTest(juce::AudioPluginInstance& inst, const juce::String& s
     return fails ? 1 : 0;
 }
 
+static bool queryAllRawVst3Parameters(const juce::String& vst3BundlePath,
+                                      std::vector<Steinberg::Vst::ParameterInfo>& outInfos) {
+    outInfos.clear();
+    const juce::File root(vst3BundlePath);
+    const juce::File dllFile = root.isDirectory()
+        ? root.getChildFile("Contents/x86_64-win/Verb Room.vst3")
+        : root;
+    HMODULE mod = LoadLibraryW(dllFile.getFullPathName().toWideCharPointer());
+    if (!mod) return false;
+    using GetFactoryFn = Steinberg::IPluginFactory* (PLUGIN_API*)();
+    auto getFactory = reinterpret_cast<GetFactoryFn>(GetProcAddress(mod, "GetPluginFactory"));
+    bool ok = false;
+    if (getFactory) {
+        if (auto* factory = getFactory()) {
+            const Steinberg::int32 nClasses = factory->countClasses();
+            Steinberg::TUID compCid{};
+            bool foundComp = false;
+            for (Steinberg::int32 i = 0; i < nClasses; ++i) {
+                Steinberg::PClassInfo ci{};
+                if (factory->getClassInfo(i, &ci) == Steinberg::kResultOk
+                    && std::strcmp(ci.category, "Audio Module Class") == 0) {
+                    std::memcpy(compCid, ci.cid, sizeof(compCid));
+                    foundComp = true;
+                    break;
+                }
+            }
+            Steinberg::Vst::IComponent* comp = nullptr;
+            if (foundComp && factory->createInstance(compCid, Steinberg::Vst::IComponent::iid, (void**)&comp) == Steinberg::kResultOk && comp) {
+                comp->initialize(nullptr);
+                Steinberg::TUID ctrlCid{};
+                Steinberg::Vst::IEditController* ctrl = nullptr;
+                if (comp->getControllerClassId(ctrlCid) == Steinberg::kResultOk
+                    && factory->createInstance(ctrlCid, Steinberg::Vst::IEditController::iid, (void**)&ctrl) == Steinberg::kResultOk && ctrl) {
+                    ctrl->initialize(nullptr);
+                    Steinberg::Vst::IConnectionPoint* cpComp = nullptr;
+                    Steinberg::Vst::IConnectionPoint* cpCtrl = nullptr;
+                    comp->queryInterface(Steinberg::Vst::IConnectionPoint::iid, (void**)&cpComp);
+                    ctrl->queryInterface(Steinberg::Vst::IConnectionPoint::iid, (void**)&cpCtrl);
+                    if (cpComp && cpCtrl) {
+                        cpComp->connect(cpCtrl);
+                        cpCtrl->connect(cpComp);
+                    }
+                    const Steinberg::int32 count = ctrl->getParameterCount();
+                    outInfos.resize((size_t)std::max<Steinberg::int32>(0, count));
+                    ok = count > 0;
+                    for (Steinberg::int32 idx = 0; idx < count; ++idx) {
+                        if (ctrl->getParameterInfo(idx, outInfos[(size_t)idx]) != Steinberg::kResultOk) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (cpCtrl && cpComp) {
+                        cpCtrl->disconnect(cpComp);
+                        cpComp->disconnect(cpCtrl);
+                    }
+                    if (cpCtrl) cpCtrl->release();
+                    if (cpComp) cpComp->release();
+                    ctrl->terminate();
+                    ctrl->release();
+                }
+                comp->terminate();
+                comp->release();
+            }
+            factory->release();
+        }
+    }
+    FreeLibrary(mod);
+    return ok;
+}
+
+static juce::String vstTitle(const Steinberg::Vst::ParameterInfo& info) {
+    return juce::String(juce::CharPointer_UTF16(reinterpret_cast<const juce::CharPointer_UTF16::CharType*>(info.title)));
+}
+
+static int runC3aParamProbe(juce::AudioPluginInstance& inst, const juce::String& vst3Path, const juce::String& old062Path) {
+    int passes = 0, fails = 0;
+    auto ck = [&](bool ok, const char* msg) {
+        if (ok) { ++passes; std::printf("PASS [C3a VST3]: %s\n", msg); }
+        else { ++fails; std::printf("FAIL [C3a VST3]: %s\n", msg); }
+    };
+
+    const auto& params = inst.getParameters();
+    std::printf("Hosted JUCE AudioPluginInstance::getParameters().size() = %d (expected %d)\n",
+                params.size(), verbp::kVst3HostParamCount);
+    ck(params.size() == verbp::kVst3HostParamCount, "hosted VST3 exposes exactly 304 parameters");
+
+    std::vector<Steinberg::Vst::ParameterInfo> infos;
+    const bool rawOk = queryAllRawVst3Parameters(vst3Path, infos);
+    std::printf("Raw VST3 IEditController::getParameterCount() = %zu (expected %d)\n",
+                infos.size(), verbp::kVst3HostParamCount);
+    ck(rawOk && (int)infos.size() == verbp::kVst3HostParamCount, "raw VST3 IEditController reports exactly 304 parameters");
+
+    const int probeIndices[] = {
+        0, verbp::kParamIndexMakeup, verbp::kParamIndexFirstPath, verbp::kParamIndexLastPath,
+        verbp::kModOutParamFirstIndex, verbp::kModOutParamLastIndex,
+        verbp::kSceneStateParamFirstIndex, verbp::kSceneStateParamFirstIndex + 1,
+        verbp::kSceneStateParamFirstIndex + 2, verbp::kSceneStateParamLastIndex,
+        verbp::kVst3BypassParamIndex
+    };
+    for (int idx : probeIndices) {
+        if (idx < (int)infos.size()) {
+            const auto& info = infos[(size_t)idx];
+            const auto title = vstTitle(info);
+            std::printf("  raw[%3d] id=0x%08x title=\"%s\" stepCount=%d default=%.3f flags=0x%x (auto=%d ro=%d hidden=%d bypass=%d)\n",
+                        idx, (unsigned)info.id, title.toRawUTF8(), (int)info.stepCount, info.defaultNormalizedValue,
+                        (unsigned)info.flags,
+                        (int)((info.flags & Steinberg::Vst::ParameterInfo::kCanAutomate) != 0),
+                        (int)((info.flags & Steinberg::Vst::ParameterInfo::kIsReadOnly) != 0),
+                        (int)((info.flags & Steinberg::Vst::ParameterInfo::kIsHidden) != 0),
+                        (int)((info.flags & Steinberg::Vst::ParameterInfo::kIsBypass) != 0));
+        }
+    }
+
+    if ((int)infos.size() == verbp::kVst3HostParamCount) {
+        bool stOk = true;
+        for (int s = 0; s < verbp::kSceneStateParamCount; ++s) {
+            const int idx = verbp::kSceneStateParamFirstIndex + s;
+            const auto& info = infos[(size_t)idx];
+            const bool canAuto = (info.flags & Steinberg::Vst::ParameterInfo::kCanAutomate) != 0;
+            const bool isBypass = (info.flags & Steinberg::Vst::ParameterInfo::kIsBypass) != 0;
+            const bool isRo = (info.flags & Steinberg::Vst::ParameterInfo::kIsReadOnly) != 0;
+            const bool isHidden = (info.flags & Steinberg::Vst::ParameterInfo::kIsHidden) != 0;
+            stOk &= (vstTitle(info) == "Scene State " + juce::String(s + 1))
+                 && info.stepCount == 0
+                 && std::abs(info.defaultNormalizedValue) < 1e-6
+                 && canAuto && !isBypass && !isRo && !isHidden;
+        }
+        ck(stOk, "raw VST3 indices 299..302 are Scene State 1..4 (automatable, continuous, default 0.0, not Bypass)");
+
+        const auto& byp = infos[(size_t)verbp::kVst3BypassParamIndex];
+        ck(vstTitle(byp) == "Bypass" && (byp.flags & Steinberg::Vst::ParameterInfo::kIsBypass) != 0
+           && (byp.flags & Steinberg::Vst::ParameterInfo::kCanAutomate) != 0,
+           "raw VST3 index 303 is Bypass with kIsBypass | kCanAutomate");
+
+        auto* hostBypass = inst.getBypassParameter();
+        ck(hostBypass != nullptr && hostBypass == params[verbp::kVst3BypassParamIndex],
+           "JUCE AudioPluginInstance::getBypassParameter() points to index 303");
+
+        if (old062Path.isNotEmpty()) {
+            std::vector<Steinberg::Vst::ParameterInfo> oldInfos;
+            const bool oldRawOk = queryAllRawVst3Parameters(old062Path, oldInfos);
+            constexpr int kOldHostCount = verbp::kApvtsParamCount + verbp::kModOutParamCount + 1;
+            constexpr int kOldBypassIdx = verbp::kApvtsParamCount + verbp::kModOutParamCount;
+            ck(oldRawOk && (int)oldInfos.size() == kOldHostCount, "0.6.2 reference VST3 has 300 parameters");
+            if ((int)oldInfos.size() == kOldHostCount) {
+                bool prefixSame = true;
+                for (int i = 0; i < kOldBypassIdx; ++i) {
+                    if (oldInfos[(size_t)i].id != infos[(size_t)i].id || vstTitle(oldInfos[(size_t)i]) != vstTitle(infos[(size_t)i])) {
+                        std::printf("  MISMATCH at index %d: old(0x%08x \"%s\") vs new(0x%08x \"%s\")\n",
+                                    i, (unsigned)oldInfos[(size_t)i].id, vstTitle(oldInfos[(size_t)i]).toRawUTF8(),
+                                    (unsigned)infos[(size_t)i].id, vstTitle(infos[(size_t)i]).toRawUTF8());
+                        prefixSame = false;
+                        break;
+                    }
+                }
+                ck(prefixSame, "all 299 existing parameter slots (0..282 APVTS + 283..298 Mod Out) preserve identical VST3 ParamID and title vs 0.6.2");
+                const auto oldBypassId = oldInfos[(size_t)kOldBypassIdx].id;
+                const auto newBypassId = infos[(size_t)verbp::kVst3BypassParamIndex].id;
+                std::printf("  Bypass ParamID: 0.6.2[299]=0x%08x  new[303]=0x%08x (equal=%d)\n",
+                            (unsigned)oldBypassId, (unsigned)newBypassId, (int)(oldBypassId == newBypassId));
+                ck(oldBypassId == newBypassId, "VST3 Bypass ParamID is unchanged between 0.6.2 (index 299) and new build (index 303)");
+            }
+
+            // Cross-version state + non-zero Bypass test through hosted VST3 instances (0.6.2 <-> new)
+            juce::AudioPluginFormatManager fm2;
+            fm2.addFormat(new juce::VST3PluginFormat());
+            juce::OwnedArray<juce::PluginDescription> oldDescs;
+            juce::VST3PluginFormat oldFmt;
+            oldFmt.findAllTypesForFile(oldDescs, juce::File(old062Path).getFullPathName());
+            juce::String oldErr;
+            auto oldInst = oldDescs.isEmpty() ? nullptr : fm2.createPluginInstance(*oldDescs[0], 48000.0, 256, oldErr);
+            ck(oldInst != nullptr, "0.6.2 reference VST3 instantiates cleanly via JUCE VST3PluginFormat");
+            if (oldInst) {
+                oldInst->prepareToPlay(48000.0, 256);
+                const auto& oldParams = oldInst->getParameters();
+                // Set distinct APVTS values + non-zero Bypass on 0.6.2 (at old index 299)
+                auto findByName = [](const juce::Array<juce::AudioProcessorParameter*>& list, const char* nm) -> juce::AudioProcessorParameter* {
+                    for (auto* prm : list) if (prm && prm->getName(64) == nm) return prm;
+                    return nullptr;
+                };
+                if (auto* pGain = findByName(oldParams, "Output Gain")) pGain->setValueNotifyingHost(0.625f);
+                if (auto* pMix = findByName(oldParams, "Dry/Wet Mix")) pMix->setValueNotifyingHost(0.42f);
+                if (auto* pMode = findByName(oldParams, "Mode")) pMode->setValueNotifyingHost(1.0f);
+                auto* oldByp = oldInst->getBypassParameter();
+                ck(oldByp != nullptr && oldByp == oldParams[kOldBypassIdx], "0.6.2 Bypass sits at index 299");
+                if (oldByp) oldByp->setValueNotifyingHost(1.0f);
+
+                juce::AudioBuffer<float> warm(2, 256);
+                juce::MidiBuffer midi;
+                for (int i = 0; i < 4; ++i) { warm.clear(); oldInst->processBlock(warm, midi); }
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+
+                // Snapshot all 283 APVTS values + 16 Mod Out + Bypass from 0.6.2
+                std::vector<float> oldVals((size_t)kOldHostCount, 0.f);
+                for (int i = 0; i < kOldHostCount; ++i) oldVals[(size_t)i] = oldParams[i]->getValue();
+
+                juce::MemoryBlock state062;
+                oldInst->getStateInformation(state062);
+                ck(state062.getSize() > 0, "0.6.2 VST3 exports state with non-zero Bypass");
+
+                // Load 0.6.2 state into NEW 304-parameter VST3!
+                // First dirty st1..st4 on new instance to prove old state resets them to 0.
+                for (int s = 0; s < verbp::kSceneStateParamCount; ++s)
+                    params[verbp::kSceneStateParamFirstIndex + s]->setValueNotifyingHost(0.25f * (float)(s + 1));
+                if (hostBypass) hostBypass->setValueNotifyingHost(0.0f);
+
+                inst.setStateInformation(state062.getData(), (int)state062.getSize());
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+                for (int i = 0; i < 4; ++i) { warm.clear(); inst.processBlock(warm, midi); }
+
+                bool apvtsMatch = true;
+                for (int i = 0; i < verbp::kApvtsParamCount; ++i) {
+                    const float got = params[i]->getValue();
+                    if (std::abs(got - oldVals[(size_t)i]) > 1e-4f) {
+                        std::printf("  APVTS diff at %d (%s): old=%.5f new=%.5f\n",
+                                    i, params[i]->getName(64).toRawUTF8(), oldVals[(size_t)i], got);
+                        apvtsMatch = false;
+                        break;
+                    }
+                }
+                ck(apvtsMatch, "0.6.2 state loaded into new VST3 preserves all 283 APVTS values identically");
+
+                bool moMatch = true;
+                for (int s = 0; s < verbp::kModOutParamCount; ++s) {
+                    const int idx = verbp::kModOutParamFirstIndex + s;
+                    if (std::abs(params[idx]->getValue() - oldVals[(size_t)idx]) > 1e-4f) moMatch = false;
+                }
+                ck(moMatch, "0.6.2 state loaded into new VST3 preserves all 16 Mod Out values");
+
+                bool stZero = true;
+                for (int s = 0; s < verbp::kSceneStateParamCount; ++s) {
+                    const float v = params[verbp::kSceneStateParamFirstIndex + s]->getValue();
+                    if (std::abs(v) > 1e-6f) {
+                        std::printf("  st%d after 0.6.2 load = %.5f (expected 0)\n", s + 1, v);
+                        stZero = false;
+                    }
+                }
+                ck(stZero, "0.6.2 state loaded into new VST3 resets st1..st4 to 0.0 (does not inherit old Bypass index 299)");
+
+                const float newBypVal = hostBypass ? hostBypass->getValue() : -1.f;
+                std::printf("  0.6.2 Bypass=1.0 -> new VST3 Bypass[303]=%.3f, st1[299]=%.3f\n",
+                            newBypVal, params[verbp::kSceneStateParamFirstIndex]->getValue());
+                ck(std::abs(newBypVal - 1.0f) < 1e-4f,
+                   "0.6.2 state with Bypass=1.0 restores Bypass=1.0 via VST3 ParamID on new VST3 index 303");
+
+                // Verify Bypass actually bypasses audio cleanly without crashing!
+                warm.clear();
+                warm.setSample(0, 0, 0.5f);
+                warm.setSample(1, 0, -0.25f);
+                inst.processBlock(warm, midi);
+                ck(std::abs(warm.getSample(0, 0) - 0.5f) < 1e-5f && std::abs(warm.getSample(1, 0) - (-0.25f)) < 1e-5f,
+                   "new VST3 honours restored Bypass=1.0 on processBlock without crashing");
+
+                // Reverse compatibility: save NEW state (with non-zero st1..st4 + sceneState route) and load into 0.6.2 VST3!
+                if (hostBypass) hostBypass->setValueNotifyingHost(0.0f);
+                params[verbp::kSceneStateParamFirstIndex + 0]->setValueNotifyingHost(0.75f);
+                params[verbp::kSceneStateParamFirstIndex + 1]->setValueNotifyingHost(0.35f);
+                juce::MemoryBlock stateNew;
+                inst.getStateInformation(stateNew);
+
+                // Inject a sceneState modulation route into the IComponent inner XML as well
+                if (auto outer = juce::AudioProcessor::getXmlFromBinary(stateNew.getData(), (int)stateNew.getSize())) {
+                    if (auto* ic = outer->getChildByName("IComponent")) {
+                        juce::MemoryBlock innerMb;
+                        if (innerMb.fromBase64Encoding(ic->getAllSubText())) {
+                            if (auto xml = juce::AudioProcessor::getXmlFromBinary(innerMb.getData(), (int)innerMb.getSize())) {
+                                auto* modEl = xml->getChildByName("Modulation");
+                                if (!modEl) { modEl = new juce::XmlElement("Modulation"); xml->addChildElement(modEl); }
+                                auto* rtEl = new juce::XmlElement("Route");
+                                rtEl->setAttribute("enabled", 1);
+                                rtEl->setAttribute("object", 0);
+                                rtEl->setAttribute("driver", "x");
+                                rtEl->setAttribute("targetObject", -1);
+                                rtEl->setAttribute("target", "sceneState");
+                                rtEl->setAttribute("stateAxis", 1);
+                                rtEl->setAttribute("attackMs", 10.0);
+                                rtEl->setAttribute("releaseMs", 20.0);
+                                auto* cvEl = new juce::XmlElement("Curve");
+                                cvEl->setAttribute("inputMin", 0.0); cvEl->setAttribute("inputMax", 10.0);
+                                cvEl->setAttribute("outputMin", -0.5); cvEl->setAttribute("outputMax", 0.5);
+                                cvEl->setAttribute("invert", 0); cvEl->setAttribute("clamp", 1);
+                                auto* n0 = new juce::XmlElement("Node"); n0->setAttribute("x", 0.0); n0->setAttribute("y", 0.0);
+                                auto* n1 = new juce::XmlElement("Node"); n1->setAttribute("x", 1.0); n1->setAttribute("y", 1.0);
+                                cvEl->addChildElement(n0); cvEl->addChildElement(n1);
+                                rtEl->addChildElement(cvEl);
+                                modEl->addChildElement(rtEl);
+                                juce::MemoryBlock patchedInner;
+                                juce::AudioProcessor::copyXmlToBinary(*xml, patchedInner);
+                                ic->deleteAllTextElements();
+                                ic->addTextElement(patchedInner.toBase64Encoding());
+                                juce::MemoryBlock patchedOuter;
+                                juce::AudioProcessor::copyXmlToBinary(*outer, patchedOuter);
+                                stateNew = patchedOuter;
+                            }
+                        }
+                    }
+                }
+
+                oldInst->setStateInformation(stateNew.getData(), (int)stateNew.getSize());
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+                bool oldFinite = true;
+                for (int i = 0; i < 8; ++i) {
+                    warm.clear();
+                    if (i == 0) warm.setSample(0, 0, 0.25f);
+                    oldInst->processBlock(warm, midi);
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int s = 0; s < 256; ++s)
+                            oldFinite &= std::isfinite(warm.getSample(ch, s));
+                }
+                const float oldGainAfter = findByName(oldParams, "Output Gain") ? findByName(oldParams, "Output Gain")->getValue() : -1.f;
+                ck(oldFinite && std::abs(oldGainAfter - 0.625f) < 1e-4f,
+                   "0.6.2 reference VST3 loads new state (with SceneStateValues + sceneState route) without crashing and preserves APVTS");
+                oldInst.reset();
+            }
+        }
+    }
+
+    std::printf("FINAL C3a VST3 probe: %d pass, %d fail\n", passes, fails);
+    return fails ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI init;
@@ -850,6 +1191,11 @@ int main(int argc, char** argv) {
     std::printf("loaded %s in %d ms (UI mode requested: %s)\n", inst->getName().toRawUTF8(), (int)(juce::Time::getMillisecondCounterHiRes() - t0), mode.toRawUTF8());
     inst->prepareToPlay(48000.0, 256);
 
+    if (mode == "c3a-probe") {
+        const int rc = runC3aParamProbe(*inst, path, argc > 3 ? juce::String(argv[3]) : juce::String());
+        inst.reset();
+        return rc;
+    }
     if (mode == "g8-host") {
         const int rc = runG8HostTest(*inst, path);
         inst.reset();

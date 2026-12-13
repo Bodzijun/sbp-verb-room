@@ -20,8 +20,8 @@ test('G10 unit: about-data sponsors/links and mock app.openExternal allow-list',
   assert.equal(PLUGIN_INFO.name, 'Verb Room');
   assert.equal(PLUGIN_INFO.tagline, 'Physically based room reverb for moving sources and listener');
   assert.match(PLUGIN_INFO.license, /AGPLv3.*Built with JUCE/);
-  assert.equal(WHATS_NEW_VERSION, '0.6.2');
-  assert.equal(WHATS_NEW.length, 3);
+  assert.equal(WHATS_NEW_VERSION, '0.7.0');
+  assert.equal(WHATS_NEW.length, 6);
   assert.ok(TIPS.length >= 5);
   assert.equal(SUPPORT.kofi.url, 'https://ko-fi.com/s/405ebacfcc');
   assert.equal(SUPPORT.monobank.url, 'https://send.monobank.ua/jar/7uwNLVbptd');
@@ -65,6 +65,21 @@ test('G10 unit: about-data sponsors/links and mock app.openExternal allow-list',
       acked.push(valid[i]);
     }
     assert.equal(acked.length, 5);
+
+    // Three-part 0.7.0 update status checks via mock bridge
+    assert.equal(snap.payload?.capabilities?.pluginVersion, '0.7.0');
+    const updSame = await waitReply(
+      msg => msg.kind === 'event' && msg.payload?.event === 'status.update' && msg.payload?.state === 'upToDate',
+      () => bridge.send({ schemaVersion: 1, sessionId: 'unit', kind: 'command', requestId: 'upd-070', baseRevision: rev, payload: { op: 'app.checkUpdates', force: true } }),
+    );
+    assert.equal(updSame.payload.currentVersion, '0.7.0');
+    assert.equal(updSame.payload.latestVersion, '0.7.0');
+    const updNext = await waitReply(
+      msg => msg.kind === 'event' && msg.payload?.event === 'status.update' && msg.payload?.state === 'available',
+      () => bridge.setMockUpdate({ state: 'available', latestVersion: '0.7.1', url: 'https://bodzijun.github.io/sbp-verb-room/#download', notes: ['Patch release'] }),
+    );
+    assert.equal(updNext.payload.currentVersion, '0.7.0');
+    assert.equal(updNext.payload.latestVersion, '0.7.1');
 
     const bad = [
       'http://ko-fi.com/s/405ebacfcc',
@@ -209,10 +224,12 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
     assert.match(aboutAudit.fullText, /Verb Room/);
     assert.match(aboutAudit.fullText, /Physically based room reverb for moving sources and listener/);
     assert.match(aboutAudit.fullText, /AGPLv3 · Built with JUCE/);
-    assert.match(aboutAudit.fullText, /What's new in 0\.6\.2/);
-    assert.match(aboutAudit.fullText, /Orientation Undo\/Redo restores both Look at \/ Along path and Azimuth\/Yaw/);
-    assert.match(aboutAudit.fullText, /In-place stem bus rerouting and balanced FDL slicing cut block-time spikes/);
-    assert.match(aboutAudit.fullText, /Windows build links the static C runtime \(\/MT\)/);
+    assert.match(aboutAudit.fullText, /What's new in 0\.7\.0/);
+    assert.match(aboutAudit.fullText, /Scene States \(Preview\): morph or switch up to 3 room material states/);
+    assert.match(aboutAudit.fullText, /Studio door \(Scene States, Preview\)/);
+    assert.match(aboutAudit.fullText, /Scene State 1–4 \(st1–st4\)/);
+    assert.match(aboutAudit.fullText, /Scene state Δ/);
+    assert.match(aboutAudit.fullText, /Bake paused: Scene States/);
     assert.match(aboutAudit.fullText, /Creative mode/);
     assert.match(aboutAudit.fullText, /Bake path/);
     assert.match(aboutAudit.fullText, /Capture DAW pass for Bake/);

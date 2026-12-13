@@ -1,0 +1,43 @@
+/* R070-D4: preview toolbar with grouped visibility menus. Loaded last.
+   Rules: fixed toolbar height, constant trigger widths, lists are overlays (position:absolute) that never move the layout. */
+.vis-hidden { display:none!important; }
+.viewport-toolbar { flex-wrap:wrap; align-content:center; }
+.viewport-toolbar .overlay-buttons, .viewport-toolbar .persp-buttons { flex-wrap:nowrap; }
+.viewport-toolbar .overlay-buttons > * { flex:0 0 auto; }
+.vis-menu { position:relative; flex:0 0 auto; }
+.vis-trigger { position:relative; display:inline-flex; align-items:center; gap:4px; height:24px; min-height:24px; padding:0 6px 0 8px; white-space:nowrap; }
+.vis-trigger .dd-caret { flex:none; }
+.vis-badge { position:absolute; top:-7px; right:-5px; min-width:15px; height:15px; padding:0 3px; box-sizing:border-box; border-radius:8px; background:var(--accent); color:#04120d; font:700 10px/15px system-ui,sans-serif; text-align:center; pointer-events:none; box-shadow:0 0 0 1.5px #0b1013; }
+.vis-badge.empty { display:none; }
+.vis-badge.dot { min-width:8px; width:8px; height:8px; padding:0; top:-2px; right:-1px; background:#e8b84a; }
+.vis-popup { position:absolute; z-index:40; top:calc(100% + 4px); right:0; width:218px; max-width:calc(100vw - 16px); padding:6px; box-sizing:border-box; display:grid; gap:3px; border:1px solid var(--line2,#3a4850); background:#182126; box-shadow:0 8px 24px #000a; text-align:left; }
+.vis-head { display:flex; align-items:center; justify-content:space-between; gap:6px; height:24px; padding:0 2px 0 4px; border-bottom:1px solid var(--line,#2a363d); margin-bottom:2px; }
+.vis-head-title { font-weight:600; color:var(--text-strong,#e3eef2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.vis-showall { height:20px; min-height:20px; padding:0 7px; font-size:11px; flex:none; }
+.vis-showall:disabled { opacity:.4; }
+.vis-list { display:grid; gap:1px; }
+.vis-item { display:flex; align-items:center; gap:8px; width:100%; height:26px; min-height:26px; padding:0 6px; border:1px solid transparent; background:transparent; color:var(--text); text-align:left; white-space:nowrap; }
+.vis-item:hover { background:#202c32; }
+.vis-item:focus-visible, .vis-trigger:focus-visible, .vis-seg:focus-visible, .vis-showall:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.vis-item .led { flex:none; width:9px; height:9px; border-radius:2px; border:1px solid var(--line2,#3a4850); background:#0a1013; }
+.vis-item.is-on .led { background:var(--accent); border-color:var(--accent); box-shadow:0 0 6px hsla(165,82%,52%,.55); }
+.vis-item.is-on { color:var(--text-strong,#e3eef2); }
+.vis-item.is-off { color:var(--muted,#8fa8b4); }
+.vis-item.idle { opacity:.62; }
+.vis-item .vis-label { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.vis-item .vis-note { flex:none; min-width:30px; text-align:right; font-size:10.5px; color:var(--muted,#8fa8b4); }
+.vis-action .vis-arrow { flex:none; width:9px; height:9px; border-right:2px solid var(--muted,#8fa8b4); border-top:2px solid var(--muted,#8fa8b4); transform:rotate(45deg) scale(.7); }
+.vis-rule { height:1px; margin:3px 2px; background:var(--line,#2a363d); }
+.vis-segment { display:flex; align-items:center; gap:3px; height:26px; padding:0 4px 0 6px; }
+.vis-segment .vis-label { flex:1 1 auto; color:var(--text); }
+.vis-seg { height:22px; min-height:22px; padding:0 6px; font-size:11px; }
+.vis-foot { margin:2px 4px 0; font-size:10.5px; line-height:13px; height:13px; color:var(--muted,#8fa8b4); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* The key-edit chip may shrink so it can never add a row to the toolbar. */
+.viewport-toolbar .state-edit-chip { flex:0 1 auto; min-width:0; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* Narrow plugin window (min 900 px): everything stays on one controls row — no caret, tighter padding. */
+@media (max-width:1100px) {
+  .viewport-toolbar .overlay-buttons { gap:2px!important; padding-left:0; border-left:0; }
+  .viewport-toolbar .overlay-buttons > button, .viewport-toolbar .vis-trigger { padding:0 4px; }
+  .vis-trigger .dd-caret { display:none; }
+  .viewport-toolbar .persp-buttons > button { padding:0 4px; }
+}

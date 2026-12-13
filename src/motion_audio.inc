@@ -2,35 +2,93 @@
         return shared ? *sconv[(size_t)i] : srcs[(size_t)i]->tail;
     }
 
+    static void resetMotionGains(MotionGains& gains, const MotionPhoto* photo = nullptr) noexcept {
+        for (auto& envelope : gains.windows)
+            for (auto& window : envelope) window.fill(1.f);
+        gains.absoluteFeed = photo && photo->zonedFeed;
+        for (size_t i = 0; i < gains.feed.size(); ++i) {
+            auto& feed = gains.feed[i];
+            if (gains.absoluteFeed) std::copy_n(photo->feed.data() + i * 8, NB, feed.data());
+            else feed.fill(1.f);
+            gains.feedStart[i] = feed;
+        }
+        for (auto& step : gains.feedStep) step.fill(0.f);
+    }
+
+    MotionStateSet* motionState(int bank) const noexcept {
+        return bank < 0 ? nullptr : audioMotionStates[bank];
+    }
+
+    bool hasMotionKeys(int bank) const noexcept {
+        const auto* set = motionState(bank);
+        return set && set->alternate;
+    }
+
+    bool motionStateDsp() const noexcept {
+        return hasMotionKeys(motionActive) || hasMotionKeys(motionIncoming);
+    }
+
     void motionBeginPeriod(uint64_t request) noexcept {
-        const bool enabled = (request & 1) || motionIncoming >= 0;
+        auto* active = motionState(motionActive);
+        leaveMotionState = !(request & 1) && active && active->alternate
+            && (motionIncoming >= 0 || active->weights.w[0] != 1.f || gcount % B != 0
+                || (active->anchors && active->anchors->position > 0.f));
+        const bool enabled = (request & 1) || motionIncoming >= 0 || leaveMotionState;
         if (motionAudio != enabled) {
             motionNeutralUntil = gcount + B;
             for (auto& fields : motionFields) fields.listenerValid = false;
         }
         motionAudio = enabled;
         if (!motionAudio && shared && motionActive >= 0) motionStoreSharedFeed(motionActive);
-        if (!motionAudio) motionActive = -1;
-        if (motionIncoming >= 0) return;
+        if (!motionAudio && motionActive >= 0) {
+            if (active) {
+                audioMotionStates[motionActive] = nullptr;
+                releasedMotionState.store(motionActive, std::memory_order_release);
+            }
+            motionActive = -1;
+            active = nullptr;
+        }
+        if (motionIncoming >= 0 || stateFrom || stateTo) return;
         const int bank = motionPending.load(std::memory_order_acquire);
-        if (bank < 0) return;
+        auto* outgoingAnchors = active ? active->anchors.get() : nullptr;
+        if (bank < 0) {
+            if (outgoingAnchors) outgoingAnchors->handoverPose = -1.f;
+            return;
+        }
         const auto& photo = motionPhotos[bank];
         if (photo.request != request || photo.scene != geomSerial.load(std::memory_order_acquire) ||
             photo.quality != qualitySerial.load(std::memory_order_acquire)) {
+            if (outgoingAnchors) outgoingAnchors->handoverPose = -1.f;
             motionPending.store(-1, std::memory_order_release);
             return;
         }
         if (photo.scene != wd->serial) return;
+        auto* state = pendingMotionState.load(std::memory_order_acquire);
+        if ((state || active) && gcount % B != 0) return;
+        if (active && active->alternate && state && state->anchors && photo.sampleLimit) {
+            // Move the outgoing bank to a single spatial photo before running both banks.
+            // The material keys continue to interpolate throughout the causal fade.
+            if (outgoingAnchors) {
+                if (outgoingAnchors->handoverPose < 0.f)
+                    outgoingAnchors->handoverPose = std::max(0.f, std::round(outgoingAnchors->position));
+                if (outgoingAnchors->position != outgoingAnchors->handoverPose
+                    || outgoingAnchors->pair[0] != outgoingAnchors->pair[1]) return;
+            }
+            const Vec3 listener{lastListener[0], lastListener[1], lastListener[2]};
+            state->anchors->handoverPose = std::round(state->anchors->layout.sample(listener).position);
+        }
         motionIncoming = bank;
-        motionFields[bank].listenerValid = motionFields[bank].photoValid = false;
-        auto& gains = motionGains[bank];
-        for (auto& envelope : gains.windows)
-            for (auto& window : envelope) window.fill(1.f);
-        for (auto& feed : gains.feed) feed.fill(1.f);
-        for (auto& feed : gains.feedStart) feed.fill(1.f);
-        for (auto& step : gains.feedStep) step.fill(0.f);
+        audioMotionStates[bank] = state;
+        if (state) {
+            state->weights = mixStateWeights(state->world->sc.stateAxes.front(),
+                                             statePosition.load(std::memory_order_relaxed), state->ready);
+        }
+        motionFields[bank].listenerValid = motionFields[bank].photoValid = motionFields[bank].exteriorValid = false;
+        resetMotionGains(motionGains[bank], &photo);
+        motionStateDrain = motionStateDsp() ? (active ? active->partitions : 0) : -1;
         for (int i = 0; i < (shared ? groupRows : S); ++i) {
             auto& t = motionConv(i);
+            if (motionStateDrain >= 0) motionStateDrain = std::max(motionStateDrain, t.slot[t.cur].partitions);
             t.hoSlot = photo.slots[(size_t)(shared ? t.bakeSource : i)];
             t.hoAge = 0;
             t.inputStart = gcount;
@@ -51,8 +109,12 @@
         if (motionIncoming < 0) return;
         for (int i = 0; i < (shared ? groupRows : S); ++i)
             if (motionConv(i).hoSlot >= 0) return;
+        if (motionActive >= 0) audioMotionStates[motionActive] = nullptr;
         motionActive = motionIncoming;
         motionIncoming = -1;
+        motionStateDrain = -1;
+        if (auto* state = motionState(motionActive); state && state->anchors)
+            state->anchors->handoverPose = -1.f;
         if (shared) motionStoreSharedFeed(motionActive);
         motionPublished.store(motionActive, std::memory_order_release);
         motionPending.store(-1, std::memory_order_release);
@@ -68,25 +130,47 @@
                 const size_t gainIdx = gains.size() >= (size_t)R * (size_t)S ? rs : (size_t)s;
                 for (int b = 0; b < NB; ++b) {
                     const size_t i = rs * 8 + b;
-                    lateGuse[i] = lateGlocal[i] = base[i] * gains[gainIdx][b];
+                    lateGuse[i] = lateGlocal[i] = motionGains[bank].absoluteFeed ? gains[gainIdx][b]
+                        : base[i] * gains[gainIdx][b];
                 }
             }
         lateGtarget = lateGlocal.data();
     }
 
-    static float motionRatio(float now, float ref, float floor) noexcept {
+    static float motionRatio(float now, float ref, float floor, float lower = .126f, float upper = 3.98f) noexcept {
         if (now == ref) return 1.f;
-        return std::clamp((now + floor) / std::max(1e-20f, ref + floor), .126f, 3.98f);
+        return std::clamp((now + floor) / std::max(1e-20f, ref + floor), lower, upper);
     }
 
     float motionSlew(float now, float target) const noexcept {
         return std::clamp(target, now / motionMaxStep, now * motionMaxStep);
     }
 
+    void motionSetAbsoluteFeed(MotionGains& gains, size_t rs, int band, float target) const noexcept {
+        auto& feed = gains.feed[rs][band];
+        // An absolute feed can emerge from an exactly silent trace.
+        feed = std::abs(feed - target) < 1.e-7f ? target : feed + .15f * (target - feed);
+        gains.feedStep[rs][band] = (feed - gains.feedStart[rs][band]) / cfg.ctrlInterval;
+    }
+
     float motionBandFloor(const MotionEnvelope& envelope, int band) const noexcept {
         float peak = 0.f;
         for (const auto& window : envelope) peak = std::max(peak, window[band]);
         return (shared ? .01f : .04f) * peak;
+    }
+
+    static MotionEnvelope motionExteriorRatios(const MotionExteriorField& field, size_t source,
+                                                MotionExteriorField::Sample at,
+                                                MotionExteriorField::Sample reference) noexcept {
+        auto desired = field.sample(source, at);
+        const auto original = field.sample(source, reference);
+        for (int b = 0; b < NB; ++b) {
+            float peak = 0.f;
+            for (const auto& window : original) peak = std::max(peak, window[b]);
+            for (int w = 0; w < kBakeWinCount; ++w)
+                desired[w][b] = motionRatio(desired[w][b], original[w][b], .002f * peak, .02f, 24.f);
+        }
+        return desired;
     }
 
     static void motionComputeShares(const MotionEnvelope* chEnv, int nCh, bool isAmp,
@@ -153,22 +237,41 @@
         }
     }
 
-    void motionUpdateGains(int bank, Vec3 listener) noexcept {
-        if (bank < 0) return;
-        const auto& photo = motionPhotos[bank];
-        auto& gains = motionGains[bank];
+    void motionUpdateGains(const MotionPhoto& photo, MotionGains& gains, MotionFieldCache& fields,
+                           Vec3 listener, MotionSourcePower* powerCache, bool retainedState, bool audible = true,
+                           const MotionAnchorBank* anchors = nullptr, int anchorIndex = 0) noexcept {
         if (shared) {
             std::copy(gains.feed.begin(), gains.feed.end(), gains.feedStart.begin());
             for (auto& step : gains.feedStep) step.fill(0.f);
         }
-        if (photo.scene != wd->serial) return; // hold the old acoustic field while a new world prepares
+        if (!audible) return; // Keep the inactive shared history fed with its last settled gains.
+        if (photo.scene != wd->serial && !retainedState) return;
         if (photo.envelopes.size() < (size_t)S || (shared && photo.feed.size() < (size_t)R * S * 8)) return;
 
-        const int nCh = std::clamp(R, 1, kMaxMotionChannels);
+        const auto* exterior = anchors && photo.exteriorKey >= 0
+            ? &anchors->exteriorFields[(size_t)photo.exteriorKey] : nullptr;
+        const Vec3 position = exterior ? anchors->lastListener : listener;
+        const bool exteriorMoved = exterior && (!fields.exteriorValid || position.x != fields.exteriorListener.x ||
+            position.y != fields.exteriorListener.y || position.z != fields.exteriorListener.z);
+        MotionExteriorField::Sample exteriorSample;
+        if (exterior) {
+            exteriorSample = exterior->locate(anchors->layout, position);
+            fields.exteriorListener = position;
+            fields.exteriorValid = true;
+        }
+
+        const float shadow = anchors ? anchors->target.shadow : 0.f;
+        if (shadow != fields.shadow) {
+            fields.shadow = shadow;
+            for (auto& source : fields.source) source.valid = false;
+        }
+        const double shadowSide = shadow > 0.f && anchors->layout.depth(photo.listener) > 0. ? -1. : 1.;
+
+        const int activeChannels = photo.tailChannels(R);
+        const int nCh = std::clamp(activeChannels, 1, kMaxMotionChannels);
         const bool hasChGrid = (photo.channelEnvelopes.size() >= (size_t)S * (size_t)R) &&
                                (photo.listenerChannelEnvelopes.size() >= (size_t)R);
 
-        auto& fields = motionFields[bank];
         auto& listenerRatio = fields.listenerRatio;
         auto& listenerChRatio = fields.listenerChRatio;
         auto& listenerDisp = fields.listenerDisp;
@@ -220,11 +323,11 @@
                     float totalPhotoBand = 0.f;
                     for (int s = 0; s < S; ++s) {
                         float g2 = 0.f;
-                        for (int r = 0; r < R; ++r) {
+                        for (int r = 0; r < activeChannels; ++r) {
                             const float g = photo.feed[((size_t)r * S + s) * 8 + b];
                             g2 += g * g;
                         }
-                        g2 /= static_cast<float>(std::max(1, R));
+                        g2 /= static_cast<float>(std::max(1, activeChannels));
                         const auto& refEnv = photo.envelopes[(size_t)s];
                         float gridSum = 0.f;
                         for (int w = 0; w < kBakeWinCount; ++w) gridSum += refEnv[w][b] * refEnv[w][b];
@@ -261,6 +364,20 @@
             source.aimRollDeg = spAimRollCache[index];
 
             auto& cached = fields.source[index];
+            if (gains.absoluteFeed && anchors && anchors->liveFeed && photo.exteriorKey >= 0 &&
+                norm(source.pos - anchor.pos) >= .002) {
+                const auto& frame = anchors->liveFeed[index].frames[(size_t)anchorIndex][(size_t)photo.exteriorKey];
+                const auto traced = frame.read();
+                if (traced && norm(traced->source - source.pos) <= 2.) {
+                    cached.valid = false;
+                    for (int r = 0; r < activeChannels; ++r)
+                        for (int b = 0; b < NB; ++b)
+                            motionSetAbsoluteFeed(gains, (size_t)r * S + index, b, traced->gain[(size_t)r][b]);
+                    // This feed already contains the moved source's measured
+                    // energy. Keep it out of the approximate shared window EQ.
+                    continue;
+                }
+            }
             auto& now = cached.now;
             auto& pNowWin = cached.nowWindow;
             auto& pPhotoWin = cached.photoWindow;
@@ -268,13 +385,86 @@
             auto& pPhotoBand = cached.photoBand;
             const std::array<double, 5> sourceKey{source.pos.x, source.pos.y, source.pos.z,
                                                   source.azimuthDeg, source.pattern};
-            // Profile edits can replace the pointed-to payload. Evaluate profiled sources each period.
-            if (source.profile() || !cached.valid ||
-                std::memcmp(cached.pose.data(), sourceKey.data(), sourceKey.size() * sizeof(double)) != 0) {
+            auto* coefficients = powerCache ? powerCache + index : nullptr;
+            const bool cacheProfile = photo.sampleLimit && coefficients;
+            const auto* profile = source.profile();
+            const auto revision = cacheProfile ? srcs[index]->directivitySerial.load(std::memory_order_acquire) : 0;
+            const std::array<double, 4> profilePose{source.instrumentAmount, source.aimAzDeg,
+                                                    source.aimElDeg, source.aimRollDeg};
+            const bool profileChanged = cacheProfile ? cached.profile != profile || cached.profileRevision != revision
+                || cached.profilePose != profilePose : profile != nullptr;
+            if (exterior && !shared && norm(source.pos - anchor.pos) < .001 && source.pattern == anchor.pattern &&
+                std::abs(std::remainder(source.azimuthDeg - anchor.azimuthDeg, 360.)) < .001 && source.profile() == anchor.profile()) {
+                if (exteriorMoved || !cached.exteriorStatic) {
+                    cached.exteriorRatio = motionExteriorRatios(*exterior, index, exteriorSample, photo.exteriorReference);
+                    cached.exteriorSettled = false;
+                    cached.exteriorStatic = true;
+                    cached.valid = false;
+                }
+                if (!cached.exteriorSettled) {
+                    bool settled = true;
+                    for (int r = 0; r < activeChannels; ++r)
+                        for (int w = 0; w < kBakeWinCount; ++w)
+                            for (int b = 0; b < NB; ++b) {
+                                auto& gain = gains.windows[index * (size_t)R + (size_t)r][w][b];
+                                const float target = cached.exteriorRatio[w][b];
+                                gain = motionSlew(gain, target);
+                                settled = settled && gain == target;
+                            }
+                    cached.exteriorSettled = settled;
+                }
+                continue;
+            }
+            cached.exteriorStatic = false;
+            const bool sourceChanged = profileChanged || !cached.valid || exteriorMoved ||
+                std::memcmp(cached.pose.data(), sourceKey.data(), sourceKey.size() * sizeof(double)) != 0;
+            const float drive = sharedPower.totalDrive > 1e-12f ? motionDrive[index] : 1.f;
+            if (coefficients && !sourceChanged) {
+                for (int w = 0; w < kBakeWinCount; ++w)
+                    for (int b = 0; b < NB; ++b) {
+                        sharedPower.desiredScalar[w][b] += drive * coefficients->desiredScalar[w][b];
+                        sharedPower.fedScalar[w][b] += drive * coefficients->fedScalar[w][b];
+                    }
+                for (int r = 0; r < nCh; ++r) {
+                    const size_t rs = (size_t)r * (size_t)S + index;
+                    for (int b = 0; b < NB; ++b) {
+                        auto& feed = gains.feed[rs][b];
+                        const float target = coefficients->targetFeed[(size_t)r][b];
+                        if (gains.absoluteFeed) motionSetAbsoluteFeed(gains, rs, b, photo.feed[rs * 8 + b] * target);
+                        else {
+                            feed = motionSlew(feed, target);
+                            gains.feedStep[rs][b] = (feed - gains.feedStart[rs][b]) / cfg.ctrlInterval;
+                        }
+                    }
+                    for (int w = 0; w < kBakeWinCount; ++w)
+                        for (int b = 0; b < NB; ++b) {
+                            sharedPower.desiredCh[(size_t)r][w][b] += drive * coefficients->desiredCh[(size_t)r][w][b];
+                            sharedPower.fedCh[(size_t)r][w][b] += drive * coefficients->fedCh[(size_t)r][w][b];
+                        }
+                }
+                continue;
+            }
+            if (sourceChanged) {
                 cached.pose = sourceKey;
-                cached.valid = !source.profile();
+                cached.valid = cacheProfile || !profile;
+                if (cacheProfile) {
+                    cached.profile = profile;
+                    cached.profileRevision = revision;
+                    cached.profilePose = profilePose;
+                }
                 std::array<MotionEnvelope, kMaxMotionChannels> nowCh{};
-                now = photo.grid->sourceFieldAndChannels(source.pos, nowCh.data(), nCh);
+                if (coefficients) {
+                    const auto prev = coefficients->fieldPosition;
+                    if (!coefficients->fieldValid || prev.x != source.pos.x || prev.y != source.pos.y || prev.z != source.pos.z) {
+                        coefficients->sourceField = photo.grid->sourceFieldAndChannels(source.pos, coefficients->sourceChannels.data(), nCh);
+                        coefficients->fieldPosition = source.pos;
+                        coefficients->fieldValid = true;
+                    }
+                    now = coefficients->sourceField;
+                    nowCh = coefficients->sourceChannels;
+                } else {
+                    now = photo.grid->sourceFieldAndChannels(source.pos, nowCh.data(), nCh);
+                }
                 photo.grid->applyCloseness(now, source, listener, nowCh.data(), nCh);
                 if (hasChGrid && listenerDisp > 1e-4) {
                     for (int r = 0; r < nCh; ++r)
@@ -288,12 +478,11 @@
 
                 if (hasChGrid) {
                     motionComputeShares(nowCh.data(), nCh, true, pNowWin.data(), pNowBand, pNowBroad);
-                    if (hasPhotoWin) {
-                        motionComputeShares(&photo.photoWinEnergy[index * (size_t)R], nCh, false,
-                                            pPhotoWin.data(), pPhotoBand, pPhotoBroad);
-                    } else {
-                        motionComputeShares(&photo.channelEnvelopes[index * (size_t)R], nCh, true,
-                                            pPhotoWin.data(), pPhotoBand, pPhotoBroad);
+                    if (!coefficients || !coefficients->sharesValid) {
+                        const auto& ref = hasPhotoWin ? photo.photoWinEnergy : photo.channelEnvelopes;
+                        motionComputeShares(&ref[index * (size_t)R], nCh, !hasPhotoWin,
+                                           pPhotoWin.data(), pPhotoBand, pPhotoBroad);
+                        if (coefficients) coefficients->sharesValid = true;
                     }
                 }
 
@@ -309,6 +498,19 @@
             const double totalDisp = norm(source.pos - anchor.pos) + listenerDisp;
             const float alpha = static_cast<float>(std::clamp(totalDisp / 0.35, 0.0, 1.0));
             const float minShare = 1e-4f / static_cast<float>(std::max(1, nCh));
+            const float crossRoomGain = shadow > 0.f ? 1.f - shadow * (float)std::clamp(
+                shadowSide * anchors->layout.depth(source.pos) / .3, 0., 1.) : 1.f;
+            float lower = .126f, upper = 3.98f;
+            if (shared && anchors) {
+                // The shared IR already contains the local room. Let a point
+                // crossing the partition reach that room's reciprocal field.
+                const auto side = [&](Vec3 pos) { return std::clamp(.5 + anchors->layout.depth(pos) / .6, 0., 1.); };
+                const float moved = (float)std::abs(side(source.pos) - side(anchor.pos));
+                lower -= .118f * moved;
+                upper += (64.f - upper) * moved;
+            }
+            if (exterior && sourceChanged)
+                cached.exteriorRatio = motionExteriorRatios(*exterior, index, exteriorSample, photo.exteriorReference);
 
             for (int b = 0; b < NB; ++b) {
                 const float radiation = static_cast<float>(std::sqrt(power(source, b) / std::max(1e-20, power(anchor, b))));
@@ -316,8 +518,9 @@
                 std::array<float, kBakeWinCount> ratios{};
                 float before = 0.f, after = 0.f;
                 for (int w = 0; w < kBakeWinCount; ++w) {
-                    const float ratio = std::clamp(motionRatio(now[w][b], reference[w][b], floor) *
-                                                   listenerRatio[w][b] * radiation, .126f, 3.98f);
+                    const float room = std::clamp(motionRatio(now[w][b], reference[w][b], floor, lower, upper) *
+                                                  listenerRatio[w][b] * radiation * crossRoomGain, lower, upper);
+                    const float ratio = exterior ? std::clamp(room * cached.exteriorRatio[w][b], .02f, 24.f) : room;
                     ratios[w] = ratio;
                     const float ref = reference[w][b];
                     before += ref * ref;
@@ -371,12 +574,12 @@
                 // Shared tail (S >= 5): per-source per-channel feed gain + per-channel 4-window equalizer
                 const float feedScalar = before > 1e-20f ? std::sqrt(after / before) : radiation;
                 float g2 = 0.f;
-                for (int r = 0; r < R; ++r) {
+                for (int r = 0; r < activeChannels; ++r) {
                     const float g = photo.feed[((size_t)r * S + s) * 8 + b];
                     g2 += g * g;
                 }
                 const float g2Sum = g2;
-                g2 /= static_cast<float>(std::max(1, R));
+                g2 /= static_cast<float>(std::max(1, activeChannels));
 
                 std::array<float, kMaxMotionChannels> dFeed{};
                 for (int r = 0; r < nCh; ++r) dFeed[(size_t)r] = 1.f;
@@ -398,7 +601,6 @@
 
                 // Use the dry power of each source from the last control period,
                 // weighted by the traced photo anchor power g2 of source s in band b.
-                const float drive = sharedPower.totalDrive > 1e-12f ? motionDrive[index] : 1.f;
                 const float anchorScale = before > 1e-20f ? (g2 / before) : 0.f;
 
                 for (int w = 0; w < kBakeWinCount; ++w) {
@@ -406,15 +608,23 @@
                     const float winAnchorE = anchorScale * ref * ref;
                     sharedPower.desiredScalar[w][b] += drive * winAnchorE * ratios[w] * ratios[w];
                     sharedPower.fedScalar[w][b] += drive * (g2 * pPhoto[w][b]) * (feedScalar * feedScalar);
+                    if (coefficients) {
+                        coefficients->desiredScalar[w][b] = winAnchorE * ratios[w] * ratios[w];
+                        coefficients->fedScalar[w][b] = (g2 * pPhoto[w][b]) * (feedScalar * feedScalar);
+                    }
                 }
 
-                for (int r = 0; r < R; ++r) {
+                for (int r = 0; r < activeChannels; ++r) {
                     const int rc = std::min(r, nCh - 1);
                     const size_t rs = (size_t)r * (size_t)S + index;
                     auto& feed = gains.feed[rs][b];
-                    const float targetFeed = std::clamp(feedScalar * dFeed[(size_t)rc], .063f, 6.0f);
-                    feed = motionSlew(feed, targetFeed);
-                    gains.feedStep[rs][b] = (feed - gains.feedStart[rs][b]) / cfg.ctrlInterval;
+                    const float targetFeed = std::clamp(feedScalar * dFeed[(size_t)rc], .5f * lower, upper + 2.02f);
+                    if (gains.absoluteFeed) motionSetAbsoluteFeed(gains, rs, b, photo.feed[rs * 8 + b] * targetFeed);
+                    else {
+                        feed = motionSlew(feed, targetFeed);
+                        gains.feedStep[rs][b] = (feed - gains.feedStart[rs][b]) / cfg.ctrlInterval;
+                    }
+                    if (coefficients) coefficients->targetFeed[(size_t)rc][b] = targetFeed;
 
                     for (int w = 0; w < kBakeWinCount; ++w) {
                         const float ref = reference[w][b];
@@ -427,6 +637,10 @@
                             const float chFedShare = std::max(minShare, pPhotoBand[(size_t)rc][(size_t)b]) * static_cast<float>(nCh);
                             sharedPower.desiredCh[(size_t)rc][w][b] += drive * (winAnchorE * ratios[w] * ratios[w]) * chDesiredShare;
                             sharedPower.fedCh[(size_t)rc][w][b] += drive * (g2 * pPhoto[w][b] * chFedShare) * (targetFeed * targetFeed);
+                            if (coefficients) {
+                                coefficients->desiredCh[(size_t)rc][w][b] = (winAnchorE * ratios[w] * ratios[w]) * chDesiredShare;
+                                coefficients->fedCh[(size_t)rc][w][b] = (g2 * pPhoto[w][b] * chFedShare) * (targetFeed * targetFeed);
+                            }
                         }
                     }
                 }
@@ -443,7 +657,7 @@
                         ? std::clamp(std::sqrt(desiredScalar[w][b] / fedScalar[w][b]), .126f, 3.98f)
                         : 1.f;
                     if (!hasChGrid || nCh <= 1) {
-                        for (int r = 0; r < R; ++r) {
+                        for (int r = 0; r < activeChannels; ++r) {
                             auto& gain = gains.windows[(size_t)r][w][b];
                             gain = motionSlew(gain, wScalar);
                         }
@@ -466,7 +680,7 @@
                         const float invNorm = 1.f / std::sqrt(normCheck);
                         for (int r = 0; r < nCh; ++r) dShared[(size_t)r] *= invNorm;
                     }
-                    for (int r = 0; r < R; ++r) {
+                    for (int r = 0; r < activeChannels; ++r) {
                         const int rc = std::min(r, nCh - 1);
                         auto& gain = gains.windows[(size_t)r][w][b];
                         const float target = std::clamp(wScalar * dShared[(size_t)rc], .063f, 6.0f);
@@ -484,13 +698,40 @@
                 motionDriveSum[(size_t)s] = 0.f;
             }
         }
-        motionUpdateGains(motionActive, listener);
-        motionUpdateGains(motionIncoming, listener);
+        for (int bank : {motionActive, motionIncoming}) {
+            if (bank < 0) continue;
+            auto* set = motionState(bank);
+            auto* basePower = set && !set->basePower.empty() ? set->basePower.data() : nullptr;
+            auto* anchors = set ? set->anchors.get() : nullptr;
+            const auto update = [&](MotionStateKey& key, Vec3 at, bool audible, int anchor) {
+                motionUpdateGains(key.photo, key.gains, key.fields, at,
+                                  key.sourcePower.empty() ? nullptr : key.sourcePower.data(), true, audible, anchors, anchor);
+            };
+            if (anchors) motionAnchorControl(*set, listener);
+            const bool useBase = !anchors || anchors->pair[0] == 0;
+            const Vec3 baseListener = anchors ? motionPhotos[bank].listener : listener;
+            motionUpdateGains(motionPhotos[bank], motionGains[bank], motionFields[bank], baseListener, basePower,
+                              set && set->alternate, useBase, anchors);
+            if (set)
+                for (auto& key : set->keys)
+                    if (key) update(*key, baseListener, useBase, 0);
+            if (anchors)
+                for (size_t i = 0; i < anchors->keys.size(); ++i) {
+                    const int anchor = (int)i + 1;
+                    const bool audible = anchors->pair[0] == anchor || anchors->pair[1] == anchor;
+                    for (auto& key : anchors->keys[i])
+                        if (key) update(*key, key->photo.listener, audible, anchor);
+                }
+        }
     }
 
     void motionEqualize(const TailConv& t, const Slot& slot, int r, int bank) const noexcept {
-        if (bank < 0 || slot.partitions == 0) return;
-        const auto& wins = motionGains[bank].windows;
+        if (bank >= 0) motionEqualize(t, slot, r, motionGains[bank]);
+    }
+
+    void motionEqualize(const TailConv& t, const Slot& slot, int r, const MotionGains& gains) const noexcept {
+        if (!slot.partitions) return;
+        const auto& wins = gains.windows;
         size_t winIdx = 0;
         if (shared) {
             const int outCh = t.bakeSource >= 0 ? t.bakeSource : r;
@@ -531,6 +772,12 @@
         const uint8_t* fdlNz = fresh ? t.freshNz.data() : t.fdlNz.data();
         float* preRe = fresh ? t.motionFreshPreRe.data() : t.motionPreRe.data();
         float* preIm = fresh ? t.motionFreshPreIm.data() : t.motionPreIm.data();
+        motionAccumulateWindows(t, slot, r, first, last, q, fdlRe, fdlIm, fdlNz, head, t.P, preRe, preIm);
+    }
+
+    void motionAccumulateWindows(const TailConv& t, const Slot& slot, int r, int first, int last, int q,
+                                 const float* fdlRe, const float* fdlIm, const uint8_t* fdlNz,
+                                 int head, int partitions, float* preRe, float* preIm) const {
         int windowStart = 0;
         for (int w = 0; w < kBakeWinCount; ++w) {
             const int windowEnd = std::min(slot.partitions, eqWinEndK[(size_t)w]);
@@ -539,9 +786,9 @@
             float* re = preRe + offset;
             float* im = preIm + offset;
             if (hi > lo)
-                accumulateFdlRangeAdd(t, slot, r, lo, hi, fdlRe, fdlIm, fdlNz, head, re, im);
+                accumulateFdlRangeAdd(t, slot, r, lo, hi, fdlRe, fdlIm, fdlNz, head, re, im, partitions);
             if (q == 3 && windowStart == 0 && windowEnd > 0)
-                accumulateFdlRangeAdd(t, slot, r, 0, 1, fdlRe, fdlIm, fdlNz, head, re, im);
+                accumulateFdlRangeAdd(t, slot, r, 0, 1, fdlRe, fdlIm, fdlNz, head, re, im, partitions);
             windowStart = windowEnd;
         }
     }
@@ -549,19 +796,25 @@
     // Shared feed: both photos have their own per-source, per-channel ramp and physical
     // normalization. The causal handover only scales each mixed feed once.
     void motionSharedFeed(int r, const std::vector<int>& sources, int ph, int n, int bank, float* out) noexcept {
-        std::fill_n(out, n, 0.f);
         const auto& base = bank >= 0 ? motionPhotos[bank].feed : lateGuse;
+        motionSharedFeed(r, sources, ph, n, base, bank >= 0 ? &motionGains[bank] : nullptr, out);
+    }
+
+    void motionSharedFeed(int r, const std::vector<int>& sources, int ph, int n,
+                          const std::vector<float>& base, const MotionGains* gains, float* out) noexcept {
+        std::fill_n(out, n, 0.f);
         for (int s : sources) {
             const size_t rs = (size_t)r * (size_t)S + (size_t)s;
             const float* anchor = &base[rs * 8];
-            const size_t gainIdx = (bank >= 0 && motionGains[bank].feedStart.size() >= (size_t)R * (size_t)S)
+            const size_t gainIdx = (gains && gains->feedStart.size() >= (size_t)R * (size_t)S)
                 ? rs : (size_t)s;
             float g[NB], dg[NB];
             for (int band = 0; band < NB; ++band) {
-                const float start = bank >= 0 ? motionGains[bank].feedStart[gainIdx][band] : 1.f;
-                const float step = bank >= 0 ? motionGains[bank].feedStep[gainIdx][band] : 0.f;
-                g[band] = anchor[band] * (start + step * ph);
-                dg[band] = anchor[band] * step;
+                const float start = gains ? gains->feedStart[gainIdx][band] : 1.f;
+                const float step = gains ? gains->feedStep[gainIdx][band] : 0.f;
+                const float scale = gains && gains->absoluteFeed ? 1.f : anchor[band];
+                g[band] = scale * (start + step * ph);
+                dg[band] = scale * step;
             }
             const auto& ring = srcs[(size_t)s]->ring;
             const size_t first = (size_t)gcount & ringMask;
@@ -594,8 +847,18 @@
         }
     }
 
+    float motionInputWeight(const TailConv& t, int sample) const noexcept {
+        const double u = std::min(1., double(gcount + sample - t.inputStart) / (t.inputFadeBlocks * B));
+        return static_cast<float>(.5 - .5 * std::cos(kPi * u));
+    }
+
     void motionSharedInput(int ph, int n) noexcept {
         const bool frozen = requestedFreeze.load(std::memory_order_relaxed);
+        const bool stateDsp = motionStateDsp();
+        const bool boundedPhoto = (motionActive >= 0 && motionPhotos[motionActive].sampleLimit)
+            || (motionIncoming >= 0 && motionPhotos[motionIncoming].sampleLimit);
+        uint64_t fadeStart = 0;
+        int fadeBlocks = 0;
         for (auto& conv : sconv) {
             auto& t = *conv;
             const int r = t.bakeSource;
@@ -604,19 +867,27 @@
             const int active = motionIncoming >= 0 && incoming < 0 ? motionIncoming : motionActive;
             float* old = motionFeedScratch.data();
             float* fresh = motionFeedScratch.data() + cfg.ctrlInterval;
+            float* fade = boundedPhoto && incoming >= 0 ? fresh + cfg.ctrlInterval : nullptr;
+            if (fade && (fadeBlocks != t.inputFadeBlocks || fadeStart != t.inputStart)) {
+                fadeStart = t.inputStart;
+                fadeBlocks = t.inputFadeBlocks;
+                for (int j = 0; j < n; ++j) fade[j] = motionInputWeight(t, j);
+            }
+            const bool oldMuted = (fade && fade[0] == 1.f) || (active >= 0 && r >= motionPhotos[active].tailChannels(R));
+            const bool freshMuted = incoming < 0 || r >= motionPhotos[incoming].tailChannels(R);
             if (!frozen) {
-                motionSharedFeed(r, sources, ph, n, active, old);
-                if (incoming >= 0) motionSharedFeed(r, sources, ph, n, incoming, fresh);
+                if (!oldMuted) motionSharedFeed(r, sources, ph, n, active, old);
+                if (!freshMuted) motionSharedFeed(r, sources, ph, n, incoming, fresh);
             }
             for (int j = 0; j < n; ++j) {
                 const size_t sample = (gcount + j) % B;
                 float w = 0.f;
                 if (incoming >= 0) {
-                    const double u = std::min(1., double(gcount + j - t.inputStart) / (t.inputFadeBlocks * B));
-                    w = static_cast<float>(.5 - .5 * std::cos(kPi * u));
-                    t.freshIn[sample] = frozen ? 0.f : w * fresh[j];
+                    w = fade ? fade[j] : motionInputWeight(t, j);
+                    t.freshIn[sample] = (frozen || freshMuted) ? 0.f : w * fresh[j];
                 }
-                t.inAcc[sample] = frozen ? 0.f : (1.f - w) * old[j];
+                t.inAcc[sample] = (frozen || oldMuted) ? 0.f : (1.f - w) * old[j];
             }
+            if (stateDsp) motionStateSharedInput(t, sources, active, incoming, ph, n, frozen, fade);
         }
     }

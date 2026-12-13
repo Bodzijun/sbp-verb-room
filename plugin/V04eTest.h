@@ -227,9 +227,9 @@ static int testV04eMidiOut() {
         std::unique_ptr<VerbProcessor> pp;
         check(setup(pp, {gateRoute(), indexRoute(), trigRoute(), ccRoute()}), "V04e processor with 4 MIDI routes (gate, index, trigger, CC) ready");
         auto& p = *pp;
-        check(p.producesMidi() && !p.acceptsMidi() && !p.isMidiEffect() && p.getParameters().size() == 299
+        check(p.producesMidi() && !p.acceptsMidi() && !p.isMidiEffect() && p.getParameters().size() == verbp::kProcessorParamCount
               && p.getBusCount(true) == VerbProcessor::kInputBusCount && p.getBusCount(false) == 4 && p.getTotalNumInputChannels() == 2 && p.getTotalNumOutputChannels() == 2,
-              "V04e producesMidi=true, acceptsMidi=false, not a MIDI effect; 299 host parameters; audio buses unchanged");
+              "V04e producesMidi=true, acceptsMidi=false, not a MIDI effect; kProcessorParamCount host parameters; audio buses unchanged");
         E12PlayHead head; head.playing = true; head.samples = 0;
         p.setPlayHead(&head);
         std::vector<Ev> ev; std::vector<float> mo1;

@@ -50,10 +50,10 @@ need testers.
 
 ## Where we are
 
-**Latest release: [0.6.2](Release_0.6.2_en.md)**, with the Windows x64 package verified locally. The macOS Universal and Linux x86_64 packages require CI. Previous release: [0.6.1](Release_0.6.1_en.md). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
+**Latest release: [0.7.0](Release_0.7.0_en.md)**, with the Windows x64 package verified locally. The macOS Universal and Linux x86_64 packages require CI. Previous release: [0.6.2](Release_0.6.2_en.md). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
 
 - **A new interface:** resizable, with a 3D room editor, material inspector, dimensions and scale, outliner, decay
-  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.6.2.
+  curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.7.0.
 - **Stem buses and Dry Fold down:** four output stem buses (`Out 1–4`) with shared Duck, Motion-EQ, and Freeze for exact stem summation, up to 32 auxiliary input buses (`Sources`–`Sources 32`), and **Dry Fold down** mixing dry sources into the active output layout while keeping legacy projects in **Pass-through**.
 - **Movement paths:** draw a path for a source or the listener and automate one position parameter. Path timing
   (start / end, per-point time, easing), laps and closed paths, groups that move together, orientation (along the path
@@ -66,6 +66,7 @@ need testers.
 - **Spatial modulation (0.6.0):** **Height above floor**, **Angle off-axis**, **Source-to-source distance** and **Direct occlusion** drivers, and **Portal level Δ**, **Out bus level Δ** and **Directivity amount** targets. The directivity converter is included in the Windows, macOS and Linux packages.
 - **FX portal (Preview, 0.6.1):** Echo and Dispersion are switchable modules with ordering and optional Build-up. Pitch and Reverse are candidates for future FX portal modules.
 - **Done in 0.6.2:** Undo of orientation from any editor (WebView, Classic, or host Undo); fewer block-time spikes on bus/route switches; Windows static CRT (`/MT`) with no Visual C++ Redistributable required.
+- **Scene States (Preview, 0.7.0):** real-time room material transitions along **Scene State 1** (`st1`, up to 3 keys, up to 32 group or material overrides per key, Linear/Smooth interpolation, `Min transition` slew, correlation-compensated tail blending with 100 ms collapse back to 1× CPU, live direct/early/diffraction blending, shared 256 MB memory budget), built-in demo room **Studio door (Scene States, Preview)**, opaque wall curtain presets and **Open aperture**, **Scene State 1–4** host parameters, global Creative modulation target **Scene state Δ**, and WebView contract 1.6.
 - **Ambisonics:** AmbiX output in 1st, 2nd and 3rd order.
 - **Source directivity** from user-supplied data files, profile folders and aiming.
 - **New creative controls:** Size, Pre-delay, Stereo width, Ducking, and a Freeze that really holds the tail.
@@ -111,14 +112,14 @@ We would like to call the next major version 1.0 when the following is in place.
 **2. Lower CPU for big scenes**
 - **Done in 0.6.0.** Static Motion reuses its acoustic calculations while a pose does not change, early-path solving does less repeated work, and input gathering reads each input once. The output stays bit-identical.
 - **Partially done in 0.6.2.** In-place stem bus rerouting, balanced active-partition FDL slicing, pre-sliced legacy IR swaps and Motion Tail handovers, and a vectorized E4a handover feed cut transition spikes on bus/route switches (38–46 ms → 6–9 ms in Windows measurements). Steady-state 96 kHz 4-group AmbiX3 with 8 Echo portals remains above block budget.
-- A hybrid tail: ray-traced beginning, efficient feedback network for the long end.
+- **Planned for 0.8 — NUPC & hybrid tail:** non-uniform partitioned convolution (NUPC) and a hybrid tail (ray-traced beginning, efficient feedback delay network for the long end) to reduce CPU in heavy multichannel and 96 kHz scenes.
 
 **3. More automation**
 - Automatable reflection controls (absorption per band, scattering).
 - **Done in 0.3.0.** A position automation range that fits the room: under **Edit room → Scene → Automation range**, **Fit to scene** fits the bounds to walls, zones, active sources, listener, and path/look-at points plus margin (alongside manual Min/Max fields, dotted viewport frame, confirmation prompt, and **Reset (±200 m)** in one Undo step).
   The `±200 m` (Z `0–30 m`) default stays as it is, so old projects keep sounding the same.
 - **Done in 0.3.0.** `Mod Out 1…16` host output parameters (`mo1…mo16`, indices 283–298) to drive parameters in other plug-ins (e.g. REAPER `Link from FX parameter`) from smoothed modulation curves (`Host out` / `Host output only`).
-- Automation slots for materials: assign a slot to a material or a group of surfaces and automate it.
+- **Done in 0.7.0 (Preview):** **Scene States** along **Scene State 1** (`st1`; `Scene State 2–4` reserved for future multi-axis support) — assign material overrides per surface group or base material across up to 3 keys, automate from the host, or modulate via **Scene state Δ** in Creative mode. Multi-axis states and full per-band parameter automation remain for later releases.
 
 **4. More realism**
 - Instrument and loudspeaker directivity from user-supplied data files (**done in 0.2.0**).
@@ -128,6 +129,7 @@ We would like to call the next major version 1.0 when the following is in place.
 - **Done in 0.2.3**. Ambisonics normalization option. Choose SN3D (default), N3D or FuMa.
 - **Done in 0.2.3**. Ambisonics output level. Choose 0, −3 or −6 dB.
 - Low-frequency room modes.
+- **Before 1.0 — Listener zone (variant 1):** acoustic listening-zone support planned before 1.0, with extended continuation planned **after 1.0**.
 
 **5. Easier room drawing**
 - A box primitive: a closed body with clean joints for car bodies, columns, furniture.

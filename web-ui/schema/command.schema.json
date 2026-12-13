@@ -1656,7 +1656,21 @@
             "updateCheckAuto": { "type": "boolean" },
             "updateDismissedVersion": { "type": "string", "maxLength": 32 },
             "irExportMode": { "enum": ["points", "pointsByStem", "stemMix"] },
-            "irExportStem": { "type": "integer", "minimum": -1, "maximum": 3 }
+            "irExportStem": { "type": "integer", "minimum": -1, "maximum": 3 },
+            "showGrid": { "type": "boolean" },
+            "showScale": { "type": "boolean" },
+            "showInfo": { "type": "boolean" },
+            "showNames": { "type": "boolean" },
+            "showOrientation": { "type": "boolean" },
+            "showHeightLines": { "type": "boolean" },
+            "showSources": { "type": "boolean" },
+            "showListener": { "type": "boolean" },
+            "showPaths": { "type": "boolean" },
+            "showZones": { "type": "boolean" },
+            "showClutter": { "type": "boolean" },
+            "showPortals": { "type": "boolean" },
+            "showStateLabels": { "type": "boolean" },
+            "showStateTint": { "type": "boolean" }
           }
         }
       },
@@ -1711,6 +1725,13 @@
         {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/PortalCreate"},
         {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/PortalSet"},
         {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/PortalDelete"},
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/SceneStatesSetAxis"},
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/SceneStatesRemoveAxis"},
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/SceneStatesAddKey"},
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/SceneStatesSetKey"},
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/SceneStatesRemoveKey"},
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/SceneStatesSetOverride"},
+        {"$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/SceneStatesAudition"},
         {
           "$ref": "https://verbroom.invalid/web-ui/schema/command.schema.json#/$defs/TransactionBegin"
         },
@@ -3068,6 +3089,7 @@
         },
         "portalId": { "type": "integer", "minimum": 0, "maximum": 999999999, "description": "Stable portal ID. Omitted or zero addresses all enabled portals." },
         "outBus": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Physical Out bus. An omitted address is unavailable." },
+        "stateAxis": { "type": "integer", "minimum": 1, "maximum": 1, "description": "Contract 1.6: Scene State axis id (1 in 0.7) for target sceneState." },
         "refObject": { "type": "integer", "minimum": 0, "maximum": 31, "description": "Reference source index for sourceToSourceDistance." },
         "zoneId": {"type": "integer", "minimum": 0, "maximum": 9999, "description": "V04c: zone id for the inZone / distanceToZone drivers (required, >= 1); ignored (0) for other drivers."},
         "point": {
@@ -3091,7 +3113,8 @@
             "none",
             "portalLevel",
             "outBusLevel",
-            "directivityAmount"
+            "directivityAmount",
+            "sceneState"
           ]
         },
         "hostOut": { "type": "integer", "minimum": 0, "maximum": 16 },
@@ -3127,7 +3150,11 @@
           "then": { "properties": { "target": { "const": "outBusLevel" } } }
         },
         {
-          "if": { "properties": { "target": { "enum": ["portalLevel", "outBusLevel"] } } },
+          "if": { "required": ["stateAxis"] },
+          "then": { "properties": { "target": { "const": "sceneState" } } }
+        },
+        {
+          "if": { "properties": { "target": { "enum": ["portalLevel", "outBusLevel", "sceneState"] } } },
           "then": { "properties": { "targetObject": { "const": -1 } } }
         },
         {
@@ -3429,6 +3456,92 @@
         "force": { "type": "boolean" }
       },
       "required": ["op"],
+      "additionalProperties": false
+    },
+    "SceneStatesSetAxis": {
+      "type": "object",
+      "description": "Contract 1.6: create state axis 1 (initialized with base key 0 at 0 and key 1 at 1) or update its metadata.",
+      "properties": {
+        "op": { "const": "sceneStates.setAxis" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "interp": { "enum": ["linear", "smooth"] },
+        "minMs": { "type": "number", "minimum": 0, "maximum": 2000 }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "SceneStatesRemoveAxis": {
+      "type": "object",
+      "description": "Contract 1.6: remove all scene state axes in one Undo step.",
+      "properties": {
+        "op": { "const": "sceneStates.removeAxis" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "SceneStatesAddKey": {
+      "type": "object",
+      "description": "Contract 1.6: add a state key to axis 1 (max 3 keys including base key 0).",
+      "properties": {
+        "op": { "const": "sceneStates.addKey" },
+        "pos": { "type": "number", "minimum": 0, "maximum": 1 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "from": { "enum": ["current", "base"] }
+      },
+      "required": ["op", "pos", "name"],
+      "additionalProperties": false
+    },
+    "SceneStatesSetKey": {
+      "type": "object",
+      "description": "Contract 1.6: rename and/or reposition a non-base state key (key 0 is read-only; pos in (0, 1]; preserves key overrides).",
+      "properties": {
+        "op": { "const": "sceneStates.setKey" },
+        "axis": { "type": "integer", "minimum": 1, "maximum": 1 },
+        "key": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "pos": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+      },
+      "required": ["op", "key"],
+      "additionalProperties": false
+    },
+    "SceneStatesRemoveKey": {
+      "type": "object",
+      "description": "Contract 1.6: remove a non-base state key from axis 1 (key 0 is immutable; at least 2 keys must remain).",
+      "properties": {
+        "op": { "const": "sceneStates.removeKey" },
+        "key": { "type": "integer", "minimum": 0, "maximum": 2147483647 }
+      },
+      "required": ["op", "key"],
+      "additionalProperties": false
+    },
+    "SceneStatesSetOverride": {
+      "type": "object",
+      "description": "Contract 1.6: set or clear (material: null) a material override on a non-base key (max 32 overrides per key).",
+      "properties": {
+        "op": { "const": "sceneStates.setOverride" },
+        "key": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "target": {
+          "$ref": "https://verbroom.invalid/web-ui/schema/state.schema.json#/$defs/StateOverrideTarget"
+        },
+        "material": {
+          "anyOf": [
+            { "type": "integer", "minimum": 0 },
+            { "type": "string", "minLength": 1, "maxLength": 64 },
+            { "type": "null" }
+          ]
+        }
+      },
+      "required": ["op", "key", "target", "material"],
+      "additionalProperties": false
+    },
+    "SceneStatesAudition": {
+      "type": "object",
+      "description": "Contract 1.6: write host parameter st1 via a host gesture (not an Undo step; persisted in DAW state and .verbroom).",
+      "properties": {
+        "op": { "const": "sceneStates.audition" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "required": ["op", "x"],
       "additionalProperties": false
     }
   }

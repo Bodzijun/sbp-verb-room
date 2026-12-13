@@ -110,7 +110,7 @@ CommandResult EditorSession::ok(const juce::String& requestId, const char* statu
 CommandResult EditorSession::error(const juce::String& requestId, const Fail& f, bool resync) {
     CommandResult r;
     r.ok = false;
-    r.code = f.code; r.message = f.message; r.field = f.field; r.resync = resync;
+    r.code = f.code; r.message = f.message; r.field = f.field; r.reasonCode = f.reasonCode; r.resync = resync;
     r.revision = proc.getRevision();
     auto* po = new juce::DynamicObject();
     if (requestId.isNotEmpty()) po->setProperty("requestId", requestId);
@@ -118,6 +118,7 @@ CommandResult EditorSession::error(const juce::String& requestId, const Fail& f,
     po->setProperty("message", juce::String(f.message));
     po->setProperty("currentRevision", u64(r.revision));
     if (!f.field.empty()) po->setProperty("field", juce::String(f.field));
+    if (!f.reasonCode.empty()) po->setProperty("reasonCode", juce::String(f.reasonCode));
     if (resync) po->setProperty("resync", true);
     r.messages.push_back(envelope("error", requestId, juce::var(po)));
     if (resync) r.messages.push_back(envelope("event", {}, resyncEvent(f.code == "staleRevision" ? "staleRevision" : "structuralChange")));
@@ -252,6 +253,31 @@ CommandResult EditorSession::stepHistory(bool undoDir, const juce::String& reque
 CommandResult EditorSession::undo() { syncEpoch(); return stepHistory(true, {}); }
 CommandResult EditorSession::redo() { syncEpoch(); return stepHistory(false, {}); }
 
+CommandResult EditorSession::applyEdit(const std::string& label, const std::function<Fail(Model&)>& mutateFn, bool undoable) {
+    syncEpoch();
+    if (proc.isRoomLoadPending()) return error({}, {"notReady", "A room is loading; wait for it before editing.", ""});
+    if (tx) commitOpenTransaction();
+    const uint64_t revBefore = proc.getRevision();
+    const Model before = readModel(proc);
+    Model cand = before;
+    Fail f = mutateFn ? mutateFn(cand) : Fail{};
+    if (!f.bad()) f = normalizeAndValidate(cand, before);
+    if (f.bad()) return error({}, f);
+    auto changes = diffModels(before, cand);
+    if (changes.empty()) return ok({}, "noChange", {}, false);
+    Fail af;
+    if (!applyChanges(changes, true, af)) {
+        Fail ignore;
+        applyChanges(changes, false, ignore);
+        return error({}, af);
+    }
+    ensureRevisionMoved(revBefore);
+    const auto paths = changedPaths(changes);
+    const bool moved = indicesMoved(changes);
+    if (undoable) pushHistory(label, {}, std::move(changes));
+    return ok({}, "accepted", paths, undoable, moved ? "structuralChange" : nullptr);
+}
+
 // ============================================================================================ transactions
 void EditorSession::revertApplied(Tx& t) {
     if (t.applied.empty()) return;
@@ -362,7 +388,7 @@ CommandResult EditorSession::mutate(const Descriptor& d, const juce::var& payloa
         Model cand = before;
         juce::var details;
         auto isGestureOpen = [this](const std::string& id) { return gestureWatch && gestureWatch->isOpen(id); };
-        Fail f = d.mutate(payload, cand, Ctx{proc, before, &details, isGestureOpen});
+        Fail f = d.mutate(payload, cand, Ctx{proc, before, &details, isGestureOpen, sceneStatesEnabled});
         if (!f.bad()) f = normalizeAndValidate(cand, before);
         if (f.bad()) return error(requestId, f);
         auto changes = diffModels(before, cand);
@@ -400,7 +426,7 @@ CommandResult EditorSession::mutate(const Descriptor& d, const juce::var& payloa
     auto isGestureOpen = [this](const std::string& id) { return gestureWatch && gestureWatch->isOpen(id); };
     for (const auto& c : cmds) {
         juce::var commandDetails;
-        Fail f = c.d->mutate(c.payload, cand, Ctx{proc, t.start, &commandDetails, isGestureOpen});
+        Fail f = c.d->mutate(c.payload, cand, Ctx{proc, t.start, &commandDetails, isGestureOpen, sceneStatesEnabled});
         if (&c == &cmds[sameIndex]) details = commandDetails;
         if (f.bad()) return error(requestId, f);  // the transaction keeps its previous state
     }
@@ -486,6 +512,31 @@ CommandResult EditorSession::comparisonOp(bool activate, const juce::var& payloa
     return ok(requestId, "accepted", {"comparison", "document"}, true, "structuralChange");
 }
 
+CommandResult EditorSession::sceneStatesAuditionOp(const juce::var& payload, const juce::String& requestId) {
+    if (auto* obj = payload.getDynamicObject()) {
+        for (const auto& nv : obj->getProperties()) {
+            const auto k = nv.name.toString();
+            if (k != "op" && k != "x")
+                return error(requestId, {"invalid", "sceneStates.audition has no field " + k.toStdString(), k.toStdString()});
+        }
+    }
+    if (!payload.hasProperty("x"))
+        return error(requestId, {"invalid", "x is required", "x"});
+    const juce::var xv = payload.getProperty("x", {});
+    if (!(xv.isInt() || xv.isInt64() || xv.isDouble()))
+        return error(requestId, {"invalid", "x must be a number in [0, 1]", "x"});
+    const double x = (double)xv;
+    if (!std::isfinite(x) || x < 0.0 || x > 1.0)
+        return error(requestId, {"invalid", "x must be within [0, 1]", "x", "state-key-pos-out-of-range"});
+    // Audition writes host parameter st1 as a normal host gesture; NOT an Undo step and does not rebuild geometry.
+    if (auto* p = proc.sceneStateParameter(0)) {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost(static_cast<float>(x));
+        p->endChangeGesture();
+    }
+    return ok(requestId, "accepted", {"sceneState"}, false);
+}
+
 // ============================================================================================ entry points
 CommandResult EditorSession::dispatch(const juce::var& payload, const juce::String& requestId, const juce::String& baseRevision,
                                       const juce::String& transactionId, bool envelope) {
@@ -497,6 +548,8 @@ CommandResult EditorSession::dispatch(const juce::var& payload, const juce::Stri
     }
     const std::string op = payload.getProperty("op", {}).toString().toStdString();
     if (!payload.getDynamicObject() || op.empty()) return error(requestId, {"invalid", "the payload needs an op", "op"});
+    if (!sceneStatesEnabled && op.rfind("sceneStates.", 0) == 0)
+        return error(requestId, {"unsupported", "Scene states require WebView contract 1.6 or newer.", "op", "contract-minor-required"});
     CommandResult r;
     if (op == "transaction.begin") r = txBegin(payload, requestId, transactionId);
     else if (op == "transaction.commit") r = txEnd(true, requestId, transactionId);
@@ -511,6 +564,7 @@ CommandResult EditorSession::dispatch(const juce::var& payload, const juce::Stri
     else if (op == "layers.set") r = layersOp(payload, requestId, baseRevision, envelope);
     else if (op == "comparison.capture") r = comparisonOp(false, payload, requestId, baseRevision, envelope);
     else if (op == "comparison.activate") r = comparisonOp(true, payload, requestId, baseRevision, envelope);
+    else if (op == "sceneStates.audition") r = sceneStatesAuditionOp(payload, requestId);
     else if(op=="path.recordPass"||op=="path.recordStop"||op=="path.recordClear") {
         if(proc.isRoomLoadPending())return error(requestId,{"notReady","A room is loading",""});
         if(op=="path.recordClear")proc.clearPathRecording();

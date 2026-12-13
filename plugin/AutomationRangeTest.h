@@ -166,10 +166,10 @@ static int testG3FitPersistenceAndUndo() {
         check(g3test::approx(b.apvts.getRawParameterValue("s1x")->load(), 3.0)
               && g3test::approx(b.apvts.getRawParameterValue("lx")->load(), 7.0),
               "G3 Fit preserves physical coordinates in metres");
-        check(b.getParameters().size() == 283 + verbp::kMaxModHostOuts
+        check(b.getParameters().size() == verbp::kProcessorParamCount
               && b.apvts.getParameter("s1x")->getParameterIndex() == a.apvts.getParameter("s1x")->getParameterIndex()
-              && b.apvts.getParameter("lpath")->getParameterIndex() == 282,
-              "G3 keeps first 283 parameter indices unchanged + 16 appended Mod Out parameters");
+              && b.apvts.getParameter("lpath")->getParameterIndex() == verbp::kParamIndexLastPath,
+              "G3 keeps first 283 parameter indices unchanged + 16 Mod Out + 4 Scene State parameters");
 
         const auto sampAfter = stage2Impulse(b, 1.0);
         double maxDiff = 0.0;

@@ -18,6 +18,12 @@
         "client": {
           "type": "string"
         },
+        "contractMinor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6,
+          "description": "Optional highest contract v1 minor version understood by the client. Omitted defaults to the host's latest minor version."
+        },
         "ready": {
           "type": "boolean"
         }
@@ -251,6 +257,12 @@
                       "portal.create",
                       "portal.set",
                       "portal.delete",
+                      "sceneStates.setAxis",
+                      "sceneStates.removeAxis",
+                      "sceneStates.addKey",
+                      "sceneStates.setKey",
+                      "sceneStates.removeKey",
+                      "sceneStates.setOverride",
                       "history.undo",
                       "history.redo"
                     ]

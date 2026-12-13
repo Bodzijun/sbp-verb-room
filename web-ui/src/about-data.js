@@ -12,12 +12,15 @@ export const PLUGIN_INFO = {
   license: 'AGPLv3 \u00b7 Built with JUCE',
 };
 
-export const WHATS_NEW_VERSION = '0.6.2';
+export const WHATS_NEW_VERSION = '0.7.0';
 
 export const WHATS_NEW = [
-  'Orientation Undo/Redo restores both Look at / Along path and Azimuth/Yaw from WebView, Classic, or host Undo.',
-  'In-place stem bus rerouting and balanced FDL slicing cut block-time spikes on heavy AmbiX3 bus and route switches.',
-  'Windows build links the static C runtime (/MT), removing the Visual C++ Redistributable requirement.',
+  'Scene States (Preview): morph or switch up to 3 room material states with Scene State 1 (main-window slider synced with Edit room, live 3D/Plan surface feedback and badges, smooth tail blending with 100 ms collapse to 1x CPU, and Group/Material overrides).',
+  'Built-in Studio door (Scene States, Preview) demo room, plus Open aperture and opaque wall curtain presets ready to audition out of the box.',
+  'Automatable Scene State 1–4 (st1–st4) host parameters work in both Physical and Creative modes (VST3 Bypass moves to index 303).',
+  'New global Creative modulation target Scene state Δ lets movement, Path LFO, or trigger zones drive Scene State 1.',
+  'Material overrides pause Bake (Bake paused: Scene States) while preserving existing baked tables until overrides are removed.',
+  'Preview visibility: the toolbar buttons are grouped into Navigation, Helpers and Objects menus, and you can now also hide the grid, scale bar, names, orientation marks, Scene State labels and more (display only; selected items always stay visible).',
 ];
 
 export const TIPS = [

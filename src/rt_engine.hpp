@@ -16,6 +16,7 @@
 #include "tail.hpp"
 #include "baked_path.hpp"
 #include "baked_persist.hpp"
+#include "state_bank.hpp"
 
 namespace verb {
 
@@ -24,6 +25,7 @@ struct EngineConfig {
     int erOrder = 2;          // discrete reflection order (1..4); higher orders come from the tail
     int ctrlInterval = 128;   // path solve / glide period, samples
     int tailBlock = 512;      // convolver block (multiple of ctrlInterval)
+    int motionCallbackFrames = 0; // prepareToPlay block size, 0 when the host size is unknown
     int tailRays = 20000;     // rays per tail refresh
     bool adaptiveTail = false; // refine sparse traces off-thread, up to 4x tailRays
     int tailRefreshMs = 300;  // minimum time between tail refreshes of one source
@@ -109,6 +111,10 @@ public:
     int groupOf(int source) const; // source in [0, numSources())
     double sampleRate() const;
     double tailSeconds() const;  // length of the late tail the engine renders (at least the scene length, longer for a long decay)
+    void setSceneState(double x) noexcept; // pass the control-period value after host/modulation slew
+    StateTailStatus stateTailStatus() const; // control thread only
+    StateTailRender stateTailRender() const noexcept;
+    bool sceneStatesPauseBake() const noexcept;
 
     // Live group-routing update (control thread only): updates group count (1..maxGroups) and per-source group
     // assignments without re-tracing the room or tail or discarding early paths. `prepareGroupRouting` allocates
@@ -279,6 +285,7 @@ public:
     };
     struct BakeStats {
         enum class Source { None, Drawn, Recorded };
+        static constexpr int sceneStatesPaused = 17;
         BakeState state=BakeState::NotBaked;
         Source source=Source::None;
         int percent=0, discontinuities=0,waitReason=0,workers=0,done=0,total=0;
@@ -346,6 +353,7 @@ public:
         uint64_t workerStepCalls = 0, workerRebuilds = 0, workerRebuildsCancelled = 0;
         uint64_t workerMotionEsts = 0, workerRebuildNs = 0, workerMotionEstNs = 0, workerBakeStepNs = 0;
         uint64_t workerSettleTriggers = 0, workerLegacyTriggers = 0, workerJumpTriggers = 0;
+        uint64_t motionPhotoBuilds = 0, motionGridBuilds = 0, motionAnchorBuilds = 0, motionAnchorNs = 0;
     };
     P7ProfileStats p7ProfileStats() const;
     void resetP7ProfileStats();

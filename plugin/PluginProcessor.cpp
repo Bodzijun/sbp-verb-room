@@ -169,6 +169,7 @@ juce::ValueTree modRoutesToValueTree(const std::vector<verbp::ModulationRoute>& 
         rt.setProperty("target", juce::String(verbp::modTargetName(r.target)), nullptr);
         if (r.portalId > 0) rt.setProperty("portalId", r.portalId, nullptr);
         if (r.outBus > 0) rt.setProperty("outBus", r.outBus, nullptr);
+        if (r.stateAxis > 0) rt.setProperty("stateAxis", r.stateAxis, nullptr);
         if (r.hostOut > 0)
             rt.setProperty("hostOut", r.hostOut, nullptr);
         if (r.zoneId > 0)
@@ -251,6 +252,10 @@ std::vector<verbp::ModulationRoute> modRoutesFromValueTree(const juce::ValueTree
             r.curve.outputMax = 0.0;
         } else if (tgt == verbp::ModTarget::OutBusLevel) {
             if (!parseAddress("outBus", 1, verbp::kModOutBusCount, r.outBus)) continue;
+            r.curve.outputMax = 0.0;
+        } else if (tgt == verbp::ModTarget::SceneState) {
+            r.stateAxis = 1;
+            if (!parseAddress("stateAxis", 1, verb::kMaxStateAxes, r.stateAxis)) continue;
             r.curve.outputMax = 0.0;
         }
         if (rt.hasProperty("hostOut")) r.hostOut = (int)rt.getProperty("hostOut", 0);
@@ -412,6 +417,16 @@ VerbProcessor::VerbProcessor()
         modOutParams[(size_t)s] = p.get();
         addParameter(p.release());
     }
+    // Append 4 automatable Scene State 1..4 parameters (st1..st4) directly AFTER Mod Out so
+    // indices 0..282 (APVTS) and 283..298 (Mod Out) remain untouched; VST3 wrapper Bypass sits at 303.
+    for (int s = 0; s < verbp::kSceneStateParamCount; ++s) {
+        auto p = std::make_unique<verbp::SceneStateParameter>(s + 1);
+        sceneStateParams[(size_t)s] = p.get();
+        addParameter(p.release());
+        sceneStateMinMs[(size_t)s].store(verb::kStateMinMsDefault, std::memory_order_relaxed);
+        effectiveSceneStateVal[(size_t)s].store(0.0, std::memory_order_relaxed);
+        effectiveSceneStateValid[(size_t)s].store(false, std::memory_order_relaxed);
+    }
     session = std::make_unique<verbp::EditorSession>(*this);
     sceneText = kDefaultScene;
     sceneName = "Built-in demo room";
@@ -490,6 +505,8 @@ void VerbProcessor::prepareToPlay(double sr, int block) {
     havePlayHead = false;
     modProc->reset();
     modFallbackClock = 0;
+    sceneStateSlewInit.fill(false);
+    sceneStateResetRequest.store(true, std::memory_order_release);
     midiReleaseRequest.store(true, std::memory_order_release);  // V04e: flush held notes in the first block after (re)prepare
     lfeSoloGain.reset(sr, 0.01);
     dryRouteBlend.reset(sr, 0.01);
@@ -1152,6 +1169,16 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     uint8_t segModActive[verbp::kMaxModRoutes] = {};
     double segHostOutNorm[verbp::kMaxModHostOuts];
     std::fill_n(segHostOutNorm, verbp::kMaxModHostOuts, verbp::kModHostOutNeutral);
+    bool sceneStateReset = sceneStateResetRequest.exchange(false, std::memory_order_acq_rel)
+                        || newEngine || gapJump || transportJump;
+    std::array<double, verbp::kSceneStateParamCount> lastSegSceneState{};
+    for (int a = 0; a < verbp::kSceneStateParamCount; ++a) {
+        lastSegSceneState[(size_t)a] = sceneStateSlewInit[(size_t)a]
+            ? sceneStateSlewCur[(size_t)a]
+            : (sceneStateParams[(size_t)a]
+                   ? std::clamp((double)sceneStateParams[(size_t)a]->load(std::memory_order_relaxed), 0.0, 1.0)
+                   : 0.0);
+    }
     const auto readInput = [&input](int ch) -> const float* {
         return (unsigned)ch < verbp::kMaxInputChannels ? input[ch] : nullptr;
     };
@@ -1650,6 +1677,32 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                     }
                 }
             }
+            for (int a = 0; a < verbp::kSceneStateParamCount; ++a) {
+                const double base = sceneStateParams[(size_t)a]
+                    ? std::clamp((double)sceneStateParams[(size_t)a]->load(std::memory_order_relaxed), 0.0, 1.0)
+                    : 0.0;
+                const double delta = needModEval ? globMod.sceneStateDelta[(size_t)a] : 0.0;
+                const double target = std::clamp(base + delta, 0.0, 1.0);
+                const double minMs = std::clamp(sceneStateMinMs[(size_t)a].load(std::memory_order_relaxed),
+                                                verb::kStateMinMsMin, verb::kStateMinMsMax);
+                const bool snapAxis = sceneStateReset || !sceneStateSlewInit[(size_t)a];
+                double curVal = sceneStateSlewCur[(size_t)a];
+                if (snapAxis || minMs <= 1e-4) {
+                    curVal = target;
+                } else {
+                    const double dtSeg = (double)std::max(1, len) / sampleRate;
+                    const double maxStep = dtSeg / (minMs * 0.001);
+                    const double diff = target - curVal;
+                    if (std::abs(diff) <= maxStep) curVal = target;
+                    else curVal += (diff > 0.0 ? maxStep : -maxStep);
+                }
+                curVal = std::clamp(curVal, 0.0, 1.0);
+                sceneStateSlewCur[(size_t)a] = curVal;
+                sceneStateSlewInit[(size_t)a] = true;
+                lastSegSceneState[(size_t)a] = curVal;
+            }
+            sceneStateReset = false;
+            e.setSceneState(lastSegSceneState[0]); // the current segment's effectiveSceneState(0)
             e.process(ip, op, len, b.detector.data()+off, globMod.portalAllDb,
                       globMod.portalLevels.data(), globMod.portalLevelCount, b.rtOverlaysNeedReset,
                       directivity.points ? &directivity : nullptr);
@@ -1822,6 +1875,10 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
         modLiveGen.store(modSet.generation, std::memory_order_release);
     }
     if (n > 0) {
+        for (int a = 0; a < verbp::kSceneStateParamCount; ++a) {
+            effectiveSceneStateVal[(size_t)a].store(lastSegSceneState[(size_t)a], std::memory_order_relaxed);
+            effectiveSceneStateValid[(size_t)a].store(true, std::memory_order_release);
+        }
         if (haveZones) {
             for (int zi = 0; zi < zoneSet.count && zi < verbp::kMaxTriggerZones; ++zi)
                 zoneLiveMask[(size_t)zi].store(zoneTracker->occupancyMask(zi, NS), std::memory_order_relaxed);
@@ -2057,6 +2114,24 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
         const auto zones = getTriggerZones();
         if (!zones.empty()) st.appendChild(triggerZonesToValueTree(zones), nullptr);
     }
+    // R070-C3a: non-APVTS Scene State 1..4 parameter values (omitted when all 0 so legacy XML stays byte-identical).
+    st.removeChild(st.getChildWithName("SceneStateValues"), nullptr);
+    {
+        bool anyNonZero = false;
+        for (int i = 0; i < verbp::kSceneStateParamCount; ++i)
+            if (sceneStateParams[(size_t)i] && sceneStateParams[(size_t)i]->load() != 0.0f)
+                anyNonZero = true;
+        if (anyNonZero) {
+            juce::ValueTree ssv("SceneStateValues");
+            for (int i = 0; i < verbp::kSceneStateParamCount; ++i) {
+                const float v = sceneStateParams[(size_t)i]
+                    ? std::clamp(sceneStateParams[(size_t)i]->load(), 0.0f, 1.0f)
+                    : 0.0f;
+                if (v != 0.0f) ssv.setProperty(sceneStateParamId(i), fmtModDouble((double)v), nullptr);
+            }
+            st.appendChild(ssv, nullptr);
+        }
+    }
     st.removeChild(st.getChildWithName("RecordedPass"),nullptr);
     {
         std::shared_ptr<verb::Engine> eng;
@@ -2087,11 +2162,13 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
         if (!pending && eng) {
             const auto bs = eng->bakeStats();
             baked = bs.state == verb::Engine::BakeState::Baked || bs.state == verb::Engine::BakeState::Approximate;
-            if (baked) for (const auto& t : eng->bakedTablesSnapshot()) if (t) tables.push_back(*t);
+            if (baked || eng->sceneStatesPauseBake())
+                for (const auto& t : eng->bakedTablesSnapshot()) if (t) tables.push_back(*t);
         }
         if (tables.empty()) {
             juce::ScopedLock l(dispLock);
-            if (!endlessStashedBakeTables.empty()) tables = endlessStashedBakeTables;
+            if (!statePausedBakeTables.empty()) tables = statePausedBakeTables;
+            else if (!endlessStashedBakeTables.empty()) tables = endlessStashedBakeTables;
         }
         if (!tables.empty()) {
             const auto bin = verb::bakeSerializeTables(tables);
@@ -2180,6 +2257,7 @@ void VerbProcessor::applyStateInformation(const void* data, int size, bool prese
         juce::ScopedLock l(dispLock);
         savedRecordedPass = std::move(loadedPass);
         savedBakeTables = std::move(loadedTables);
+        statePausedBakeTables.clear();
         endlessStashedBakeTables.clear();
         srcCfg.clear();
         auto srcs = st.getChildWithName("Sources");
@@ -2375,6 +2453,22 @@ void VerbProcessor::applyStateInformation(const void* data, int size, bool prese
         setModulationRoutes({});
     setTriggerZones(triggerZonesFromValueTree(st.getChildWithName("TriggerZones")));
     apvts.replaceState(st);
+    {
+        const auto ssv = st.getChildWithName("SceneStateValues");
+        for (int i = 0; i < verbp::kSceneStateParamCount; ++i) {
+            double v = 0.0;
+            const auto id = sceneStateParamId(i);
+            if (ssv.isValid() && ssv.hasProperty(id)) {
+                const double parsed = parseModDouble(ssv.getProperty(id));
+                if (std::isfinite(parsed)) v = std::clamp(parsed, 0.0, 1.0);
+            }
+            if (sceneStateParams[(size_t)i])
+                sceneStateParams[(size_t)i]->setValueNotifyingHost((float)v);
+            effectiveSceneStateVal[(size_t)i].store(v, std::memory_order_relaxed);
+            effectiveSceneStateValid[(size_t)i].store(false, std::memory_order_release);
+        }
+        sceneStateResetRequest.store(true, std::memory_order_release);
+    }
     if (!isCreativeMode() || modConfiguredCount.load(std::memory_order_acquire) == 0) {
         modProc->reset();
         for (int s = 0; s < verbp::kMaxModHostOuts; ++s)
@@ -2428,6 +2522,13 @@ void VerbProcessor::loadSceneText(const juce::String& text, const juce::String& 
         } catch(const std::exception&) { /* loader reports invalid scene without changing knobs */ }
         if (parsedOk) {
             setAutomationRange(nextRange, false, true);
+            for (int i = 0; i < verbp::kSceneStateParamCount; ++i) {
+                if (sceneStateParams[(size_t)i])
+                    sceneStateParams[(size_t)i]->setValueNotifyingHost(0.0f);
+                effectiveSceneStateVal[(size_t)i].store(0.0, std::memory_order_relaxed);
+                effectiveSceneStateValid[(size_t)i].store(false, std::memory_order_release);
+            }
+            sceneStateResetRequest.store(true, std::memory_order_release);
             juce::ScopedLock l(dispLock);
             if (!keepRoutingEnabled()) {
                 outCfg.dryFoldDown = true;
@@ -2447,7 +2548,10 @@ void VerbProcessor::queueScene(const juce::String& text, const juce::String& nam
     uint64_t gen;
     {
         juce::ScopedLock l(dispLock);
-        if (!isRebuild) { ++roomGen; ++structRevision; }  // a new room: the undo history belongs to the old one
+        if (!isRebuild) {
+            ++roomGen; ++structRevision;
+            statePausedBakeTables.clear();
+        }
         gen = roomGen;
     }
     if (!isRebuild && session) session->notifyDocumentReplaced();
@@ -3258,7 +3362,7 @@ verb::Engine::MotionTailState VerbProcessor::webMotionTailState() const {
 }
 
 bool VerbProcessor::startPathBake(int object) {
-    if(motionTailEnabled()||getLoadState()!=2||object < -1||object>verbp::kListener)return false;
+    if(sceneStatesPauseBake()||motionTailEnabled()||getLoadState()!=2||object < -1||object>verbp::kListener)return false;
     const bool creativeNow = isCreativeMode();
     if(object>=0){
         auto path=getMovementPath(object);
@@ -3295,8 +3399,12 @@ void VerbProcessor::bakeDiagnosticEditorOpened(bool opened) noexcept {
     if (bakeLogEnabled()) bakeLogEditors.fetch_add(opened ? 1 : -1, std::memory_order_relaxed);
 }
 void VerbProcessor::cancelPathBake(){webBakeStart=-2;webBakeCancel=true;wake.signal();}
-void VerbProcessor::clearPathBake(){{juce::ScopedLock l(dispLock);endlessStashedBakeTables.clear();}webBakeStart=-2;webBakeClear=true;wake.signal();}
+void VerbProcessor::clearPathBake(){
+    {juce::ScopedLock l(dispLock);endlessStashedBakeTables.clear();statePausedBakeTables.clear();}
+    webBakeStart=-2;webBakeClear=true;wake.signal();
+}
 void VerbProcessor::recordPathPass(bool stop) {
+    if (!stop && sceneStatesPauseBake()) return;
     std::shared_ptr<verb::Engine> engine;
     { juce::SpinLock::ScopedLockType lock(engineLock); if (bundle) engine = bundle->engine; }
     if (engine) {
@@ -3314,10 +3422,20 @@ void VerbProcessor::clearPathRecording() {
         savedRecordedPass = {};
         savedBakeTables.erase(std::remove_if(savedBakeTables.begin(), savedBakeTables.end(),
             [](const auto& table) { return table.path.recorded; }), savedBakeTables.end());
+        statePausedBakeTables.erase(std::remove_if(statePausedBakeTables.begin(), statePausedBakeTables.end(),
+            [](const auto& table) { return table.path.recorded; }), statePausedBakeTables.end());
     }
     wake.signal();
 }
 juce::var VerbProcessor::pathBakeStatus() const {juce::ScopedLock lock(webBakeLock);return webBakeStatus;}
+verb::StateTailStatus VerbProcessor::sceneStateTailStatus() const {
+    juce::ScopedLock lock(webBakeLock);
+    return webStateTailStatus;
+}
+bool VerbProcessor::sceneStatesPauseBake() const {
+    juce::ScopedLock lock(dispLock);
+    return verb::sceneHasStateOverrides(display);
+}
 void VerbProcessor::publishWebDiagnostics() {
     if (!bundle) { webTailCurrent = false; return; }
     // E9/E16 control-side descriptions. The PathMailbox remains audio-only SPSC.
@@ -3603,7 +3721,31 @@ void VerbProcessor::publishWebDiagnostics() {
     recordedYawMatch.push_back(yawMatchFor(verbp::kListener,0.,0.));
     for(size_t j=0;j<bundle->points.size();++j)
         recordedYawMatch.push_back(yawMatchFor(bundle->points[j].source,ptOff[j][0].load(),ptOff[j][1].load()));
+    const bool bakePausedForStates = bundle->engine->sceneStatesPauseBake();
+    if (bakePausedForStates) {
+        stateBakeRestoreAttempt = {};
+        bool retain;
+        uint64_t generation;
+        { juce::ScopedLock lock(dispLock); retain = statePausedBakeTables.empty(); generation = roomGen; }
+        if (retain) {
+            const auto tables = bundle->engine->bakedTablesSnapshot();
+            juce::ScopedLock lock(dispLock);
+            if (generation == roomGen && statePausedBakeTables.empty())
+                for (const auto& table : tables) if (table) statePausedBakeTables.push_back(*table);
+        }
+    }
     bundle->engine->setBakedPaths(paths,recordedYawMatch);
+    const auto restoreRevision = std::make_pair(getLoadSerial(), getRevision());
+    if (!bakePausedForStates && restoreRevision != stateBakeRestoreAttempt) {
+        std::vector<verb::BakedTable> paused;
+        uint64_t generation;
+        { juce::ScopedLock lock(dispLock); paused = statePausedBakeTables; generation = roomGen; }
+        stateBakeRestoreAttempt = restoreRevision;
+        if (!paused.empty() && bundle->engine->installBakedTables(paused)) {
+            juce::ScopedLock lock(dispLock);
+            if (generation == roomGen) statePausedBakeTables.clear();
+        }
+    }
     if(!paths.empty()){
         std::vector<verb::BakedTable> stashed;
         {juce::ScopedLock l(dispLock);stashed=endlessStashedBakeTables;}
@@ -3615,7 +3757,7 @@ void VerbProcessor::publishWebDiagnostics() {
         }
     }
     const int object = activeObjects.size() == 1 ? activeObjects.front() : -1;
-    if (motionTailEnabled()) webBakeStart = -2;
+    if (motionTailEnabled() || bakePausedForStates) webBakeStart = -2;
     if(webBakeClear.exchange(false)){webBakeTouched.fill(false);webRecordedTouched=false;bundle->engine->clearPathBake();}
     else if(webBakeCancel.exchange(false)){bundle->engine->cancelPathBake();}
     else if(isWebSceneCurrent() && !qualityDirty.load()) {
@@ -3691,7 +3833,8 @@ void VerbProcessor::publishWebDiagnostics() {
         case verb::Engine::BakeState::Outdated:bakeStateText=anyTouched?"outdated":"notBaked";reason=anyTouched?(recordedActive?"Room, quality or recorded pass changed - bake again":"Room, quality or path changed - bake again"):"";break;
         case verb::Engine::BakeState::Cancelled:bakeStateText="cancelled";reason="Cancelled";break;
         case verb::Engine::BakeState::Blocked:bakeStateText="blocked";
-            if(paths.empty())reason="Enable a path or record a pass before baking";
+            if (bake.waitReason == verb::Engine::BakeStats::sceneStatesPaused) reason="Bake paused: Scene States";
+            else if(paths.empty())reason="Enable a path or record a pass before baking";
             else if(orientConflict||riderOf[(size_t)verbp::kListener]>=0){
                 const int owner=orientConflict?conflictOwner:verbp::kListener,target=orientConflict?conflictTarget:riderOf[(size_t)verbp::kListener];
                 reason="Look at target moves independently: "+objName(owner)+" looks at "+objName(target)+"; put both paths in one Group or record a pass";
@@ -3787,7 +3930,12 @@ void VerbProcessor::publishWebDiagnostics() {
             o->setProperty("reason",previous.isEmpty()?warning:previous+"; "+warning);
         }
     }
-    {juce::ScopedLock lock(webBakeLock);webBakeStatus=juce::var(status);}
+    const auto stateTail = bundle->engine->stateTailStatus();
+    {
+        juce::ScopedLock lock(webBakeLock);
+        webBakeStatus = juce::var(status);
+        webStateTailStatus = stateTail;
+    }
     if (bakeLogDispatchMs >= 0.) {
         const auto now = juce::Time::getMillisecondCounterHiRes();
         if (bake.state == verb::Engine::BakeState::Baking) {
@@ -3993,6 +4141,7 @@ void VerbProcessor::run() {
             const auto serial=reqSerial.load();
             try {
                 if (bundle && bundle->engine->setScene(s, scale, [&]{return threadShouldExit() || reqSerial.load()!=serial || geometryEpoch.load()!=epoch || absorptionParam->load()!=scale || sizeParam->load()!=size;},size/bundle->constructionSize)) {
+                    setSceneStateSlewMs(0, s.stateAxes.empty() ? verb::kStateMinMsDefault : s.stateAxes.front().minMs);
                     engineSize=size;engineAbsorption=scale;appliedAbsorption=scale;appliedGeometryEpoch=epoch; publishWebDiagnostics();
                 } else if(bundle) geomDirty=true;
             } catch(...) {geomDirty=true;}
@@ -4109,6 +4258,7 @@ void VerbProcessor::run() {
             ec.erOrder = 1;  // coherent specular taps only for first-order reflections; the rest is the noise-like tail
             ec.ctrlInterval = 128;
             ec.tailBlock = 512;
+            ec.motionCallbackFrames = maxBlock;
             ec.tailThread = !offlineRender.load();
             ec.motionTail = motionTailEnabled();
             ec.sharedTail = points.size() > 4;  // many sources: one late-field convolver per output channel
@@ -4138,6 +4288,7 @@ void VerbProcessor::run() {
             ec.cancelled=[&,myRequest]{return threadShouldExit() || reqSerial.load()!=myRequest;};
             nb->engine = std::make_shared<verb::Engine>(es, ec);
             if(ec.cancelled())continue;
+            nb->engine->setSceneState(effectiveSceneState(0));
             // Canonical fixedPattern=true directivity state before publishing the engine,
             // matching live setSourcePattern/setSourceDirectivity without changing initial tail revision.
             for (size_t p = 0; p < points.size(); ++p) {
@@ -4229,6 +4380,7 @@ void VerbProcessor::run() {
                     && (nb->groupBus != bundle->groupBus || nb->sourceGroup != bundle->sourceGroup))
                     ++stemRoutingRevision;
                 bundle.swap(nb);
+                setSceneStateSlewMs(0, sc.stateAxes.empty() ? verb::kStateMinMsDefault : sc.stateAxes.front().minMs);
                 publishedSourceStates.swap(nextSourceStates);
                 directivitySeen = ~0ull;
                 webBakeTouched.fill(false);webRecordedTouched=false;webBakeStart=-2;webBakeCancel=false;webBakePercent=0;
@@ -4250,7 +4402,16 @@ void VerbProcessor::run() {
             // verifies every content signature against the freshly rebuilt world; a mismatch leaves notBaked.
             {
                 std::vector<verb::BakedTable> tables;
-                { juce::ScopedLock l(dispLock); if (r.gen == roomGen) tables = std::move(savedBakeTables); savedBakeTables.clear(); }
+                { juce::ScopedLock l(dispLock); if (r.gen == roomGen) tables = std::move(savedBakeTables); }
+                if (bundle->engine->sceneStatesPauseBake()) {
+                    if (tables.empty() && r.rebuild && nb) {
+                        for (const auto& table : nb->engine->bakedTablesSnapshot()) if (table) tables.push_back(*table);
+                    }
+                    if (!tables.empty()) {
+                        juce::ScopedLock lock(dispLock);
+                        if (r.gen == roomGen) statePausedBakeTables = std::move(tables);
+                    }
+                }
                 if (!tables.empty()) {
                     std::shared_ptr<verb::Engine> eng;
                     { juce::SpinLock::ScopedLockType el(engineLock); if (bundle) eng = bundle->engine; }
@@ -4745,6 +4906,16 @@ void VerbProcessor::runExport(juce::File dir, verbp::ExportIrOptions opts) {
         while(std::chrono::steady_clock::now()<poseUntil||!offline.isTailCurrent());
         auto& eng=*offline.bundle->engine;
         if(!eng.copyTailForOffline(*liveEngine))throw std::runtime_error("room topology changed during export; retry");
+        auto states = eng.stateTailStatus();
+        while (states.keyCount > 0 && !states.tailFixedInMotion) {
+            cancelled();
+            if (std::chrono::steady_clock::now() > timeout) throw std::runtime_error("offline state tail timed out");
+            eng.runWorkerStep();
+            warm.clear();
+            offline.processBlock(warm, midi);
+            states = eng.stateTailStatus();
+            if (states.phase == verb::StateTailPhase::Ready || states.phase == verb::StateTailPhase::Unavailable) break;
+        }
         const int R=eng.numReceivers();
         const int exportedChannels = std::min(R, hostCh);
         const auto output = offline.getOutputCfg();

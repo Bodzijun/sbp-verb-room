@@ -41,11 +41,12 @@ struct Model {
 
 struct Fail {
     std::string code, message, field;  // code empty = no failure; codes of common.schema.json#ErrorCode
+    std::string reasonCode;            // optional kebab-case machine reason code (e.g. C0 state-* codes)
     bool bad() const { return !code.empty(); }
 };
 
 // ---- keyed changes ----
-enum class KeyType { Surface, SurfaceList, Height, Air, Clutter, Rough, Diffraction, Source, SourceList, Output, Tail, Param, Path, AutomationRange, Modulation, MotionTail, Zones, Portals };
+enum class KeyType { Surface, SurfaceList, Height, Air, Clutter, Rough, Diffraction, Source, SourceList, Output, Tail, Param, Path, AutomationRange, Modulation, MotionTail, Zones, Portals, SceneStates };
 struct Key {
     KeyType type = KeyType::Height;
     int kind = 0;   // Surface / SurfaceList: 1 wall, 2 floor, 3 ceiling, 4 floor zone, 5 ceiling zone
@@ -74,8 +75,30 @@ struct HeightSnap { double h = 3; bool ceilingInfinite = false; };
 struct AirSnap { double tempC = 20, humidity = 50; };
 struct RoughSnap { double roughness = 0; int seed = 1; };
 struct DiffSnap { bool on = true; };
+struct StateOverrideSnap {
+    verb::StateOverrideTarget targetKind = verb::StateOverrideTarget::Group;
+    std::string targetGroup;
+    verb::Material targetMat;
+    bool hasTargetMat = false;
+    verb::Material mat;
+    bool hasMat = false;
+};
+struct StateKeySnap {
+    int index = 0;
+    double pos = 0.0;
+    std::string name;
+    std::vector<StateOverrideSnap> overrides;
+};
+struct StateAxisSnap {
+    int id = 1;
+    std::string name;
+    verb::StateInterp interp = verb::StateInterp::Linear;
+    double minMs = verb::kStateMinMsDefault;
+    std::vector<StateKeySnap> keys;
+};
+using SceneStatesSnap = std::vector<StateAxisSnap>;
 using Snap = std::variant<SurfaceSnap, std::vector<SurfaceSnap>, HeightSnap, AirSnap, verb::ClutterCfg, RoughSnap, DiffSnap, SourceCfg,
-                          std::vector<SourceCfg>, OutputCfg, TailSettings, float, MovementPath, AutomationRange, std::vector<ModulationRoute>, bool, std::vector<TriggerZone>, std::vector<verb::Portal>>;
+                          std::vector<SourceCfg>, OutputCfg, TailSettings, float, MovementPath, AutomationRange, std::vector<ModulationRoute>, bool, std::vector<TriggerZone>, std::vector<verb::Portal>, SceneStatesSnap>;
 
 struct KeyChange {
     Key key;
@@ -111,6 +134,7 @@ struct Ctx {
     const Model& start;  // the model a transaction started from (== the current model for a plain command)
     juce::var* details = nullptr;
     std::function<bool(const std::string&)> gestureOpen = {};  // R062: true while user holds a parameter knob (open host gesture)
+    bool sceneStatesEnabled = true;  // R070-C3b: false for pre-1.6 WebView clients
 };
 struct Descriptor {
     const char* op;

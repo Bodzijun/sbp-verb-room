@@ -2393,11 +2393,11 @@ static int testG8ModulationHostOutputs() {
         check(waitReady(p, 90), "G8 processor ready");
 
         const auto& params = p.getParameters();
-        check(params.size() == 283 + kMaxModHostOuts, "G8 total parameter count is 283 + 16 = 299");
+        check(params.size() == verbp::kProcessorParamCount, "G8 total processor parameter count is 283 + 16 + 4 = 303");
         check(p.apvts.getParameter("s1x") && p.apvts.getParameter("s1x")->getParameterIndex() == 0
-              && p.apvts.getParameter("makeup") && p.apvts.getParameter("makeup")->getParameterIndex() == 249
-              && p.apvts.getParameter("s1path") && p.apvts.getParameter("s1path")->getParameterIndex() == 250
-              && p.apvts.getParameter("lpath") && p.apvts.getParameter("lpath")->getParameterIndex() == 282,
+              && p.apvts.getParameter("makeup") && p.apvts.getParameter("makeup")->getParameterIndex() == verbp::kParamIndexMakeup
+              && p.apvts.getParameter("s1path") && p.apvts.getParameter("s1path")->getParameterIndex() == verbp::kParamIndexFirstPath
+              && p.apvts.getParameter("lpath") && p.apvts.getParameter("lpath")->getParameterIndex() == verbp::kParamIndexLastPath,
               "G8 keeps first 283 APVTS parameter indices completely unchanged");
 
         bool idsAndFlagsOk = true;
@@ -2406,8 +2406,8 @@ static int testG8ModulationHostOutputs() {
             const auto expectedId = VerbProcessor::modOutParamId(s);
             const auto expectedName = "Mod Out " + juce::String(s + 1);
             if (!prm
-                || prm->getParameterIndex() != 283 + s
-                || p.getParameterID(283 + s) != expectedId
+                || prm->getParameterIndex() != verbp::kModOutParamFirstIndex + s
+                || p.getParameterID(verbp::kModOutParamFirstIndex + s) != expectedId
                 || prm->getName(128) != expectedName
                 || !prm->isAutomatable()
                 || prm->getCategory() != juce::AudioProcessorParameter::genericParameter
