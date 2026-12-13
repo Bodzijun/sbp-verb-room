@@ -30,16 +30,16 @@
 
 ## Verification
 
-Windows x64 clean Release checks passed: 56/56 CTest suites (1,662 s, plus final `engine_groups` 149/149 matching R062-B 182/182 lines), 348/348 WebView tests, 9 schemas, 17 frozen fixtures, and 1,083 captured browser messages; `scene_states` 109/109, `state_bank` 42/42, `state_mix` 23/23, `state_mix_cpu` 4/4, `state_early` 22/22, `r070_c1_state_tail` 17/17, `r070_c1b_state_mix` 9/9, `r070_c2_state_early` 11/11, `r070_c3a_params` 67/67, `r070_c3b_contract` 106/106, `r070_c5b_demo_room` 26/26, `editor_commands` 737/737, `web_bridge` 371/371, `web_shell` 169/169, `motion_test` 48/48 (golden hashes matched), `ST-S4` 132/132 (5/5 hashes), `Echo` 32/32, `T0` tail hashes 7/7, and all 6 `VerbWebVst3Smoke` modes (`c3a-probe` 17/17 confirming 304 VST3 parameters and bidirectional 0.6.2 state compatibility, `web`, `classic`, `g8-host`, `wide-host`, `midi-bus` 6/6). Full `VerbPluginTest` passed 1,009/1,010 (only the known `V04e` Classic Space zone-list failure). Manual EN/UK symmetry verified (3,283 Markdown tokens). Real-host testing on macOS Universal and Linux x86_64 remains open.
+Windows x64 clean Release checks on the final module (`engine_groups` 149/149 with 182/182 lines matching R062-B, `Echo` 32/32, `T0` tail hashes 7/7, `motion_test` Motion Off bit-identical with both golden hashes, `ST-S4` 5/5 hashes, CTest 67/67 - two timing-sensitive suites passed on a quiet re-run): `scene_states` 109/109, `state_bank` 42/42, `state_mix` 23/23, `state_early` 22/22, `state_listener` 12/12, `motion_state` 26/26, Motion multi-room 124/124 with house 40/40, AmbiX keys 30/30, rotation 47/47 (pinned core) and lifetime 4/4, 357/357 WebView tests, 9 schemas, 17 frozen fixtures and 1,083 captured browser messages, and all 6 `VerbWebVst3Smoke` modes. Full `VerbPluginTest` passed 1,009/1,010 (only the known `V04e` Classic Space zone-list failure). Manual EN/UK structure verified symmetric (60 headings, 907 lines each). CI on Linux and macOS builds and packages; the AmbiX rotation timing suite is informational on shared runners. Real-host testing on macOS Universal and Linux x86_64 remains open.
 
 ## Packages
 
 Each archive has a `.sha256` companion and includes `THIRD_PARTY_DIRECTIVITY.md`, presets, and the directivity converter in `tools/`. Close the DAW before replacing the entire VST3 bundle. See `INSTALL.txt` in each archive for platform requirements.
 
-| Platform | Archive | SHA-256 |
+| Platform | Archive | Build |
 | --- | --- | --- |
-| Windows x64 | `VerbRoom-0.7.0-win64.zip` | `{{WIN_SHA256}}` |
-| macOS Universal | `VerbRoom-0.7.0-macos-universal.zip` | `{{MAC_SHA256}}` |
-| Linux x86_64 | `VerbRoom-0.7.0-linux-x86_64.tar.gz` | `{{LINUX_SHA256}}` |
+| Windows x64 | `VerbRoom-0.7.0-win64.zip` | Local Release, AVX2/FMA, static CRT (`/MT`). WebView2 or Classic. |
+| macOS Universal | `VerbRoom-0.7.0-macos-universal.zip` | CI, arm64 and x86_64. WKWebView. |
+| Linux x86_64 | `VerbRoom-0.7.0-linux-x86_64.tar.gz` | CI, Ubuntu 24.04 target. Classic. |
 
 [Downloads](https://bodzijun.github.io/sbp-verb-room/#download) · [Packaging](Packaging_en.md)

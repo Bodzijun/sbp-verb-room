@@ -30,16 +30,16 @@
 
 ## Перевірки
 
-На чистій Release-збірці Windows x64 пройшли: 56/56 наборів CTest (1 662 с, плюс фінальний `engine_groups` 149/149 зі збігом 182/182 рядків із R062-B), 348/348 вебтестів, 9 схем, 17 фікстур і 1 083 записані повідомлення браузера; `scene_states` 109/109, `state_bank` 42/42, `state_mix` 23/23, `state_mix_cpu` 4/4, `state_early` 22/22, `r070_c1_state_tail` 17/17, `r070_c1b_state_mix` 9/9, `r070_c2_state_early` 11/11, `r070_c3a_params` 67/67, `r070_c3b_contract` 106/106, `r070_c5b_demo_room` 26/26, `editor_commands` 737/737, `web_bridge` 371/371, `web_shell` 169/169, `motion_test` 48/48 (золоті хеші збіглися), `ST-S4` 132/132 (5/5 хешів), `Echo` 32/32, `T0`-хвости 7/7 та всі 6 режимів `VerbWebVst3Smoke` (`c3a-probe` 17/17 із підтвердженням 304 параметрів VST3 і двосторонньої сумісності станів із 0.6.2, `web`, `classic`, `g8-host`, `wide-host`, `midi-bus` 6/6). Повний `VerbPluginTest` пройшов 1 009/1 010 (лише відоме падіння `V04e` у списку зон Classic Space). Симетрію Manual EN/UK підтверджено (3 283 Markdown-токени). Перевірка у реальних хостах на macOS Universal і Linux x86_64 залишається відкритою.
+На чистій Release-збірці Windows x64 для фінального модуля пройшли: `engine_groups` 149/149 зі збігом 182/182 рядків із R062-B, `Echo` 32/32, хвости `T0` 7/7, `motion_test` (Motion Off побітово як раніше, обидва золоті хеші), `ST-S4` 5/5 хешів, CTest 67/67 (два тести, чутливі до часу, пройшли на тихому повторі): `scene_states` 109/109, `state_bank` 42/42, `state_mix` 23/23, `state_early` 22/22, `state_listener` 12/12, `motion_state` 26/26, Motion multi-room 124/124 із house 40/40, AmbiX keys 30/30, rotation 47/47 (закріплене ядро) і lifetime 4/4, 357/357 вебтестів, 9 схем, 17 фікстур і 1 083 записані повідомлення браузера, а також усі 6 режимів `VerbWebVst3Smoke`. Повний `VerbPluginTest` пройшов 1 009/1 010 (лише відоме падіння `V04e` у списку зон Classic Space). Структуру Manual EN/UK підтверджено симетричною (по 60 заголовків і 907 рядків). CI на Linux і macOS збирає й пакує; тест часу обертання AmbiX на спільних раннерах інформаційний. Перевірка у реальних хостах на macOS Universal і Linux x86_64 залишається відкритою.
 
 ## Пакети
 
 Кожен архів має супровідний файл `.sha256` і містить `THIRD_PARTY_DIRECTIVITY.md`, пресети та конвертер директивності в `tools/`. Перед заміною повної теки VST3 закрий DAW. Вимоги для кожної платформи наведені в `INSTALL.txt` усередині архіву.
 
-| Платформа | Архів | SHA-256 |
+| Платформа | Архів | Збірка |
 | --- | --- | --- |
-| Windows x64 | `VerbRoom-0.7.0-win64.zip` | `{{WIN_SHA256}}` |
-| macOS Universal | `VerbRoom-0.7.0-macos-universal.zip` | `{{MAC_SHA256}}` |
-| Linux x86_64 | `VerbRoom-0.7.0-linux-x86_64.tar.gz` | `{{LINUX_SHA256}}` |
+| Windows x64 | `VerbRoom-0.7.0-win64.zip` | Локальний Release, AVX2/FMA, статична CRT (`/MT`). WebView2 або Classic. |
+| macOS Universal | `VerbRoom-0.7.0-macos-universal.zip` | CI, arm64 та x86_64. WKWebView. |
+| Linux x86_64 | `VerbRoom-0.7.0-linux-x86_64.tar.gz` | CI, ціль Ubuntu 24.04. Classic. |
 
 [Завантаження](https://bodzijun.github.io/sbp-verb-room/#download) · [Пакування](Packaging_en.md)
