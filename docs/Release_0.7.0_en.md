@@ -2,6 +2,8 @@
 
 [Українською](Release_0.7.0_uk.md) · [User manual](Manual_en.md) · [0.6.2 release notes](Release_0.6.2_en.md)
 
+**Demo video:** [leaving a room through the door while a car drives past — Motion with Scene States](https://www.youtube.com/watch?v=fQD5QJAoHtw)
+
 ## What's new
 
 - **Scene States (Preview) — real-time room material transitions.** Define one state axis with up to **3** material keys (Base Key 0 plus 1–2 override keys, up to 32 group or material overrides per key, `Linear` or `Smooth` interpolation, `Min transition` `0–2000 ms`, default `50 ms`). Use it to open and close studio doors, draw or open hall curtains, flip acoustic panels, or couple adjacent rooms (≤4 engine points) without waiting for a full room rebuild during playback.
