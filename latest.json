@@ -1,9 +1,9 @@
 {
-  "version": "0.6.2",
+  "version": "0.7.0",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "Undo from any editor restores both the orientation mode and Azimuth/Yaw in one step; a held Azimuth/Yaw knob is not reset.",
-    "Fewer audio spikes when switching stem buses and routes: in-place rerouting, worst block 6–9 ms instead of 38–46 ms in our heavy-scene Windows tests.",
-    "Windows: static C runtime, so no Visual C++ Redistributable is needed. WebView2 Runtime is still required for the new interface."
+    "Scene States (Preview): move between up to 3 room material keys (doors, curtains, panels, coupled halls) during playback via host Scene State 1 or Creative modulation; Motion follows the states for a door between two rooms or a sealed room with a roof and one exit.",
+    "Edit room has a Scene States panel with Key edit mode, Audition and opaque wall curtain presets; a demo room, Studio door, is included.",
+    "Host Bypass moved from parameter index 299 to 303 (304 VST3 parameters; ParamID unchanged). Check Bypass envelopes in 0.6.x projects in hosts that bind by index, such as REAPER."
   ]
 }
