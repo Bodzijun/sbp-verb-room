@@ -92,7 +92,7 @@ jobs:
             -DVERB_BUILD_PLUGIN=ON -DVERB_AVX2=OFF "${extra[@]}"
 
       - name: Build plug-in, converter and tests
-        run: cmake --build build --target VerbPlugin_VST3 verbdir_tool VerbPluginTest rt_test tail_regression quality_test energy_test stage2_test tail_transition_test scene_states_test state_bank_test state_mix_test state_early_test state_listener_test motion_state_test motion_multiroom_test VerbR070C3bContractTest --parallel 2
+        run: cmake --build build --target VerbPlugin_VST3 verbdir_tool VerbPluginTest rt_test tail_regression quality_test energy_test stage2_test tail_transition_test scene_states_test state_bank_test state_mix_test state_early_test state_listener_test motion_state_test motion_multiroom_test VerbR070C3bContractTest tail_length_cache_test tail_chunk_test --parallel 2
 
       - name: Verify and ad-hoc sign macOS Universal bundle
         if: runner.os == 'macOS'
@@ -196,12 +196,12 @@ jobs:
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
           "${runner[@]}" ctest --test-dir build --output-on-failure -R '^fx_portal_modules(_plugin)?$'
 
-      - name: 0.6.2 orientation undo, transition and 0.7 Scene States suites (informational)
+      - name: 0.6.2 orientation undo, transition, 0.7 Scene States and 0.7.5 tail/Listener-link suites (informational)
         continue-on-error: true
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
-          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(r062_orientation_undo|r062b_transitions|r070_c3a_params|r070_c1_state_tail|r070_c1b_state_mix|r070_c2_state_early|r070_c3b_contract|r070_c5b_demo_room)$'
+          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(r062_orientation_undo|r062b_transitions|r070_c3a_params|r070_c1_state_tail|r070_c1b_state_mix|r070_c2_state_early|r070_c3b_contract|r070_c5b_demo_room|r075_tail_length_cache|r075_tail_chunks|r075_l1_listener_links)$'
 
       - name: 0.7 moving listener, Motion key tails and scene state presets
         run: |

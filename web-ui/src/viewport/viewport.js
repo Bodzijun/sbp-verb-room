@@ -1,5 +1,5 @@
 import { modKey } from '../state/platform.js';
-import { compilePath, evaluatePath, evaluateTimeMap, positionForTimeMap, endlessTransportPhase, endlessEffectiveU, evaluateAzimuthKeys, hasActiveAzimuthKeys, hasUnwrappedAzimuth, MAX_AZ_KEY_DEGREES, withTimelinePosition, pathGroupDriver, pathId, pathPositionLocked, withPathPoses, wanderEndEnvelope, isFollower, resolveFollowPath, followYawTable, placeFollowerPoint, followerCurve, followerPose, evaluateEndlessPath, pathArcPoint } from './movement-path.js';
+import { compilePath, evaluatePath, evaluateTimeMap, positionForTimeMap, endlessTransportPhase, endlessEffectiveU, evaluateAzimuthKeys, hasActiveAzimuthKeys, hasUnwrappedAzimuth, MAX_AZ_KEY_DEGREES, withTimelinePosition, pathGroupDriver, pathId, pathPositionLocked, withPathPoses, wanderEndEnvelope, isFollower, resolveFollowPath, followYawTable, placeFollowerPoint, followerCurve, followerPose, followPreviewApproximate, evaluateEndlessPath, pathArcPoint } from './movement-path.js';
 import { generatePathShapeForRoom } from './path-shapes.js';
 import { facingAngle, cursorEnergyLevel } from './t13.js';
 import { viewportState, positionId } from './effective-scene.js';
@@ -1299,10 +1299,10 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     const zTop = Math.max(0.5, Math.min(30, Number(document.scene.heightM) || 30));
     const linked = object !== target;
     const headings = linked ? followYawTable(compilePath(path), path.closed) : null;
-    const place = linked ? (p, i) => scalePoint(placeFollowerPoint(p, headings[i], path.follow.offset, zTop, document.scene).pos) : scalePoint;
+    const place = linked ? (p, i) => scalePoint(placeFollowerPoint(p, headings[i], path.follow.offset, zTop, document.scene).pos) : scalePoint;  // drag preview: path-direction heading
     const segments = projectDragPath(path, camera, width, height, place);
     if (!segments.length) return null;
-    const anchor = linked ? followerPose(document.paths, object, u, phase, zTop, document.scene).pos : pathArcPoint(path, arc);
+    const anchor = linked ? followerPose(document.paths, object, u, phase, zTop, document.scene, { values: authorStore.state.parameters.values }).pos : pathArcPoint(path, arc);
     const screenAnchor = project(scalePoint(anchor), camera, width, height);
     if (!screenAnchor.every(Number.isFinite) || (camera.view === '3d' && screenAnchor[2] <= 0)) return null;
     return { type: 'pathPosition', pointerId, path, id, descriptor, start, screenAnchor, segments,
@@ -1393,22 +1393,24 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
     const zTop=Math.max(0.5,Math.min(30,Number(authorStore.state.document.scene?.heightM)||30));
     if (!paths.some(isFollower)) {
       delete root.dataset.rigLinks;
+      delete root.dataset.rigApprox;
       return;
     }
     const vals=withPathPoses(timelineState()).parameters.values;
     const status = detachedTimeline() ? null : authorStore.telemetry?.['status.load'];
     const livePositions = new Map((status?.rigPoses || []).map(({source, xyz}) => [source, xyz]));
     const transport = detachedTimeline() ? null : status?.transport ?? authorStore.state.load?.transport;
-    const storedPosition = source => ['x', 'y', 'z'].map(axis => vals[`s${source + 1}${axis}`] ?? 0);
-    const rig=[];
+    const storedPosition = source => ['x', 'y', 'z'].map(axis => vals[`${source === 32 ? 'l' : `s${source + 1}`}${axis}`] ?? 0);
+    const rawValues = authorStore.state.parameters.values;
+    const rig=[];let approxNote=false;
     paths.forEach((p,o)=>{
       if(o>=ns||!isFollower(p))return;
       const t=p.follow.target;
-      if(t<0||t>=ns||p.enabled===false||!paths[t]?.enabled)return;
+      if(t<0||(t!==32&&t>=ns)||p.enabled===false||!paths[t]?.enabled)return;
       const focus=activeObj===o||activeObj===t;
       if(!showPaths&&!focus)return;
       const col=sourceMarkerColour(authorStore.state.document.sources?.[o],roles);
-      const curve=followerCurve(paths,o,96,zTop);
+      const curve=followerCurve(paths,o,96,zTop,{values:rawValues});
       ctx.save();
       if(curve.length>=2){
         const sp=curve.map(q=>project(q.map(x=>x*f),camera,width,height));
@@ -1424,7 +1426,7 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         const u = vals[pathId(pathGroupDriver(paths, t))] ?? 0;
         const phase = endlessTransportPhase(transport.samplePos, transport.sampleRate ?? 48000, targetPath.endlessPeriodS ?? 8);
         targetPosition = evaluateEndlessPath(targetPath, u, phase);
-        followerPosition = followerPose(paths, o, u, phase, zTop, authorStore.state.document.scene)?.pos ?? followerPosition;
+        followerPosition = followerPose(paths, o, u, phase, zTop, authorStore.state.document.scene, { values: rawValues })?.pos ?? followerPosition;
       }
       const a=project(targetPosition.map(coord => coord*f),camera,width,height);
       const b=project(followerPosition.map(coord => coord*f),camera,width,height);
@@ -1441,10 +1443,16 @@ export function createViewport(authorStore, bridge, {preview=false,draftProvider
         ctx.beginPath();ctx.moveTo(mx,my-4);ctx.lineTo(mx+4,my);ctx.lineTo(mx,my+4);ctx.lineTo(mx-4,my);ctx.closePath();ctx.fill();ctx.stroke();
       }
       ctx.restore();
+      if(!livePositions.has(o)&&followPreviewApproximate(paths,o,{values:rawValues}))approxNote=true;
       rig.push({follower:o,target:t,curve:curve.length,link:visible?[Math.round(a[0]),Math.round(a[1]),Math.round(b[0]),Math.round(b[1])]:null});
     });
     if(rig.length)root.dataset.rigLinks=JSON.stringify(rig);
     else delete root.dataset.rigLinks;
+    if(approxNote){
+      root.dataset.rigApprox='1';
+      ctx.save();ctx.font='11px Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif';ctx.globalAlpha=0.6;ctx.fillStyle=roles.text||roles.foreground||'#9fb5ac';ctx.textAlign='right';
+      ctx.fillText('preview approximates listener view',width-10,height-10);ctx.restore();
+    }else delete root.dataset.rigApprox;
   }
   function drawMovementPaths(roles) {
     pathHits=[]; pathSegHits=[]; draftNodeHits=[];

@@ -433,32 +433,8 @@ static_assert(std::atomic<StateEarlyBank*>::is_always_lock_free, "Early state pu
 
 // Length probes deliberately use the authored geometry at EVERY scale. This retains
 // the legacy unity probe and avoids a discontinuity from expanding clutter only at !=1.
-// Cache only completed probes; cancellation never commits a partial estimate.
-static bool tailSecondsCache(bool computeIfMiss, Scene s, int order, double absorption, const std::function<bool()>& cancelled, double& outLen, const TailExecution& execution = {}) {
-    if(cancelled && cancelled())throw std::runtime_error("Scene superseded");
-    absorption=clampTo(absorption,.3,3.,1.);
-    for(auto& m:s.mats)for(int b=0;b<NB;++b)m.alpha[b]=std::clamp(m.alpha[b]*absorption,0.,std::max(0.,1.-m.tau[b]));
-    Scene keyScene=s;if(keyScene.sources.size()>1)keyScene.sources.resize(1);
-    keyScene.portals.clear();  // echo portals never change the traced length
-    std::ostringstream exact;exact.precision(17);if(!keyScene.sources.empty())exact<<keyScene.sources[0].patternHf;for(const auto&r:keyScene.receivers)exact<<' '<<r.patternHf<<':'<<r.shIndex;
-    const auto key=std::to_string(order)+serializeScene(keyScene,17)+exact.str();
-    static std::mutex mx;static std::map<std::string,double> cache;
-    {std::lock_guard<std::mutex> lock(mx);auto it=cache.find(key);if(it!=cache.end()){outLen=it->second;return true;}}
-    if(!computeIfMiss)return false;
-    const double length=effectiveTailSeconds(s,order,cancelled,execution);
-    {std::lock_guard<std::mutex> lock(mx);if(cache.size()>=64)cache.erase(cache.begin());cache[key]=length;}
-    outLen=length;
-    return true;
-}
-
 static double cachedTailSeconds(Scene s, int order, double absorption, const std::function<bool()>& cancelled, const TailExecution& execution = {}) {
-    double length = s.length;
-    tailSecondsCache(true, std::move(s), order, absorption, cancelled, length, execution);
-    return length;
-}
-
-static bool tryCachedTailSeconds(Scene s, int order, double absorption, double& outLen) {
-    return tailSecondsCache(false, std::move(s), order, absorption, {}, outLen);
+    return *cachedEffectiveTailSeconds(std::move(s), order, absorption, true, cancelled, execution);
 }
 
 struct Engine::Impl {
@@ -1686,12 +1662,10 @@ struct Engine::Impl {
         return cachedTailSeconds(buildLengthProbe(world,listener,receivers,effSrcs),cfg.erOrder,world.tailAbsorption,cancel,tailExecution(cancel));
     }
     double jumpTailLength(const World& world,const double* listener,const std::vector<Transducer>& receivers,bool& cacheHit,const std::vector<std::array<double, 4>>* effSrcs = nullptr) {
-        double cached = world.sc.length;
-        if (tryCachedTailSeconds(buildLengthProbe(world, listener, receivers, effSrcs), cfg.erOrder, world.tailAbsorption, cached)) {
-            cacheHit = true;
-            return cached;
-        }
-        cacheHit = false;
+        const auto cached = cachedEffectiveTailSeconds(buildLengthProbe(world, listener, receivers, effSrcs),
+            cfg.erOrder, world.tailAbsorption, false);
+        cacheHit = cached.has_value();
+        if (cached) return *cached;
         return std::min(std::max(std::max(world.sc.length, roomTailLength.load(std::memory_order_relaxed)), 0.2), 20.0);
     }
     void publishTailLength(const std::shared_ptr<World>& old,double length) {
@@ -1826,19 +1800,30 @@ struct Engine::Impl {
             sparse = cachedSparse;
         } else {
             // Retain raw moments in the cache; assess confidence only after pooling.
-            auto traceSource = [&](int s, int count) {
-                Transducer st = photo ? photo->sources[(size_t)s] : currentSource(s);
-                st.pos = {poses[(size_t)s][0], poses[(size_t)s][1], poses[(size_t)s][2]};
-                st.azimuthDeg = poses[(size_t)s][3];
-                if (!photo) st.pattern = workerPattern(s);
-                hist[(size_t)s] = traceTail(scn, st, rc, cfg.erOrder, count, scn.seed + 131 * s, false, cancelled, S==1?execution:TailExecution{});
-                hRays[(size_t)s] = count;
-                if (useCopies) return;
-                srcs[(size_t)s]->lastPattern = st.pattern;
-                for (int i = 0; i < 4; ++i) srcs[(size_t)s]->lastPose[i] = poses[(size_t)s][(size_t)i];
+            auto traceSources = [&](const std::vector<int>& ids, int count) {
+                std::vector<TailTraceSource> requests;
+                requests.reserve(ids.size());
+                for (int id : ids) {
+                    const auto s = static_cast<size_t>(id);
+                    Transducer st = photo ? photo->sources[s] : currentSource(id);
+                    st.pos = {poses[s][0], poses[s][1], poses[s][2]};
+                    st.azimuthDeg = poses[s][3];
+                    if (!photo) st.pattern = workerPattern(id);
+                    requests.push_back({std::move(st), scn.seed + 131 * id});
+                }
+                auto traced = traceTailBatch(scn, requests, rc, cfg.erOrder, count, execution);
+                for (size_t i = 0; i < ids.size(); ++i) {
+                    const auto s = static_cast<size_t>(ids[i]);
+                    hist[s] = std::move(traced[i]);
+                    hRays[s] = count;
+                    if (!useCopies) {
+                        srcs[s]->lastPattern = requests[i].source.pattern;
+                        for (int p = 0; p < 4; ++p) srcs[s]->lastPose[p] = poses[s][p];
+                    }
+                }
             };
             if(durationChanged){dirty.clear();for(int s=0;s<S;++s)dirty.push_back(s);}
-            rebuildFor(dirty.size(),[&](size_t i){traceSource(dirty[i],rays);},maxWidth);
+            traceSources(dirty, rays);
             const size_t nBins = hist[0].nBins;
             int targetRays = rays;
             for (;;) {
@@ -1868,7 +1853,7 @@ struct Engine::Impl {
                     if (useCopies && std::find(dirty.begin(), dirty.end(), s) == dirty.end()) dirty.push_back(s);
                     refine.push_back(s);
                 }
-                rebuildFor(refine.size(),[&](size_t i){traceSource(refine[i],targetRays);},maxWidth);
+                traceSources(refine, targetRays);
             }
             for (int count : hRays) usedRays += count;
             if (!useCopies) {

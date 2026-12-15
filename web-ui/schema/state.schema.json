@@ -1614,14 +1614,16 @@
     },
     "PathFollow": {
       "type": "object",
-      "description": "V04d: this source follows another source's path (rig). The own points are empty; Position / Laps / Endless / LFO come from the target.",
+      "description": "This source follows another source's path or the Listener (32). Its points are empty; Position, Laps, Endless and LFO come from the target.",
       "properties": {
-        "target": { "type": "integer", "minimum": 0, "maximum": 31 },
+        "target": { "type": "integer", "minimum": 0, "maximum": 32 },
         "offset": { "type": "array", "items": { "type": "number", "minimum": -50, "maximum": 50 }, "minItems": 3, "maxItems": 3 },
         "followWander": { "type": "boolean" },
-        "frame": { "const": "path" }
+        "frame": { "enum": ["path", "listener"], "default": "path" }
       },
-      "required": ["target", "offset", "followWander", "frame"],
+      "required": ["target", "offset", "followWander"],
+      "if": { "required": ["frame"], "properties": { "frame": { "const": "listener" } } },
+      "then": { "properties": { "target": { "const": 32 } } },
       "additionalProperties": false
     },
     "PathWander": {

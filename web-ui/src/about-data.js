@@ -12,15 +12,13 @@ export const PLUGIN_INFO = {
   license: 'AGPLv3 \u00b7 Built with JUCE',
 };
 
-export const WHATS_NEW_VERSION = '0.7.0';
+export const WHATS_NEW_VERSION = '0.7.5';
 
 export const WHATS_NEW = [
-  'Scene States (Preview): morph or switch up to 3 room material states with Scene State 1 (main-window slider synced with Edit room, live 3D/Plan surface feedback and badges, smooth tail blending with 100 ms collapse to 1x CPU, and Group/Material overrides).',
-  'Built-in Studio door (Scene States, Preview) demo room, plus Open aperture and opaque wall curtain presets ready to audition out of the box.',
-  'Automatable Scene State 1–4 (st1–st4) host parameters work in both Physical and Creative modes (VST3 Bypass moves to index 303).',
-  'New global Creative modulation target Scene state Δ lets movement, Path LFO, or trigger zones drive Scene State 1.',
-  'Material overrides pause Bake (Bake paused: Scene States) while preserving existing baked tables until overrides are removed.',
-  'Preview visibility: the toolbar buttons are grouped into Navigation, Helpers and Objects menus, and you can now also hide the grid, scale bar, names, orientation marks, Scene State labels and more (display only; selected items always stay visible).',
+  'Link to path can now follow the Listener: pick Listener as the target and a source (footsteps, breathing) walks along the Listener\u2019s path with its own Forward / Left / Up offset.',
+  'New Listener view option: Forward follows where the Listener looks (its Yaw), not only the direction of travel; the default is still the path direction.',
+  'Faster late-tail tracing, up to 1.7\u00d7 on the trace in our tests, so rebuilds after edits finish sooner. The sound is unchanged.',
+  'The Manual has a new section, Performance on slower CPUs, on avoiding crackle with large scenes.',
 ];
 
 export const TIPS = [
@@ -29,6 +27,7 @@ export const TIPS = [
   'Finish room geometry and path edits before Bake path: a later change to the room or path makes the bake outdated.',
   'If the motion comes from host automation, press Capture DAW pass for Bake, play it once, press Stop, then Bake path.',
   'Open Edit room \u2192 Scene for room-wide surface materials, damping, and automation range settings.',
+  'On a slower CPU, if a track crackles while it is armed or its MIDI editor is open, allow Anticipative FX, do not arm it and use a 512\u20131,024-sample buffer (see Performance on slower CPUs in the Manual).',
   'See the Manual link below for ray-tracing order, surround routing, and parameter details.',
 ];
 

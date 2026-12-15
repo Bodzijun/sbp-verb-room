@@ -6,7 +6,7 @@ import { computeZoneOccupancy } from '../state/trigger-zones.js';
 import { makeSyntheticEnergy } from '../viewport/energy-layer.js';
 import { mockClutterEvent, mockClutterSignature } from './mock-clutter.js';
 import { BAKE_PAUSED_REASON, STATE_CATALOG_PRESETS, evaluateStateAxis, sceneHasStateOverrides } from '../state/scene-states.js';
-export const FIXTURES = ['default-physical', 'legacy-creative', 'small-room', 'large-hall', 'energy-result', 'error-resync', 'zones-creative', 'zones-midi-creative', 'spatial-routing', 'direct-occlusion', 'portal-out-targets', 'directivity-amount', 'rig-walk', 'scene-states'];
+export const FIXTURES = ['default-physical', 'legacy-creative', 'small-room', 'large-hall', 'energy-result', 'error-resync', 'zones-creative', 'zones-midi-creative', 'spatial-routing', 'direct-occlusion', 'portal-out-targets', 'directivity-amount', 'rig-walk', 'scene-states', 'listener-follow'];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const SOURCES_LAYOUT_KEY = 'verbroom.sourcesLayout';
 export async function createMockBridge(options = {}) {
@@ -227,7 +227,7 @@ export async function createMockBridge(options = {}) {
   let mockUpdate = null;
   let slotA = null, slotB = null, activeSlot = 'A';
   function buildMockUpdateEvent(override) {
-    const currentVersion = String(state?.capabilities?.pluginVersion || '0.7.0');
+    const currentVersion = String(state?.capabilities?.pluginVersion || '0.7.5');
     if (!override) {
       return {
         event: 'status.update',
@@ -264,7 +264,12 @@ export async function createMockBridge(options = {}) {
     state.capabilities.features = state.capabilities.features || {};
     state.capabilities.features['colours.source'] = { available: true, status: 'available' };
     state.capabilities.features['tail.motion'] = { available: true, status: 'available' };
-    state.capabilities.contractMinor = Math.min(6, clientContractMinor);
+    if (clientContractMinor < 7) {  // 1.6 profile hides Listener links: the source stays a static source
+      (state.document.paths || []).forEach((p, o) => { if (p?.follow?.target === 32) state.document.paths[o] = { points: [], enabled: true, closed: false, smooth: false, orient: !!p.orient, laps: 1 }; });
+      delete state.capabilities.features['path.followListener'];
+    }
+    state.capabilities.contractMinor = Math.min(7, clientContractMinor);
+    if (clientContractMinor >= 7) state.capabilities.features['path.followListener'] ??= { available: true, status: 'available', note: 'Contract 1.7: sources follow the Listener path (frame path | listener), path.unlinkAll' };
     state.capabilities.features['portals.modules'] ??= { available: true, status: 'available', note: 'Preview: FX portal modules Echo and Dispersion, contract 1.4' };
     state.capabilities.features['orientation.resetAzimuth'] ??= { available: true, status: 'available', note: 'Preview: path.setFlags resetAzimuth is one undo step with the Azimuth / Yaw parameter, contract 1.5' };
     if (clientContractMinor >= 6) {
@@ -390,7 +395,7 @@ export async function createMockBridge(options = {}) {
       else await delay(0);
       if (gen !== generation) return null;
       if (message.kind === 'hello') {
-        const wantMinor = Number.isInteger(message.payload?.contractMinor) ? Math.max(0, Math.min(6, message.payload.contractMinor)) : 6;
+        const wantMinor = Number.isInteger(message.payload?.contractMinor) ? Math.max(0, Math.min(7, message.payload.contractMinor)) : 6;
         const minorChanged = wantMinor !== clientContractMinor;
         clientContractMinor = wantMinor;
         if (!state || minorChanged) fresh(selected);
@@ -701,6 +706,9 @@ export async function createMockBridge(options = {}) {
             next.document.paths[edit.pathObject] = clone(edit.pathAfter);
             Object.assign(next.parameters.values, edit.paramsAfter);
             updateEffective(next);
+          } else if (edit.rig) {  // R075-L2: Link to path steps (link / setFollow / unlink / unlinkAll / clear) redo as one document step
+            history.push({ rig: true, transactionDocument: clone(state.document), transactionParams: clone(state.parameters.values), undoLabel: edit.undoLabel });
+            next.document = edit.transactionDocument; next.parameters.values = edit.transactionParams; syncDescriptorsWithRange(next);
           } else if ('motionBefore' in edit) {
             history.push({ motionBefore: !!state.document.motionTail, undoLabel: edit.undoLabel });
             applyMutation(next, { op: 'tail.setMotion', enabled: edit.motionBefore });
@@ -752,7 +760,7 @@ export async function createMockBridge(options = {}) {
             change(next, message.requestId);
             result = ack();
           }
-          else { const next = clone(state); const previous=history.pop(); if(!previous.paramsBefore) redo.length = 0; if('makeupBefore' in previous) next.parameters.values.makeup=previous.makeupBefore; else if('pathObject' in previous) {if(previous.paramsBefore){ /* R062: orientation step = path flags + Azimuth / Yaw, undone and redone together */ redo.push(previous); Object.assign(next.parameters.values, previous.paramsBefore); updateEffective(next);} next.document.paths[previous.pathObject]=clone(previous.pathBefore);} else if(previous.transactionDocument) { next.document=previous.transactionDocument; if(previous.transactionParams) next.parameters.values=previous.transactionParams; syncDescriptorsWithRange(next); } else next.document.scene=previous; change(next, message.requestId); event({ event: 'resync.required', reason: 'undo', currentRevision: state.revision }); snapshot(); scheduleTail(35); result = ack(); }
+          else { const next = clone(state); const previous=history.pop(); if(!previous.paramsBefore) redo.length = 0; if('makeupBefore' in previous) next.parameters.values.makeup=previous.makeupBefore; else if('pathObject' in previous) {if(previous.paramsBefore){ /* R062: orientation step = path flags + Azimuth / Yaw, undone and redone together */ redo.push(previous); Object.assign(next.parameters.values, previous.paramsBefore); updateEffective(next);} next.document.paths[previous.pathObject]=clone(previous.pathBefore);} else if(previous.transactionDocument) { if(previous.rig)redo.push({rig:true,transactionDocument:clone(state.document),transactionParams:clone(state.parameters.values),undoLabel:previous.undoLabel}); next.document=previous.transactionDocument; if(previous.transactionParams) next.parameters.values=previous.transactionParams; syncDescriptorsWithRange(next); } else next.document.scene=previous; change(next, message.requestId); event({ event: 'resync.required', reason: 'undo', currentRevision: state.revision }); snapshot(); scheduleTail(35); result = ack(); }
         } else {
           if (message.transactionId && tx?.id !== message.transactionId) reject('invalid', 'Unknown transaction');
           const next = clone(state), materials = [
@@ -813,8 +821,8 @@ export async function createMockBridge(options = {}) {
               });
             }
             if (!tx && op === 'tail.setMotion') history.push({ motionBefore: !!state.document.motionTail, undoLabel: 'Toggle Motion' });
-            const rigOp=op==='path.link'||op==='path.setFollow'||op==='path.unlink'||(op==='path.clear'&&(state.document.paths||[]).some((q,i)=>i!==p.object&&q?.follow?.target===p.object));  // V04d: several paths change -> one document undo step
-            if(!tx&&rigOp)history.push({transactionDocument:clone(state.document),transactionParams:clone(state.parameters.values),undoLabel:op==='path.link'?(Array.isArray(p.objects)&&p.objects.length>1?`Link ${p.objects.length} sources to path`:'Link to path'):op==='path.setFollow'?('offset'in p?'Edit link offset':'target'in p?'Change link target':'Follow wander'):op==='path.unlink'?'Unlink path':'Clear path'});
+            const rigOp=op==='path.link'||op==='path.setFollow'||op==='path.unlink'||op==='path.unlinkAll'||(op==='path.clear'&&(state.document.paths||[]).some((q,i)=>i!==p.object&&q?.follow?.target===p.object));  // V04d: several paths change -> one document undo step
+            if(!tx&&rigOp)history.push({rig:true,transactionDocument:clone(state.document),transactionParams:clone(state.parameters.values),undoLabel:op==='path.link'?(Array.isArray(p.objects)&&p.objects.length>1?`Link ${p.objects.length} sources to path`:'Link to path'):op==='path.setFollow'?('offset'in p?'Edit link offset':'frame'in p?'Change link frame':'target'in p?'Change link target':'Follow wander'):op==='path.unlink'?'Unlink path':op==='path.unlinkAll'?'Unlink all':'Clear path'});
             else if(!tx&&op.startsWith('path.'))history.push({pathObject:p.object,pathBefore:clone(state.document.paths?.[p.object]||{points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1}), ...(op === 'path.setPointTiming' ? { timingEdit: true, undoLabel: 'Set point timing' } : {}), ...(op === 'path.setFlags' && p.resetAzimuth === true ? { pathAfter: clone(next.document.paths?.[p.object]), paramsBefore: { [p.object === 32 ? 'laz' : `s${p.object + 1}az`]: state.parameters.values[p.object === 32 ? 'laz' : `s${p.object + 1}az`] }, paramsAfter: { [p.object === 32 ? 'laz' : `s${p.object + 1}az`]: next.parameters.values[p.object === 32 ? 'laz' : `s${p.object + 1}az`] }, undoLabel: 'Orientation' } : {})});
             if (!tx && op === 'output.autoMakeup') history.push({makeupBefore:state.parameters.values.makeup});
             if (!tx && op === 'output.set') {

@@ -200,7 +200,7 @@ export function sourceParts(ctx, index, opts = {}) {
   if (!source) return null;
   const collapsible = !!opts.collapsible;
   const p = store.state.document.paths?.[index];
-  const pathHint = isFollower(p) ? `Linked to ${state.document.sources?.[p.follow.target]?.name || `Source ${p.follow.target + 1}`}` : (p?.points?.length ?? 0) >= 2 ? `Length ${compilePath(p).length.toFixed(2)} m · ${p.points.length} pts` : '';
+  const pathHint = isFollower(p) ? (p.follow.target === 32 ? 'Following: Listener' : `Linked to ${state.document.sources?.[p.follow.target]?.name || `Source ${p.follow.target + 1}`}`) : (p?.points?.length ?? 0) >= 2 ? `Length ${compilePath(p).length.toFixed(2)} m · ${p.points.length} pts` : '';
   const config = patch => store.command({ op: 'source.setConfig', index, ...patch }), prefix = `s${index + 1}`;
   const name = element('input', { type: 'text', value: source.name, maxLength: state.limits.maxNameLength, 'aria-label': 'Source name', 'data-focus-key': 'source-name', onchange: e => config({ name: e.target.value }) });
   const ms = element('div', { className: 'ms-row', title: 'Mute beats Solo' }, [parameterSwitch(ctx, `${prefix}mute`, 'M', 'mute', `Source ${index + 1} mute`), parameterSwitch(ctx, `${prefix}solo`, 'S', 'solo', `Source ${index + 1} solo`)]);

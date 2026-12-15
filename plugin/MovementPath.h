@@ -269,16 +269,17 @@ struct PathWander {
 // degenerate segments), left = horizontal perpendicular, up = world Z. Absent (target < 0) = ordinary path.
 inline constexpr double kMaxFollowOffsetM = 50.0;
 struct PathFollow {
-    int target = -1;                    // source index 0..kOrientMaxObject-1; -1 = not linked
+    int target = -1;                    // source index or kOrientMaxObject (Listener); -1 = not linked
     PathPoint offset{0.0, 0.0, 0.0};    // forward, left, up (m)
     bool followWander = true;           // false: ignore the target's Path wander displacement
+    bool listenerFrame = false;         // rotate the offset by the Listener's resolved yaw
     bool active() const noexcept { return target >= 0; }
     bool operator==(const PathFollow& b) const noexcept {
-        return target == b.target && offset == b.offset && followWander == b.followWander;
+        return target == b.target && offset == b.offset && followWander == b.followWander && listenerFrame == b.listenerFrame;
     }
 };
 inline bool validPathFollow(const PathFollow& f) noexcept {
-    if (f.target < -1 || f.target >= kOrientMaxObject) return false;
+    if (f.target < -1 || f.target > kOrientMaxObject || (f.listenerFrame && f.target != kOrientMaxObject)) return false;
     for (double v : f.offset) if (!std::isfinite(v) || std::abs(v) > kMaxFollowOffsetM) return false;
     return true;
 }
@@ -476,7 +477,7 @@ inline MovementPath resolveFollowerPath(const MovementPath& f, const MovementPat
     r.orient = f.orient; r.lookAt = f.lookAt; r.lookPoint = f.lookPoint; r.lookTarget = f.lookTarget; r.lookPos = f.lookPos;
     r.orientOffset = f.orientOffset;
     r.azKeys = f.azKeys;
-    if (!target || f.follow.target == self || target->follow.active() || !target->enabled || target->points.size() < 2) {
+    if (!target || self == kOrientMaxObject || f.follow.target == self || target->follow.active() || !target->enabled || target->points.size() < 2) {
         r.enabled = false;
         return r;
     }
@@ -560,12 +561,14 @@ struct CompiledPath {
     // V04d follower (built from resolveFollowerPath): target index, offset and the held horizontal heading per polyline segment.
     int followTarget = -1;
     PathPoint followOffset{0.0, 0.0, 0.0};
+    bool followListenerFrame = false;
     std::vector<double> followYawTab;
     bool azUnwrapped = false;
     bool hasAzimuthKeys() const noexcept { return !azKeys.empty(); }
     void build(const MovementPath& p) {
         points.clear(); lengths.clear(); timeKeys.clear(); azKeys.clear(); lfo = p.lfo; wander = p.wander;
         followTarget = p.follow.active() ? p.follow.target : -1; followOffset = p.follow.offset; followYawTab.clear();
+        followListenerFrame = p.follow.listenerFrame;
         enabled=p.enabled && p.points.size()>=2;orient=p.orient;closed=p.closed;lookAt=p.lookAt;lookPoint=p.lookPoint;lookTarget=p.lookTarget;lookPos=p.lookPos;orientOffset=p.orientOffset;laps=std::clamp(p.laps,1,64);group=p.group;
         endless = p.closed && p.endless;
         endlessPeriodS = std::clamp(std::isfinite(p.endlessPeriodS) ? p.endlessPeriodS : kDefaultEndlessPeriodS, kMinEndlessPeriodS, kMaxEndlessPeriodS);
@@ -845,18 +848,24 @@ template <class P> inline bool lookTargetXY(const P& path, int self, int numSour
 // Resolves the azimuth (cur[o][3]) of every object from current positions. cur[o] = {x,y,z,manual azimuth}; tangent/active describe the
 // object's own path (active = enabled path with >= 2 points, tangent = its heading). pathAt(o) -> orientation fields of object o.
 // Pure function of the positions: a table baked from the same function stays valid.
-template <class PathAt> inline void applyOrientation(int numSources, double (*cur)[4], const double* tangent, const bool* active, PathAt&& pathAt) noexcept {
+template <class P> inline double objectAzimuth(const P& p, int o, int numSources, const double (*cur)[4],
+                                              double tangent, bool active, bool useLookTarget = true) noexcept {
+    const OrientMode mode = orientModeOf(p);
+    if (mode == OrientMode::AlongPath && active)
+        return orientedAzimuth(mode, cur[o][3], tangent, false, 0.0, p.orientOffset);
+    if (mode == OrientMode::LookAt && useLookTarget) {
+        double tx = 0, ty = 0, look = 0;
+        const bool ok = lookTargetXY(p, o, numSources, cur, tx, ty) && lookAtYaw(cur[o][0], cur[o][1], tx, ty, look);
+        return orientedAzimuth(mode, cur[o][3], 0.0, ok, look, p.orientOffset);
+    }
+    return cur[o][3];
+}
+template <class PathAt> inline void applyOrientation(int numSources, double (*cur)[4], const double* tangent, const bool* active,
+                                                    PathAt&& pathAt, bool listenerResolved = false) noexcept {
     for (int o = 0; o <= kOrientMaxObject; ++o) {
         if (o >= numSources && o != kOrientMaxObject) continue;
-        const auto& p = pathAt(o);
-        const OrientMode mode = orientModeOf(p);
-        if (mode == OrientMode::AlongPath) {
-            if (active[o]) cur[o][3] = orientedAzimuth(mode, cur[o][3], tangent[o], false, 0.0, p.orientOffset);
-        } else if (mode == OrientMode::LookAt) {
-            double tx = 0, ty = 0, look = 0;
-            const bool ok = lookTargetXY(p, o, numSources, cur, tx, ty) && lookAtYaw(cur[o][0], cur[o][1], tx, ty, look);
-            cur[o][3] = orientedAzimuth(mode, cur[o][3], 0.0, ok, look, p.orientOffset);
-        }
+        if (o == kOrientMaxObject && listenerResolved) continue;
+        cur[o][3] = objectAzimuth(pathAt(o), o, numSources, cur, tangent[o], active[o]);
     }
 }
 // SPSC triple mailbox. Producer owns back, consumer owns front; only middle is exchanged.
@@ -872,7 +881,8 @@ public:
 // ---- V04d: follower pose (pure) and Unlink conversion ----
 // Drawn pose of a follower at Position u (no wander, no room walls): target pose + offset in the path frame, z clamped
 // to 0..zTop. `c` is the follower's compiled (resolved) path. transportPhase is used when the target is Endless.
-inline PathPoint followerPoseAt(const CompiledPath& c, double u, double transportPhase, double zTop, double* yawOut = nullptr) noexcept {
+inline PathPoint followerPoseAt(const CompiledPath& c, double u, double transportPhase, double zTop,
+                               double* yawOut = nullptr, double listenerYaw = 0.0) noexcept {
     if (c.points.size() < 2) return {};
     double frac = 0.0;
     PathPoint q;
@@ -881,14 +891,15 @@ inline PathPoint followerPoseAt(const CompiledPath& c, double u, double transpor
     const double yaw = c.followYawAtSingleLap(frac);
     if (yawOut) *yawOut = yaw;
     double dx = 0, dy = 0, dz = 0;
-    followOffsetDelta(yaw, c.followOffset, dx, dy, dz);
+    followOffsetDelta(c.followListenerFrame ? listenerYaw : yaw, c.followOffset, dx, dy, dz);
     return {q[0] + dx, q[1] + dy, std::clamp(std::clamp(q[2], 0.0, zTop) + dz, 0.0, zTop)};
 }
 // Unlink: the follower becomes an ordinary path = its offset curve over one lap of the target's drawn geometry,
 // sampled uniformly in the target's arc fraction (samples points, smooth). Laps / Endless / period / window / LFO
 // (and wander when followWander) are copied from the target; per-point key times and easings are not (the points
 // differ); orientation, enable and azimuth keys stay the follower's own.
-inline MovementPath followerToOwnPath(const MovementPath& f, const MovementPath& t, double zTop, int samples = 64) {
+inline MovementPath followerToOwnPath(const MovementPath& f, const MovementPath& t, double zTop, int samples = 64,
+                                      double listenerManual = 0.0, std::optional<PathPoint> listenerLook = {}) {
     MovementPath out;
     out.enabled = f.enabled;
     out.orient = f.orient; out.lookAt = f.lookAt; out.lookPoint = f.lookPoint; out.lookTarget = f.lookTarget; out.lookPos = f.lookPos;
@@ -897,11 +908,21 @@ inline MovementPath followerToOwnPath(const MovementPath& f, const MovementPath&
     c.build(resolveFollowerPath(f, &t));
     if (c.points.size() < 2) return out;
     const int n = std::clamp(samples, 2, 64);
+    CompiledPath listener;
+    if (c.followListenerFrame) listener.build(t);
     for (int k = 0; k < n; ++k) {
         const double sfrac = t.closed ? (double)k / (double)n : (double)k / (double)(n - 1);
-        const auto q = c.evaluateSingleLapArcFraction(sfrac);
+        double tangent = 0.0;
+        const auto q = c.evaluateSingleLapArcFraction(sfrac, c.followListenerFrame ? &tangent : nullptr);
+        double heading = c.followYawAtSingleLap(sfrac);
+        if (c.followListenerFrame) {
+            double bearing = 0.0;
+            const bool lookValid = listenerLook && lookAtYaw(q[0], q[1], (*listenerLook)[0], (*listenerLook)[1], bearing);
+            heading = orientedAzimuth(orientModeOf(t), listener.evaluateAzimuth(sfrac, listenerManual),
+                                       tangent, lookValid, bearing, t.orientOffset);
+        }
         double dx = 0, dy = 0, dz = 0;
-        followOffsetDelta(c.followYawAtSingleLap(sfrac), c.followOffset, dx, dy, dz);
+        followOffsetDelta(heading, c.followOffset, dx, dy, dz);
         out.points.push_back({std::clamp(q[0] + dx, -200.0, 200.0), std::clamp(q[1] + dy, -200.0, 200.0),
                               std::clamp(std::clamp(q[2], 0.0, zTop) + dz, 0.0, std::min(30.0, zTop))});
     }

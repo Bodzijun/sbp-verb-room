@@ -3,6 +3,7 @@
 #include <array>
 #include <vector>
 #include <functional>
+#include <optional>
 
 #include "scene.hpp"
 
@@ -37,6 +38,14 @@ struct TailHist {
 // minDetectRadius > 0 raises the receiver detection sphere to at least that radius (P3 bake-only override;
 // 0 keeps the production radius, bit-identical).
 TailHist traceTail(const Scene& sc, const Transducer& src, const std::vector<Transducer>& rcv, int order, int rays, int seed, bool finalize = true, const std::function<bool()>& cancelled = {}, const TailExecution& execution = {}, double minDetectRadius = 0.);
+
+struct TailTraceSource {
+    Transducer source;
+    int seed;
+};
+// Shared-tail rebuild coordinator. Results stay in input order and retain raw moments.
+std::vector<TailHist> traceTailBatch(const Scene&, const std::vector<TailTraceSource>&,
+    const std::vector<Transducer>&, int order, int rays, const TailExecution&);
 // Motion worker only. Accumulate directly into the supplied time windows and
 // use a spatial probe search, retaining the original traced energy model.
 TailHist traceTailWindows(const Scene&, const Transducer&, const std::vector<Transducer>&,
@@ -102,6 +111,11 @@ std::array<double, NB> estimateRoomRT60(const Scene&);
 // Full-budget parallel raw probe over all receivers; -60 dB remaining energy,
 // plus 0.8 s fade margin. Authored length is the minimum; capped at 20 s.
 double effectiveTailSeconds(const Scene& sc, int erOrder, const std::function<bool()>& cancelled = {}, const TailExecution& execution = {}, int probeRays = 48000);
+
+// Control/worker only. A lookup-only miss leaves the cache empty for that key.
+std::optional<double> cachedEffectiveTailSeconds(Scene sc, int erOrder, double absorption,
+    bool computeIfMiss, const std::function<bool()>& cancelled = {},
+    const TailExecution& execution = {}, int probeRays = 48000);
 
 // Fades the last part of every channel of a tail IR to silence (a raised cosine), so that a tail that is still audible at the
 // end of its length ends smoothly instead of being cut.

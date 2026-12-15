@@ -36,7 +36,7 @@ test('C3b schemas validate snapshot.scene-states, contract 1.6 commands/events a
   const snapMsg = fixture.messages.find(m => m.kind === 'snapshot');
   const snap = snapMsg.payload;
   assert.equal(snap.capabilities.contractMinor, 6);
-  assert.equal(snap.capabilities.pluginVersion, '0.7.0');
+  assert.equal(snap.capabilities.pluginVersion, '0.7.5');
   assert.equal(snap.capabilities.features['scene.states'].available, true);
   assert.equal(snap.capabilities.features['scene.states'].status, 'preview');
   assert.deepEqual(snap.capabilities.features['scene.states'].limits, {
@@ -112,8 +112,8 @@ test('C3b schemas validate snapshot.scene-states, contract 1.6 commands/events a
   // Negative schema checks
   assert.throws(() => validator.assert({
     schemaVersion: 1, sessionId: 'c3b', kind: 'hello',
-    payload: { supportedVersions: [1], contractMinor: 7, ready: true }
-  }), 'hello.contractMinor > 6 rejected');
+    payload: { supportedVersions: [1], contractMinor: 8, ready: true }
+  }), 'hello.contractMinor > 7 rejected');
   assert.throws(() => validator.assert({
     schemaVersion: 1, sessionId: 'c3b', kind: 'command', requestId: 'no-rev',
     payload: { op: 'sceneStates.setAxis', name: 'Door' }
@@ -197,7 +197,7 @@ test('C3b mock bridge: sceneStates commands, Undo/Redo, audition, limits, reason
     assert.ok(!descIds.includes(id), `${id} must not appear in APVTS descriptors`);
     assert.equal(store.state.parameters.values[id], undefined, `${id} must not appear in APVTS values`);
   }
-  assert.equal(store.state.capabilities.contractMinor, 6);
+  assert.equal(store.state.capabilities.contractMinor, 7);
   assert.equal(store.state.capabilities.features['scene.states'].status, 'preview');
   assert.equal(store.state.document.scene.stateAxes, undefined);
   assert.deepEqual(store.state.sceneState, { values: [0, 0, 0, 0], effective: [0, 0, 0, 0] });

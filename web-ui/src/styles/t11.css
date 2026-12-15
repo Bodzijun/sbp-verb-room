@@ -148,6 +148,15 @@
 .path-link-target.is-on { border-color:var(--accent); color:var(--acc-text); }
 .path-link-caption, .path-link-offset-row > span, .path-link-hint { color:var(--muted); font-size:11px; }
 .path-link-swatch { width:7px; height:7px; border-radius:50%; flex:none; }
+.path-link-swatch.is-listener { background:transparent; border:1.5px solid var(--accent); box-sizing:border-box; }
+.path-link-frame { display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap; }
+.path-link-frame-label { color:var(--muted); font-size:11px; }
+.path-link-frame-seg { display:inline-flex; min-width:0; }
+.path-link-frame-opt { min-height:22px; padding:2px 6px; font-size:11px; white-space:nowrap; border-radius:0; }
+.path-link-frame-opt:first-child { border-radius:3px 0 0 3px; }
+.path-link-frame-opt:last-child { border-radius:0 3px 3px 0; margin-left:-1px; }
+.path-link-frame-opt.is-on { border-color:var(--accent); color:var(--acc-text); position:relative; }
+.path-link-approx { color:var(--muted); font-style:italic; }
 .path-link-target-ctrl { display:flex; align-items:center; gap:3px; min-width:0; }
 .path-link-target-ctrl > :nth-child(2) { flex:1; min-width:0; }
 .path-link-jump { flex:none; }

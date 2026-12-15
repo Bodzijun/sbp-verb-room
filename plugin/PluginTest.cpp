@@ -193,6 +193,7 @@ static int testVslHallSuite();
 #include "V04cTest.h"
 #include "V04eTest.h"
 #include "V04dTest.h"
+#include "R075L1Test.h"
 #include "R040Test.h"
 #include "Wave2_052Test.h"
 #include "R061FxPortalTest.h"
@@ -583,6 +584,7 @@ int main() {
         {"VERB_ONLY_V04C", testV04cZones},
         {"VERB_ONLY_V04E", testV04eMidiOut},
         {"VERB_ONLY_V04D", testV04dLinkToPath},
+        {"VERB_ONLY_R075_L1", testR075ListenerLinks},
         {"VERB_ONLY_V04A", testV04aPathShapes},
         {"VERB_ONLY_MO3B", testMotionTailPlugin},
         {"VERB_ONLY_H2", testH2Suite},
@@ -2969,6 +2971,7 @@ receiver R 0 0 1.5 0 0
     testV04cZones();
     testV04eMidiOut();
     testV04dLinkToPath();
+    testR075ListenerLinks();
     testR040Stems();
     testSourceStems();
     testWave2_052();

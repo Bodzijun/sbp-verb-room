@@ -282,8 +282,8 @@ int main() {
         const auto caps = prop(pl, "capabilities");
         const auto feat = prop(prop(caps, "features"), "scene.states");
         const auto lim = prop(feat, "limits");
-        check((int)prop(caps, "contractMinor") == 6 && prop(caps, "pluginVersion").toString() == "0.7.0",
-              "1b: contractMinor == 6 and pluginVersion is 0.7.0");
+        check((int)prop(caps, "contractMinor") == 6 && prop(caps, "pluginVersion").toString() == "0.7.5",
+              "1b: contractMinor == 6 and pluginVersion is 0.7.5");
         check((bool)prop(feat, "available") && prop(feat, "status").toString() == "preview"
               && (int)prop(lim, "axes") == 1 && (int)prop(lim, "keys") == 3
               && (int)prop(lim, "overrides") == 32 && (int)prop(lim, "stateMemoryMB") == 256,

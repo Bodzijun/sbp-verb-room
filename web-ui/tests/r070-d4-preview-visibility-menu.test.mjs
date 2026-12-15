@@ -38,7 +38,7 @@ test('R070-D4 unit: every layer defaults to visible, counts follow the preferenc
     assert.deepEqual(commandPrefs[key], { type: 'boolean' }, `command schema: ${key}`);
     assert.deepEqual(statePrefs[key], { type: 'boolean' }, `state schema: ${key}`);
   }
-  assert.ok(WHATS_NEW.some(line => /preview/i.test(line) && /Navigation/.test(line) && /Helpers/.test(line) && /Objects/.test(line)), 'What\'s New mentions the preview menus');
+  assert.ok(Array.isArray(WHATS_NEW) && WHATS_NEW.length > 0 && WHATS_NEW.every(line => typeof line === 'string' && line.length > 0), 'What\'s New lists the current release (the preview menus shipped in 0.7.0)');
 });
 
 test('R070-D4 unit: the old toolbar buttons are gone from the source, the menus own the switches', () => {

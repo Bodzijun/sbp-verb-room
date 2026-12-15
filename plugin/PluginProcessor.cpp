@@ -843,11 +843,17 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
         verbp::clampWanderPoseToRoom(wallSnap, bx, by, bz, qx, qy, qz);
         qz = std::clamp(qz, 0.0, zTop);
     };
+    constexpr int listener = verbp::kListener;
+    std::array<int, verbp::kMaxSources> listenerFollowers{};
+    int listenerFollowerCount = 0;
+    bool hasListenerFrame = false;
+    verbp::PathPoint listenerBlockBase{};
     for(int o=0;o<=verbp::kMaxSources;++o) {
         const auto& path=*cp[o];
         if(!path.enabled || (o>=NS && o!=verbp::kListener))continue;
         if (path.followTarget >= 0) {  // V04d follower
-            if (path.followTarget >= NS || o == verbp::kListener) continue;
+            if (o == listener || (path.followTarget >= NS && path.followTarget != listener) ||
+                (path.followTarget == listener && !cp[listener]->enabled)) continue;
             const int driver = pathDriverOf(o);
             const double u = pathParams[driver]->load(std::memory_order_relaxed);
             double fyaw = 0;
@@ -864,6 +870,11 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                 fyaw = path.followYawAtSingleLap(path.singleLapFrac(u));
             }
             followerPlace(o, q[0], q[1], std::clamp(q[2], 0.0, zTop), fyaw, cur[o][0], cur[o][1], cur[o][2]);
+            if (path.followTarget == listener) {
+                listenerFollowers[(size_t)listenerFollowerCount++] = o;
+                hasListenerFrame |= path.followListenerFrame;
+                listenerBlockBase = q;
+            }
             cur[o][3] = path.evaluateAzimuth(uAz, cur[o][3], !path.endless);
             pathTangent[o] = fyaw; pathActive[o] = true;
             continue;
@@ -906,7 +917,21 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
     // The azimuth control is the offset of Along path / Look at, so the raw manual value is kept: cur[o][3] holds the resolved azimuth afterwards.
     double manualAz[verbp::kMaxSources + 1] = {};
     for(int o=0;o<=verbp::kMaxSources;++o)manualAz[o]=cur[o][3];
-    verbp::applyOrientation(NS,cur,pathTangent,pathActive,[&](int o)->const verbp::CompiledPath&{return *cp[o];});
+    // Looking at a source whose offset depends on this very bearing has no general solution.
+    const int listenerLook = cp[listener]->lookTarget;
+    const bool listenerLookCycle = hasListenerFrame && cp[listener]->lookAt && !cp[listener]->lookPoint &&
+        listenerLook >= 0 && listenerLook < NS && pathActive[listenerLook] && cp[listenerLook]->followListenerFrame;
+    if (hasListenerFrame) {
+        cur[listener][3] = verbp::objectAzimuth(*cp[listener], listener, NS, cur, pathTangent[listener],
+                                                pathActive[listener], !listenerLookCycle);
+        for (int i = 0; i < listenerFollowerCount; ++i) {
+            const int o = listenerFollowers[(size_t)i];
+            if (cp[o]->followListenerFrame)
+                followerPlace(o, listenerBlockBase[0], listenerBlockBase[1], std::clamp(listenerBlockBase[2], 0.0, zTop),
+                              cur[listener][3], cur[o][0], cur[o][1], cur[o][2]);
+        }
+    }
+    verbp::applyOrientation(NS,cur,pathTangent,pathActive,[&](int o)->const verbp::CompiledPath&{return *cp[o];},hasListenerFrame);
     auto usesRawAzimuth = [&](int o) {
         const auto& path = *cp[o];
         return pathActive[o] && path.azUnwrapped && !path.endless && !path.orient && !path.lookAt;
@@ -1336,10 +1361,33 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                 return h00 * sg.p0 + h10 * sg.m0 + h01 * sg.p1 + h11 * sg.m1;
             };
             double mpx[verbp::kMaxSources + 1] = {}, mpy[verbp::kMaxSources + 1] = {}, mpz[verbp::kMaxSources + 1] = {}, mpt[verbp::kMaxSources + 1] = {};
+            // Listener links share its evaluated segment base (including its actual wander when enabled).
+            auto placeListenerLinks = [&](bool listenerFrame, double yaw, verbp::PathPoint base,
+                                          double u, bool evaluated, bool wandering) noexcept {
+                for (int i = 0; i < listenerFollowerCount; ++i) {
+                    const int o = listenerFollowers[(size_t)i];
+                    const auto& path = *cp[o];
+                    if (path.followListenerFrame != listenerFrame) continue;
+                    double heading = 0.0;
+                    if (evaluated)
+                        heading = path.followYawAtSingleLap(path.endless ? u : path.singleLapFrac(u));
+                    else {
+                        auto projected = base;
+                        path.projectFollowBase(projected[0], projected[1], projected[2], heading);
+                    }
+                    const bool share = wandering && path.wander.isActive();
+                    followerPlace(o, share ? mpx[listener] : base[0], share ? mpy[listener] : base[1],
+                                  std::clamp(share ? mpz[listener] : base[2], 0.0, zTop),
+                                  listenerFrame ? yaw : heading, mpx[o], mpy[o], mpz[o]);
+                    mpt[o] = heading;
+                    hPEnd[o][0] = mpx[o]; hPEnd[o][1] = mpy[o]; hPEnd[o][2] = mpz[o];
+                }
+            };
             if (!useModPath) {
                 double segEndlessU[verbp::kMaxSources + 1] = {};
                 for (int o = 0; o <= verbp::kMaxSources; ++o) if (o < NS || o == verbp::kListener) {
                     if (pathActive[o] && cp[o]->followTarget >= 0 && !cp[o]->points.empty()) {  // V04d follower
+                        if (cp[o]->followTarget == listener) continue;
                         if (cp[o]->closed && cp[o]->endless) {
                             const double uBase = std::clamp((double)pathParams[pathDriverOf(o)]->load(std::memory_order_relaxed), 0.0, 1.0);
                             const double uEff = cp[o]->endlessEffectiveU(uBase, endlessPhaseAt(o, done + off));
@@ -1375,6 +1423,10 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                         if (pathActive[o] && !cp[o]->points.empty()) cp[o]->projectOnPath(mpx[o], mpy[o], mpz[o], &mpt[o]);
                     }
                 }
+                const verbp::PathPoint listenerBase{mpx[listener], mpy[listener], mpz[listener]};
+                placeListenerLinks(false, 0.0, listenerBase, segEndlessU[listener], cp[listener]->endless, false);
+                for (int i = 0; i < listenerFollowerCount; ++i)
+                    segEndlessU[listenerFollowers[(size_t)i]] = segEndlessU[listener];
                 auto azOf = [&](int o) -> double {
                     const verbp::CompiledPath& cpa = *cp[o];
                     if (!cpa.lookAt) {
@@ -1384,12 +1436,15 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                             return cpa.evaluateAzimuth(segEndlessU[o], baseManualAz[o]);
                         return mix(o, 3);
                     }
+                    if (o == listener && listenerLookCycle) return manualAz[o];
                     double tx = 0, ty = 0, look = 0; bool ok = false;
                     if (cpa.lookPoint) { tx = cpa.lookPos[0]; ty = cpa.lookPos[1]; ok = true; }
                     else { const int tt = cpa.lookTarget; if (tt >= 0 && tt != o && tt <= verbp::kListener && (tt < NS || tt == verbp::kListener)) { tx = mpx[tt]; ty = mpy[tt]; ok = true; } }
                     ok = ok && verbp::lookAtYaw(mpx[o], mpy[o], tx, ty, look);
                     return verbp::orientedAzimuth(verbp::OrientMode::LookAt, manualAz[o], 0.0, ok, look, cpa.orientOffset);
                 };
+                const double lisAz = azOf(listener);
+                placeListenerLinks(true, lisAz, listenerBase, segEndlessU[listener], cp[listener]->endless, false);
                 for (int s = 0; s < NS; ++s) {
                     const double az = azOf(s), x = mpx[s], y = mpy[s], z = mpz[s];
                     lastSegAz[s] = az;
@@ -1401,7 +1456,6 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                         e.setSourceAzimuth(p, az);
                     }
                 }
-                const double lisAz = azOf(verbp::kListener);
                 lastSegAz[verbp::kListener] = lisAz;
                 e.setListener(mpx[verbp::kListener]*sizeScale, mpy[verbp::kListener]*sizeScale, mpz[verbp::kListener]*sizeScale, lisAz);
                 if (haveZones) {
@@ -1455,10 +1509,13 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                 double segPoses[verbp::kMaxSources + 1][4] = {};
                 double segU[verbp::kMaxSources + 1] = {};
                 bool segPathActive[verbp::kMaxSources + 1] = {};
+                verbp::PathPoint listenerBase{};
+                bool listenerEvaluated = false, listenerWandering = false;
                 for (int o = 0; o <= verbp::kMaxSources; ++o) {
                     if (o >= NS && o != verbp::kListener) continue;
                     segPathActive[o] = pathActive[o];
                     if (pathActive[o] && cp[o]->followTarget >= 0) {  // V04d follower: the target's parameter, shared wander, offset
+                        if (cp[o]->followTarget == listener) continue;
                         const int driver = pathDriverOf(o);
                         const double uBase = std::clamp((double)pathParams[driver]->load(std::memory_order_relaxed), 0.0, 1.0);
                         const bool isEndless = cp[o]->closed && cp[o]->endless;
@@ -1525,6 +1582,11 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                             if (!cp[o]->points.empty()) cp[o]->projectOnPath(mpx[o], mpy[o], mpz[o], &mpt[o]);
                             segPoses[o][3] = (cp[o]->orient || cp[o]->lookAt) ? manualAz[o] : mix(o, 3);
                         }
+                        if (o == listener && listenerFollowerCount > 0) {
+                            listenerBase = {mpx[o], mpy[o], mpz[o]};
+                            listenerEvaluated = isEndless || hasLfo || hasWander;
+                            listenerWandering = hasWander;
+                        }
                         if (hasWander) {
                             const double uOpen = cp[o]->hasTiming ? cp[o]->evaluateTimeMap(uEff) : std::clamp(uEff, 0.0, 1.0);
                             const double uPathEnv = cp[o]->closed ? uEff : uOpen;
@@ -1545,7 +1607,23 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
                     segPoses[o][1] = mpy[o];
                     segPoses[o][2] = mpz[o];
                 }
-                verbp::applyOrientation(NS, segPoses, mpt, segPathActive, [&](int o) -> const verbp::CompiledPath& { return *cp[o]; });
+                auto resolveListenerLinks = [&](bool frame, double yaw) {
+                    placeListenerLinks(frame, yaw, listenerBase, segU[listener], listenerEvaluated, listenerWandering);
+                    for (int i = 0; i < listenerFollowerCount; ++i) {
+                        const int o = listenerFollowers[(size_t)i];
+                        if (cp[o]->followListenerFrame != frame) continue;
+                        segU[o] = segU[listener];
+                        segPoses[o][0] = mpx[o]; segPoses[o][1] = mpy[o]; segPoses[o][2] = mpz[o];
+                        segPoses[o][3] = (cp[o]->orient || cp[o]->lookAt) ? manualAz[o] : cp[o]->evaluateAzimuth(segU[o], baseManualAz[o]);
+                    }
+                };
+                resolveListenerLinks(false, 0.0);
+                if (hasListenerFrame) {
+                    segPoses[listener][3] = verbp::objectAzimuth(*cp[listener], listener, NS, segPoses, mpt[listener],
+                                                                segPathActive[listener], !listenerLookCycle);
+                    resolveListenerLinks(true, segPoses[listener][3]);
+                }
+                verbp::applyOrientation(NS, segPoses, mpt, segPathActive, [&](int o) -> const verbp::CompiledPath& { return *cp[o]; }, hasListenerFrame);
                 for (int o = 0; o <= verbp::kMaxSources; ++o) if (o < NS || o == verbp::kListener) lastSegAz[o] = segPoses[o][3];
                 if (haveZones) {
                     zoneTracker->update(zoneSet, NS, segPoses, objJumped, zoneReset);
@@ -2098,7 +2176,8 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
             fTree.setProperty("left",fmtDouble(path.follow.offset[1]),nullptr);
             fTree.setProperty("up",fmtDouble(path.follow.offset[2]),nullptr);
             if(!path.follow.followWander)fTree.setProperty("followWander",false,nullptr);
-            fTree.setProperty("frame","path",nullptr);
+            if(path.follow.listenerFrame)fTree.setProperty("frame","listener",nullptr);
+            else if(path.follow.target!=verbp::kListener)fTree.setProperty("frame","path",nullptr); // preserve legacy source links
             v.appendChild(fTree,nullptr);
         }
         paths.appendChild(v,nullptr);
@@ -2436,13 +2515,15 @@ void VerbProcessor::applyStateInformation(const void* data, int size, bool prese
                     path.follow.target=(int)pt.getProperty("target",-1);
                     path.follow.offset={coordinate(pt.getProperty("fwd",0.0)),coordinate(pt.getProperty("left",0.0)),coordinate(pt.getProperty("up",0.0))};
                     path.follow.followWander=(bool)pt.getProperty("followWander",true);
-                    if(pt.getProperty("frame","path").toString()!="path")path.follow.target=-2;  // unknown frame: invalid record
+                    const auto frame=pt.getProperty("frame","path").toString();
+                    path.follow.listenerFrame=frame=="listener";
+                    if(frame!="path"&&!path.follow.listenerFrame)path.follow.target=-2;
                 }
             }
             if(anyTime)path.times=std::move(loadedTimes);
             if(anyEase)path.easings=std::move(loadedEasings);
         }
-        if(!verbp::validPath(path))path={};
+        if(!verbp::validPath(path)||(o==verbp::kListener&&path.follow.active()))path={};
         else {verbp::normalizePathTiming(path);verbp::normalizePathAzKeys(path);}
         setMovementPath(o,path);
         if(!st.getChildWithProperty("id",pathParamId(o)).isValid()) {juce::ValueTree p("PARAM");p.setProperty("id",pathParamId(o),nullptr);p.setProperty("value",0.f,nullptr);st.appendChild(p,nullptr);}
@@ -5082,14 +5163,14 @@ void VerbProcessor::publishPathLocked(int object) {
     const auto& p = movementPaths[(size_t)object];
     if (!p.follow.active()) { pathMailboxes[(size_t)object].publish(p); return; }
     const int t = p.follow.target;
-    const verbp::MovementPath* target = (t >= 0 && t < verbp::kListener && t != object) ? &movementPaths[(size_t)t] : nullptr;
+    const verbp::MovementPath* target = (t >= 0 && t <= verbp::kListener && t != object) ? &movementPaths[(size_t)t] : nullptr;
     pathMailboxes[(size_t)object].publish(verbp::resolveFollowerPath(p, target, object));
 }
 verbp::MovementPath VerbProcessor::getMovementPath(int object) const {
     juce::ScopedLock lock(pathLock);return object>=0 && object<=verbp::kMaxSources?movementPaths[(size_t)object]:verbp::MovementPath{};
 }
 bool VerbProcessor::setMovementPath(int object,const verbp::MovementPath& path) {
-    if(object<0 || object>verbp::kMaxSources || !verbp::validPath(path))return false;
+    if(object<0 || object>verbp::kMaxSources || !verbp::validPath(path) || (object==verbp::kListener && path.follow.active()))return false;
     const bool creativeNow = isCreativeMode();
     bool bypassChanged = false;
     const bool nowBypassed = path.enabled && path.points.size() >= 2 && ((path.closed && path.endless) || (creativeNow && path.wander.enabled));

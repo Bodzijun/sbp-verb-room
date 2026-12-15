@@ -1946,6 +1946,9 @@
           "$ref": "#/$defs/PathUnlink"
         },
         {
+          "$ref": "#/$defs/PathUnlinkAll"
+        },
+        {
           "$ref": "#/$defs/ModulationAddRoute"
         },
         {
@@ -2986,17 +2989,20 @@
     },
     "PathLink": {
       "type": "object",
-      "description": "V04d: link one or several sources to another source's path (rig). One undo step.",
+      "description": "V04d: link one or several sources to a source path or the Listener path (32). One undo step.",
       "properties": {
         "op": { "const": "path.link" },
         "object": { "type": "integer", "minimum": 0, "maximum": 31 },
         "objects": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 31 }, "minItems": 1, "maxItems": 32 },
-        "target": { "type": "integer", "minimum": 0, "maximum": 31 },
+        "target": { "type": "integer", "minimum": 0, "maximum": 32 },
         "offset": { "$ref": "#/$defs/FollowOffsetInput" },
-        "followWander": { "type": "boolean" }
+        "followWander": { "type": "boolean" },
+        "frame": { "enum": ["path", "listener"] }
       },
       "required": ["op", "target"],
       "oneOf": [ { "required": ["object"] }, { "required": ["objects"] } ],
+      "if": { "required": ["frame"], "properties": { "frame": { "const": "listener" } } },
+      "then": { "properties": { "target": { "const": 32 } } },
       "additionalProperties": false
     },
     "PathSetFollow": {
@@ -3005,12 +3011,25 @@
       "properties": {
         "op": { "const": "path.setFollow" },
         "object": { "type": "integer", "minimum": 0, "maximum": 31 },
-        "target": { "type": "integer", "minimum": 0, "maximum": 31 },
+        "target": { "type": "integer", "minimum": 0, "maximum": 32 },
         "offset": { "$ref": "#/$defs/FollowOffsetInput" },
-        "followWander": { "type": "boolean" }
+        "followWander": { "type": "boolean" },
+        "frame": { "enum": ["path", "listener"] }
       },
       "required": ["op", "object"],
       "minProperties": 3,
+      "if": { "required": ["frame"], "properties": { "frame": { "const": "listener" } } },
+      "then": { "properties": { "target": { "const": 32 } } },
+      "additionalProperties": false
+    },
+    "PathUnlinkAll": {
+      "type": "object",
+      "description": "Contract 1.7: convert all followers of the target into own paths in one undo step.",
+      "properties": {
+        "op": { "const": "path.unlinkAll" },
+        "target": { "type": "integer", "minimum": 0, "maximum": 32 }
+      },
+      "required": ["op", "target"],
       "additionalProperties": false
     },
     "PathUnlink": {

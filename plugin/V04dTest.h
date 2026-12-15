@@ -93,7 +93,7 @@ static int testV04dLinkToPath() {
         g = f; g.group = 1; check(!verbp::validPath(g), "V04d follower with Coupling group is rejected");
         g = f; g.lfo.enabled = true; g.lfo.depth = 0.1; check(!verbp::validPath(g), "V04d follower with own LFO is rejected");
         g = f; g.follow.offset[1] = 51.0; check(!verbp::validPath(g), "V04d offset beyond +/-50 m is rejected");
-        g = f; g.follow.target = 32; check(!verbp::validPath(g), "V04d the listener cannot be a link target");
+        g = f; g.follow.target = 33; check(!verbp::validPath(g), "V04d link targets beyond the listener are invalid");
         g = f; g.azKeys = {{10.0, 45.0, verbp::AzimuthEasing::Linear}}; check(verbp::validPath(g), "V04d follower keeps its own azimuth keys");
         verbp::MovementPath t; t.points = {{{1, 1, 1.5}}, {{5, 1, 1.5}}};
         auto rf = verbp::resolveFollowerPath(f, &t);

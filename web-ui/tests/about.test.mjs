@@ -20,8 +20,8 @@ test('G10 unit: about-data sponsors/links and mock app.openExternal allow-list',
   assert.equal(PLUGIN_INFO.name, 'Verb Room');
   assert.equal(PLUGIN_INFO.tagline, 'Physically based room reverb for moving sources and listener');
   assert.match(PLUGIN_INFO.license, /AGPLv3.*Built with JUCE/);
-  assert.equal(WHATS_NEW_VERSION, '0.7.0');
-  assert.equal(WHATS_NEW.length, 6);
+  assert.equal(WHATS_NEW_VERSION, '0.7.5');
+  assert.equal(WHATS_NEW.length, 4);
   assert.ok(TIPS.length >= 5);
   assert.equal(SUPPORT.kofi.url, 'https://ko-fi.com/s/405ebacfcc');
   assert.equal(SUPPORT.monobank.url, 'https://send.monobank.ua/jar/7uwNLVbptd');
@@ -66,20 +66,20 @@ test('G10 unit: about-data sponsors/links and mock app.openExternal allow-list',
     }
     assert.equal(acked.length, 5);
 
-    // Three-part 0.7.0 update status checks via mock bridge
-    assert.equal(snap.payload?.capabilities?.pluginVersion, '0.7.0');
+    // Three-part 0.7.5 update status checks via mock bridge
+    assert.equal(snap.payload?.capabilities?.pluginVersion, '0.7.5');
     const updSame = await waitReply(
       msg => msg.kind === 'event' && msg.payload?.event === 'status.update' && msg.payload?.state === 'upToDate',
       () => bridge.send({ schemaVersion: 1, sessionId: 'unit', kind: 'command', requestId: 'upd-070', baseRevision: rev, payload: { op: 'app.checkUpdates', force: true } }),
     );
-    assert.equal(updSame.payload.currentVersion, '0.7.0');
-    assert.equal(updSame.payload.latestVersion, '0.7.0');
+    assert.equal(updSame.payload.currentVersion, '0.7.5');
+    assert.equal(updSame.payload.latestVersion, '0.7.5');
     const updNext = await waitReply(
       msg => msg.kind === 'event' && msg.payload?.event === 'status.update' && msg.payload?.state === 'available',
-      () => bridge.setMockUpdate({ state: 'available', latestVersion: '0.7.1', url: 'https://bodzijun.github.io/sbp-verb-room/#download', notes: ['Patch release'] }),
+      () => bridge.setMockUpdate({ state: 'available', latestVersion: '0.7.6', url: 'https://bodzijun.github.io/sbp-verb-room/#download', notes: ['Patch release'] }),
     );
-    assert.equal(updNext.payload.currentVersion, '0.7.0');
-    assert.equal(updNext.payload.latestVersion, '0.7.1');
+    assert.equal(updNext.payload.currentVersion, '0.7.5');
+    assert.equal(updNext.payload.latestVersion, '0.7.6');
 
     const bad = [
       'http://ko-fi.com/s/405ebacfcc',
@@ -224,12 +224,11 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
     assert.match(aboutAudit.fullText, /Verb Room/);
     assert.match(aboutAudit.fullText, /Physically based room reverb for moving sources and listener/);
     assert.match(aboutAudit.fullText, /AGPLv3 · Built with JUCE/);
-    assert.match(aboutAudit.fullText, /What's new in 0\.7\.0/);
-    assert.match(aboutAudit.fullText, /Scene States \(Preview\): morph or switch up to 3 room material states/);
-    assert.match(aboutAudit.fullText, /Studio door \(Scene States, Preview\)/);
-    assert.match(aboutAudit.fullText, /Scene State 1–4 \(st1–st4\)/);
-    assert.match(aboutAudit.fullText, /Scene state Δ/);
-    assert.match(aboutAudit.fullText, /Bake paused: Scene States/);
+    assert.match(aboutAudit.fullText, /What's new in 0\.7\.5/);
+    assert.match(aboutAudit.fullText, /Link to path can now follow the Listener/);
+    assert.match(aboutAudit.fullText, /Listener view option/);
+    assert.match(aboutAudit.fullText, /Faster late-tail tracing/);
+    assert.match(aboutAudit.fullText, /Performance on slower CPUs/);
     assert.match(aboutAudit.fullText, /Creative mode/);
     assert.match(aboutAudit.fullText, /Bake path/);
     assert.match(aboutAudit.fullText, /Capture DAW pass for Bake/);
@@ -445,7 +444,7 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
     await page.evaluate(() => {
       window.verbRoom.bridge.setMockUpdate({
         state: 'available',
-        latestVersion: '0.7.0',
+        latestVersion: '0.7.6',
         url: 'https://bodzijun.github.io/sbp-verb-room/#download',
         notes: [
           'Faster room rebuilds.',
@@ -472,7 +471,7 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
     assert.equal(mainAmber.hasClass, true);
     assert.equal(mainAmber.attr, 'true');
     assert.equal(mainAmber.ariaLabel, 'About');
-    assert.match(mainAmber.ariaDesc || '', /0\.7\.0/);
+    assert.match(mainAmber.ariaDesc || '', /0\.7\.6/);
     assert.ok(mainAmber.overflow <= 1, `Main header overflow with update badge at 1280x800: ${mainAmber.overflow}`);
     await page.screenshot({ path: path.join(SHOTS_DIR, '06-header-update-amber.png') });
 
@@ -536,15 +535,15 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
       };
     });
     assert.equal(updateDialogAudit.isAvailable, true);
-    assert.equal(updateDialogAudit.pill, 'v0.7.0 available');
-    assert.match(updateDialogAudit.statusText || '', /v0\.7\.0 is available/);
+    assert.equal(updateDialogAudit.pill, 'v0.7.6 available');
+    assert.match(updateDialogAudit.statusText || '', /v0\.7\.6 is available/);
     assert.match(updateDialogAudit.text, /Faster room rebuilds\./);
     assert.match(updateDialogAudit.text, /Improved update notifications\./);
     assert.equal(updateDialogAudit.anchorCount, 0);
     assert.ok(updateDialogAudit.horizOverflow <= 1, `About scroll overflow with update card: ${updateDialogAudit.horizOverflow}`);
     assert.equal(updateDialogAudit.autoChecked, 'true');
-    assert.equal(updateDialogAudit.downloadLabel, 'Download v0.7.0');
-    assert.equal(updateDialogAudit.dismissLabel, 'Skip v0.7.0');
+    assert.equal(updateDialogAudit.downloadLabel, 'Download v0.7.6');
+    assert.equal(updateDialogAudit.dismissLabel, 'Skip v0.7.6');
     assert.deepEqual(updateDialogAudit.smallFonts, [], `Fonts < 11px inside Updates section: ${JSON.stringify(updateDialogAudit.smallFonts)}`);
 
     await page.screenshot({ path: path.join(SHOTS_DIR, '07-about-update-available.png') });
@@ -555,7 +554,7 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
     assert.deepEqual(downloadExt, ['https://bodzijun.github.io/sbp-verb-room/#download']);
 
     await page.click('dialog.about-dialog [data-update-dismiss]');
-    await page.waitForFunction(() => window.verbRoom?.store?.state?.preferences?.updateDismissedVersion === '0.7.0');
+    await page.waitForFunction(() => window.verbRoom?.store?.state?.preferences?.updateDismissedVersion === '0.7.6');
     const afterDismiss = await page.evaluate(() => ({
       btnHasUpdate: document.querySelector('[data-about-btn]')?.classList.contains('has-update'),
       dismissLabel: document.querySelector('dialog.about-dialog [data-update-dismiss]')?.textContent?.trim(),
@@ -572,7 +571,7 @@ test('G10 browser E2E: About modal, Main/Edit headers, focus trap, dynamic versi
       dismissLabel: document.querySelector('dialog.about-dialog [data-update-dismiss]')?.textContent?.trim(),
     }));
     assert.equal(afterRemind.btnHasUpdate, true);
-    assert.equal(afterRemind.dismissLabel, 'Skip v0.7.0');
+    assert.equal(afterRemind.dismissLabel, 'Skip v0.7.6');
 
     await page.click('dialog.about-dialog [data-update-auto]');
     await page.waitForFunction(() => window.verbRoom?.store?.state?.preferences?.updateCheckAuto === false);

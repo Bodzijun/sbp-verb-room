@@ -1,4 +1,6 @@
 import { clone } from '../bridge/contract.js';
+// WebView contract minor this client speaks (1.7: Listener as a path-link target). Features are still gated by capabilities.
+const CLIENT_CONTRACT_MINOR = 7;
 function freeze(value) { if (value && typeof value === 'object' && !Object.isFrozen(value)) { Object.freeze(value); Object.values(value).forEach(freeze); } return value; }
 const TIMELINE_PREF_KEY = 'verb-room.timeline.v1';
 function timelinePreferences() {
@@ -32,7 +34,7 @@ export function createStore(bridge) {
   let resyncPending = false;
   const requestSnapshot = () => {
     if (resyncPending) return; resyncPending = true;
-    queueMicrotask(async () => { try { if (!ready) await bridge.send({ schemaVersion: 1, sessionId, kind: 'hello', payload: { supportedVersions: [1], ready: true } }); } catch (e) { error={code:'internal',message:e.message};notify('error'); } finally { resyncPending = false; } });
+    queueMicrotask(async () => { try { if (!ready) await bridge.send({ schemaVersion: 1, sessionId, kind: 'hello', payload: { supportedVersions: [1], ready: true, contractMinor: CLIENT_CONTRACT_MINOR } }); } catch (e) { error={code:'internal',message:e.message};notify('error'); } finally { resyncPending = false; } });
   };
   const resync = () => { ready = false; epoch++; transactions.clear(); notify('resync'); requestSnapshot(); };
   const receive = message => {
@@ -134,7 +136,7 @@ export function createStore(bridge) {
       }
     },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    async start() { await bridge.send({ schemaVersion: 1, sessionId, kind: 'hello', payload: { supportedVersions: [1], client: 'verb-room-t2', ready: true } }); await store.command({ op: 'telemetry.subscribe', topics: ['meters', 'tail', 'status', 'analysis'] }); if (bridge.mode === 'juce') await store.command({op:'catalogs.list'}); },
+    async start() { await bridge.send({ schemaVersion: 1, sessionId, kind: 'hello', payload: { supportedVersions: [1], client: 'verb-room-t2', ready: true, contractMinor: CLIENT_CONTRACT_MINOR } }); await store.command({ op: 'telemetry.subscribe', topics: ['meters', 'tail', 'status', 'analysis'] }); if (bridge.mode === 'juce') await store.command({op:'catalogs.list'}); },
     command(payload, transactionId) {
       if (queued >= 256) { error = { code: 'notReady', message: 'Command queue is full; wait for the bridge' }; notify('error'); return Promise.resolve(null); }
       queued++;

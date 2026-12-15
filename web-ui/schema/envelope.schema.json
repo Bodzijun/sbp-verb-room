@@ -21,8 +21,8 @@
         "contractMinor": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 6,
-          "description": "Optional highest contract v1 minor version understood by the client. Omitted defaults to the host's latest minor version."
+          "maximum": 7,
+          "description": "Optional highest contract v1 minor version understood by the client. Omitted selects the legacy 1.6 profile."
         },
         "ready": {
           "type": "boolean"

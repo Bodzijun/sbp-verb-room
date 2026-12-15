@@ -1342,6 +1342,44 @@ int main() {
         check(!pc[1].getDynamicObject()->hasProperty("follow"), "V04d cleared rig leaves no follow records");
     }
     {
+        const auto negotiate = [&](int minor) {
+            const auto message = obj({{"schemaVersion",1},{"sessionId","test-live"},{"kind","hello"},
+                {"payload",obj({{"supportedVersions",array({1})},{"ready",true},{"contractMinor",minor}})}});
+            record(message);
+            const auto messages = bridge.handle(message);
+            for (const auto& m : *messages.getArray()) record(m);
+            return prop(messages[0], "payload");
+        };
+        const auto accepted = [&](const std::string& json) { return prop(command(json)[0], "kind").toString() == "ack"; };
+        const auto caps7 = prop(negotiate(7), "capabilities");
+        check((int)prop(caps7, "contractMinor") == 7 && (bool)prop(prop(prop(caps7, "features"), "path.followListener"), "available"),
+              "R075 explicit hello 1.7 advertises the Listener link feature");
+        check(accepted(R"({"op":"path.set","object":32,"enabled":true,"points":[[2,3,1.5],[5,3,1.5]]})") &&
+              accepted(R"({"op":"path.link","objects":[1,2],"target":32,"offset":[0.2,0.3,0.1]})") &&
+              accepted(R"({"op":"path.setFollow","object":2,"frame":"listener"})"), "R075 bridge accepts both Listener link frames");
+        const auto snap7 = bridge.snapshot();
+        record(snap7);
+        const auto paths7 = prop(prop(prop(snap7, "payload"), "document"), "paths");
+        check((int)prop(prop(paths7[1], "follow"), "target") == 32 && !prop(paths7[1], "follow").hasProperty("frame") &&
+              prop(prop(paths7[2], "follow"), "frame").toString() == "listener", "R075 1.7 snapshot exposes Listener links and omits the default frame");
+        const auto host6 = negotiate(6);
+        const auto caps6 = prop(host6, "capabilities");
+        const auto paths6 = prop(prop(host6, "document"), "paths");
+        check((int)prop(caps6, "contractMinor") == 6 && !prop(caps6, "features").hasProperty("path.followListener") &&
+              !paths6[1].hasProperty("follow") && !paths6[2].hasProperty("follow"),
+              "R075 1.6 snapshot hides Listener links and keeps the old schema");
+        const auto oldReply = command(R"({"op":"path.link","object":0,"target":32})");
+        check(prop(prop(oldReply[0], "payload"), "reasonCode").toString() == "contract-minor-required",
+              "R075 1.6 receives an explicit compatibility error for Listener links");
+        negotiate(7);
+        check(accepted(R"({"op":"path.unlinkAll","target":32})") && !p.getMovementPath(1).follow.active() && !p.getMovementPath(2).follow.active(),
+              "R075 1.7 unlink-all detaches all Listener followers");
+        accepted(R"({"op":"path.clear","object":32})");
+        accepted(R"({"op":"path.clear","object":1})");
+        accepted(R"({"op":"path.clear","object":2})");
+        negotiate(6);
+    }
+    {
         check(ready(p), "Update: processor ready before update suite");
         // Update notification: SemVer parsing, manifest sanitization, HTTP/fetcher lifecycle, 24h disk cache, opt-out & dismissal
         check(!parseSemVer("development").has_value() && parseSemVer("v0.5.0-rc.1").has_value(),
@@ -1361,8 +1399,15 @@ int main() {
               && isNewerVersion("0.8.0", "0.7.0")
               && isNewerVersion("0.7.0", "0.7.0-rc.1")
               && !isNewerVersion("0.7.0", "0.7.0")
-              && !isNewerVersion("0.6.2", "0.7.0"),
-              "Update: SemVer precedence rules match release vs prerelease, 0.7.0 three-part comparisons, and equal/older versions");
+              && !isNewerVersion("0.6.2", "0.7.0")
+              && parseSemVer("0.7.5").has_value()
+              && isNewerVersion("0.7.5", "0.7.0")
+              && isNewerVersion("v0.7.5", "0.7.0")
+              && isNewerVersion("0.7.10", "0.7.5")
+              && isNewerVersion("0.7.5", "0.7.5-rc.1")
+              && !isNewerVersion("0.7.5", "0.7.5")
+              && !isNewerVersion("0.7.0", "0.7.5"),
+              "Update: SemVer precedence rules match release vs prerelease, 0.7.0/0.7.5 three-part comparisons, and equal/older versions");
 
         UpdateManifest badMan;
         juce::String manErr;

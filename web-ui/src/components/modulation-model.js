@@ -600,14 +600,14 @@ export function resolveModulatedPoseState(state, tSec = 0, { includeLfo = true, 
 
   const evalObjAt = (o, timeSec) => {
     const p = paths[o];
-    if (includeFollowers && p?.enabled && isFollower(p) && p.follow.target < ns) {
+    if (includeFollowers && p?.enabled && isFollower(p) && (p.follow.target < ns || p.follow.target === 32)) {
       const target = paths[p.follow.target];
       const driver = pathGroupDriver(paths, p.follow.target);
       const uBase = values[pathId(driver)] ?? 0;
       const lfo = paths[driver]?.lfo;
       const u = creative && includeLfo ? applyPathLfo(lfo, uBase, timeSec, !!target?.closed) : uBase;
       const scene = state.document?.scene;
-      const follower = followerPose(paths, o, u, 0, scene?.heightM ?? 30, scene);
+      const follower = followerPose(paths, o, u, 0, scene?.heightM ?? 30, scene, { values });
       if (follower) return { u, pos: follower.pos, followerYaw: follower.yaw };
     }
     if (!p?.enabled || (p.points?.length ?? 0) < 2) {

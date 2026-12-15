@@ -13,7 +13,7 @@ function detachFollower(state, source, zTop) {
   const { paths } = state.document;
   const driver = pathGroupDriver(paths, paths[source].follow.target);
   state.parameters.values[pathId(source)] = state.parameters.values[pathId(driver)] ?? 0;
-  paths[source] = followerToOwnPath(paths, source, zTop);
+  paths[source] = followerToOwnPath(paths, source, zTop, 64, { values: state.parameters.values });
 }
 
 const BUDGET_CENTRES = [100, 300, 1000, 2000, 4000, 8000];
@@ -432,7 +432,7 @@ export function applyMutation(state, command, original = state, presetMaterials 
         state.parameters.values[pathId(i)] = state.parameters.values[pathId(i + 1)] ?? 0;
       }
       d.paths[d.sources.length] = { points: [], enabled: true, closed: false, smooth: false, orient: false, laps: 1 };
-      for (const lp of d.paths) if (isFollower(lp) && lp.follow.target > command.index) lp.follow.target -= 1;
+      for (const lp of d.paths) if (isFollower(lp) && lp.follow.target > command.index && lp.follow.target < 32) lp.follow.target -= 1;
       for (const lp of d.paths) {
         if (!lp || !('lookTarget' in lp) || !Number.isInteger(lp.lookTarget) || lp.lookTarget >= 32) continue;
         if (lp.lookTarget === command.index) delete lp.lookTarget;
@@ -540,6 +540,20 @@ export function applyMutation(state, command, original = state, presetMaterials 
       source.offsetsM[command.channel] = command.offsetM;
     }
   } else if (op === 'output.set') { ['layout', 'radiusM', 'micPattern', 'ambisonicsNormalization', 'ambisonicsLevelDb', 'dryFoldDown', 'deccaSpacingM', 'deccaCenterForwardM', 'deccaCenterTrimDb', 'abSpacingM'].forEach(k => { if (k in command) d.output[k] = command[k]; }); if (command.micPattern === 7) d.output.radiusM = 0.0875; }
+  else if(op==='path.unlinkAll'){
+    d.paths ||= Array.from({length:33},()=>({points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1}));
+    // Contract 1.7: Listener links, frame and path.unlinkAll need the 1.7 profile and the feature
+    if(op==='path.unlinkAll'||((op==='path.link'||op==='path.setFollow')&&(command.target===32||'frame'in command))){
+      if((state.capabilities?.contractMinor??6)<7)reject('unsupported','Listener links and unlink-all require WebView contract 1.7.',undefined,'contract-minor-required');
+      if(state.capabilities?.features?.['path.followListener']?.available!==true)reject('unsupported','Listener links are not available in this plug-in.',undefined,'feature-unavailable');
+    }
+    {
+      const t=command.target;
+      if(!Number.isInteger(t)||t<0||t>32||(t<32&&t>=d.sources.length))reject('invalid','Target source does not exist','target');
+      const zTopU=Math.max(0.5,Math.min(30,Number(d.scene?.heightM)||30));
+      for(const fo of followersOf(d.paths,t))detachFollower(state,fo,zTopU);
+    }
+  }
   else if(op.startsWith('path.')) {
     const emptyPath=()=>({points:[],enabled:true,closed:false,smooth:false,orient:false,laps:1});
     const validEasings=new Set(['linear','easeIn','easeOut','easeInOut']);
@@ -658,43 +672,58 @@ export function applyMutation(state, command, original = state, presetMaterials 
       }
     };
     d.paths ||= Array.from({length:33},emptyPath);
+    // Contract 1.7: Listener links, frame and path.unlinkAll need the 1.7 profile and the feature
+    if(op==='path.unlinkAll'||((op==='path.link'||op==='path.setFollow')&&(command.target===32||'frame'in command))){
+      if((state.capabilities?.contractMinor??6)<7)reject('unsupported','Listener links and unlink-all require WebView contract 1.7.',undefined,'contract-minor-required');
+      if(state.capabilities?.features?.['path.followListener']?.available!==true)reject('unsupported','Listener links are not available in this plug-in.',undefined,'feature-unavailable');
+    }
     if(command.object<0||command.object>32||(command.object<32&&!d.sources[command.object]))reject('invalid','Path object does not exist');
     let p=d.paths[command.object]||(d.paths[command.object]=emptyPath());
     // V04d: Link to path (rig)
     const zTopF=Math.max(0.5,Math.min(30,Number(d.scene?.heightM)||30));
-    const objName=o=>d.sources[o]?.name||`Source ${o+1}`;
+    const objName=o=>o===32?'Listener':d.sources[o]?.name||`Source ${o+1}`;
     const parseOffset=v=>{if(!Array.isArray(v)||v.length!==3||v.some(x=>!Number.isFinite(x)||Math.abs(x)>MAX_FOLLOW_OFFSET_M))reject('invalid','offset must be [forward, left, up] in metres within +/-50');return v.slice();};
-    const checkTarget=(o,t)=>{
-      if(!Number.isInteger(t)||t<0||t>=d.sources.length)reject('invalid','Target source does not exist');
-      if(t===o)reject('invalid','A source cannot follow its own path');
-      if(isFollower(d.paths[t]))reject('invalid',`${objName(t)} is linked to ${objName(d.paths[t].follow.target)}: link to that path instead (no chains)`);
-      if(!canBeFollowTarget(d.paths[t]))reject('invalid',`${objName(t)} has no usable path (draw at least two points)`);
+    const checkTarget=(o,t,group=false)=>{
+      if(!Number.isInteger(t)||t<0||(t!==32&&t>=d.sources.length))reject('invalid','Target source does not exist','target');
+      if(t===o)reject('invalid',group?'The target cannot be linked to itself':'A source cannot follow its own path',group?'objects':'target');
+      if(isFollower(d.paths[t]))reject('invalid',`${objName(t)} is linked to ${objName(d.paths[t].follow.target)}: link to that path instead (no chains)`,'target');
+      if(!canBeFollowTarget(d.paths[t]))reject('invalid',`${objName(t)} has no usable path (draw at least two points)`,'target');
     };
+    const parseFrame=v=>{if(v!=='path'&&v!=='listener')reject('invalid',"Expected frame 'path' or 'listener'",'frame');return v;};
     if(op==='path.link'||op==='path.setFollow'||op==='path.unlink'){
       const objs=op==='path.link'&&Array.isArray(command.objects)?[...new Set(command.objects)]:[command.object];
-      for(const o of objs)if(!Number.isInteger(o)||o<0||o>=d.sources.length)reject('invalid',o===32?'Only sources can be linked to a path':'Source does not exist');
+      for(const o of objs)if(!Number.isInteger(o)||o<0||o>=d.sources.length)reject('invalid',o===32?'Only sources can be linked to a path':'Source does not exist',Array.isArray(command.objects)?'objects':'object');
       if(op==='path.unlink'){
         const o=objs[0];if(!isFollower(d.paths[o]))reject('invalid','This source is not linked to a path');
         detachFollower(state,o,zTopF);
       }else if(op==='path.setFollow'){
         const o=objs[0],next=clone(d.paths[o]);
-        if(!isFollower(next))reject('invalid','This source is not linked to a path');
-        if(!('offset'in command)&&!('followWander'in command)&&!('target'in command))reject('invalid','Expected offset, followWander and/or target');
+        if(!isFollower(next))reject('invalid','This source is not linked to a path','object');
+        if(!('offset'in command)&&!('followWander'in command)&&!('target'in command)&&!('frame'in command))reject('invalid','Expected offset, followWander, frame and/or target','offset');
+        const frameCmd='frame'in command?parseFrame(command.frame):undefined;
         if('target'in command){checkTarget(o,command.target);next.follow.target=command.target;}
+        // the Listener frame survives while the target stays the Listener; any source target returns to the path frame
+        const keepListenerFrame=next.follow.target===32&&next.follow.frame==='listener';
+        const wantListener=frameCmd!==undefined?frameCmd==='listener':keepListenerFrame;
+        if(wantListener&&next.follow.target!==32)reject('invalid','The listener frame requires the Listener target','frame');
+        if(wantListener)next.follow.frame='listener';else delete next.follow.frame;
         if('offset'in command)next.follow.offset=parseOffset(command.offset);
         if('followWander'in command){if(typeof command.followWander!=='boolean')reject('invalid','followWander must be a boolean');next.follow.followWander=command.followWander;}
         d.paths[o]=next;
       }else{
         const t=command.target,off='offset'in command?parseOffset(command.offset):[0,0,0];
+        const frameCmd='frame'in command?parseFrame(command.frame):'path';
+        if(frameCmd==='listener'&&t!==32)reject('invalid','The listener frame requires the Listener target','frame');
         for(const o of objs){
-          checkTarget(o,t);
+          checkTarget(o,t,objs.length>1);
           const n=followersOf(d.paths,o).length;
-          if(n)reject('invalid',`${objName(o)} is followed by ${n} ${n===1?'source':'sources'}: unlink them first (no chains)`);
+          if(n)reject('invalid',`${objName(o)} is followed by ${n} ${n===1?'source':'sources'}: unlink them first (no chains)`,'objects');
         }
         for(const o of objs){
           const own=d.paths[o]||emptyPath(),next={points:[],enabled:true,closed:false,smooth:false,orient:!!own.orient,laps:1};
           for(const k of ['lookAt','lookTarget','lookPos','orientOffset','azKeys'])if(k in own)next[k]=clone(own[k]);
-          next.follow={target:t,offset:off.slice(),followWander:'followWander'in command?!!command.followWander:true,frame:'path'};
+          next.follow={target:t,offset:off.slice(),followWander:'followWander'in command?!!command.followWander:true};
+          if(frameCmd==='listener')next.follow.frame='listener';
           d.paths[o]=next;
         }
       }

@@ -371,6 +371,40 @@ export function followYawAtSingleLap(p, frac) {
  while (lo < hi) { const mid = (lo + hi) >> 1; if (t.lengths[mid] < d) lo = mid + 1; else hi = mid; }
  return yt[lo];
 }
+// Contract 1.7: frame "listener" turns Forward with the Listener's resolved Yaw (manual Azimuth / Yaw + Along path or keys or Look at).
+// opts.values = raw parameter values (manual laz and stored source xy for Look at). `approx` is true when the UI cannot reproduce the
+// engine exactly without telemetry (Look at at a moving / dependent target, keys with custom timing or laps).
+export const isListenerFrame = f => f?.follow?.frame === 'listener' && f.follow.target === 32;
+export function followFrameYaw(paths, r, frac, u, opts = {}) {
+ const pathYawDeg = followYawAtSingleLap(r, frac);
+ if (!isListenerFrame(r)) return { yaw: pathYawDeg, approx: false };
+ const L = paths?.[32], vals = opts.values, manual = Number(vals?.laz) || 0, off = Number(L?.orientOffset) || 0;
+ if (!L || (L.points?.length ?? 0) < 2) return { yaw: pathYawDeg, approx: true };
+ const wrap = a => a - 360 * Math.round(a / 360);
+ if (L.lookAt) {
+  let tx, ty, approx = false;
+  if (Array.isArray(L.lookPos)) { tx = L.lookPos[0]; ty = L.lookPos[1]; }
+  else if (Number.isInteger(L.lookTarget) && L.lookTarget >= 0 && L.lookTarget < 32 && vals) {
+   tx = vals[`s${L.lookTarget + 1}x`]; ty = vals[`s${L.lookTarget + 1}y`];
+   if (isFollower(paths?.[L.lookTarget]) || paths?.[L.lookTarget]?.enabled) approx = true;  // the target moves: needs telemetry
+  } else return { yaw: wrap(manual), approx: true };
+  const q = pathArcPoint(L, frac), dx = tx - q[0], dy = ty - q[1];
+  if (!Number.isFinite(dx + dy) || !(Math.hypot(dx, dy) >= 1e-3)) return { yaw: wrap(manual), approx: true };
+  return { yaw: wrap(Math.atan2(dy, dx) * 180 / Math.PI + manual + off), approx };
+ }
+ if (L.orient) return { yaw: wrap(manual + followYawAtSingleLap(L, frac) + off), approx: false };
+ if (Array.isArray(L.azKeys) && L.azKeys.length > 0) {
+  const k = evaluateAzimuthKeys(L.azKeys, u);
+  return { yaw: k ?? manual, approx: !!(hasCustomTiming(L) || (L.laps ?? 1) > 1 || L.endless) && !Number.isFinite(opts.exactU) };
+ }
+ return { yaw: manual, approx: false };
+}
+// True when the preview of this follower only approximates the engine (Listener frame, no telemetry).
+export function followPreviewApproximate(paths, o, opts = {}) {
+ const r = resolveFollowPath(paths, o);
+ if (!isListenerFrame(r) || (r.points?.length ?? 0) < 2) return false;
+ return followFrameYaw(paths, r, 0.5, 0.5, { ...opts, exactU: NaN }).approx;
+}
 export function followOffsetDelta(yawDeg, off) {
  const r = (Number.isFinite(yawDeg) ? yawDeg : 0) * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
  const f = Number(off?.[0]) || 0, l = Number(off?.[1]) || 0, u = Number(off?.[2]) || 0;
@@ -386,17 +420,18 @@ export function placeFollowerPoint(base, yaw, offset, zTop, scene) {
 }
 export function singleLapFrac(p, u) { return closedFrac(p, u); }
 // Drawn pose of a follower. The optional scene applies room clearances to the preview.
-export function followerPose(paths, o, uBase, transportPhase = 0, zTop = 30, scene = null) {
+export function followerPose(paths, o, uBase, transportPhase = 0, zTop = 30, scene = null, opts = {}) {
  const r = resolveFollowPath(paths, o);
  if (!r || (r.points?.length ?? 0) < 2) return null;
  let frac, base;
  if (r.closed && r.endless) { frac = endlessEffectiveU(r, uBase, transportPhase); base = evaluateEndlessPath(r, uBase, transportPhase); }
  else { frac = closedFrac(r, uBase); base = evaluatePath(r, uBase); }
- const yaw = followYawAtSingleLap(r, frac);
- return { ...placeFollowerPoint(base, yaw, r.follow.offset, zTop, scene), yaw, frac };
+ const fy = followFrameYaw(paths, r, frac, uBase, { ...opts, exactU: uBase });
+ const yaw = fy.yaw;
+ return { ...placeFollowerPoint(base, yaw, r.follow.offset, zTop, scene), yaw, frac, approx: fy.approx };
 }
 // The follower's offset curve over one lap of the target's geometry (drawing / Unlink preview).
-export function followerCurve(paths, o, samples = 96, zTop = 30) {
+export function followerCurve(paths, o, samples = 96, zTop = 30, opts = {}) {
  const r = resolveFollowPath(paths, o);
  if (!r || (r.points?.length ?? 0) < 2) return [];
  const t = compilePath(r), yt = followYawTable(t, !!r.closed), off = r.follow.offset, pts = [];
@@ -404,7 +439,8 @@ export function followerCurve(paths, o, samples = 96, zTop = 30) {
   const q = t.points[i];
   // both headings at a vertex: the incoming and the outgoing segment (sharp corners show their real jump)
   const yaws = i === 0 ? [yt[1]] : (i + 1 < t.points.length && Math.abs(remainder360(yt[i + 1] - yt[i])) > 1e-6 ? [yt[i], yt[i + 1]] : [yt[i]]);
-  for (const y of yaws) { const d = followOffsetDelta(y, off); pts.push([q[0] + d[0], q[1] + d[1], Math.max(0, Math.min(zTop, Math.max(0, Math.min(zTop, q[2])) + d[2]))]); }
+  const lf = isListenerFrame(r) ? followFrameYaw(paths, r, t.length > 0 ? t.lengths[i] / t.length : 0, t.length > 0 ? t.lengths[i] / t.length : 0, opts).yaw : null;
+  for (const y0 of yaws) { const y = lf ?? y0; const d = followOffsetDelta(y, off); pts.push([q[0] + d[0], q[1] + d[1], Math.max(0, Math.min(zTop, Math.max(0, Math.min(zTop, q[2])) + d[2]))]); }
  }
  if (pts.length <= samples * 4) return pts;
  const stride = Math.ceil(pts.length / (samples * 4)), out = [];
@@ -426,7 +462,7 @@ export function pathArcPoint(p, frac) {
 }
 // Unlink: the follower's current offset curve as an own smooth path (n samples uniform in the target's arc fraction),
 // with the target's Laps / Endless / Start-End / LFO (+ wander when Follow wander is on) and the follower's orientation.
-export function followerToOwnPath(paths, o, zTop = 30, samples = 64) {
+export function followerToOwnPath(paths, o, zTop = 30, samples = 64, opts = {}) {
  const f = paths?.[o];
  const own = { points: [], enabled: f?.enabled !== false, closed: false, smooth: false, orient: !!f?.orient, laps: 1 };
  for (const k of ['lookAt', 'lookTarget', 'lookPos', 'orientOffset']) if (f && k in f) own[k] = f[k];
@@ -434,7 +470,7 @@ export function followerToOwnPath(paths, o, zTop = 30, samples = 64) {
  if (!isFollower(f) || !r || (r.points?.length ?? 0) < 2) return own;
  const t = paths[f.follow.target], n = Math.max(2, Math.min(64, samples)), zMax = Math.min(30, zTop);
  for (let k = 0; k < n; k++) {
-  const fr = t.closed ? k / n : k / (n - 1), q = pathArcPoint(r, fr), d = followOffsetDelta(followYawAtSingleLap(r, fr), f.follow.offset);
+  const fr = t.closed ? k / n : k / (n - 1), q = pathArcPoint(r, fr), d = followOffsetDelta(followFrameYaw(paths, r, fr, fr, opts).yaw, f.follow.offset);
   own.points.push([Math.max(-200, Math.min(200, q[0] + d[0])), Math.max(-200, Math.min(200, q[1] + d[1])), Math.max(0, Math.min(zMax, Math.max(0, Math.min(zTop, q[2])) + d[2]))]);
  }
  own.closed = !!t.closed; own.smooth = true; own.laps = t.laps ?? 1;
@@ -458,9 +494,9 @@ export function withPathPoses(state) {
  const nsAll=state.document.sources?.length??32,zTopAll=Math.max(0.5,Math.min(30,Number(state.document.scene?.heightM)||30));
  state.document.paths.forEach((p,o)=>{
  if(isFollower(p)){  // V04d: target's parameter (its group driver) + offset in the path frame
-  if(o===32||p.follow.target>=nsAll)return;
+  if(o===32||(p.follow.target!==32&&p.follow.target>=nsAll))return;
   const r=resolveFollowPath(state.document.paths,o);if(!r?.enabled||(r.points?.length??0)<2)return;
-  const prefix=`s${o+1}`,driver=pathGroupDriver(state.document.paths,p.follow.target),u=values[pathId(driver)]||0,fp=followerPose(state.document.paths,o,u,0,zTopAll,state.document.scene);
+  const prefix=`s${o+1}`,driver=pathGroupDriver(state.document.paths,p.follow.target),u=values[pathId(driver)]||0,fp=followerPose(state.document.paths,o,u,0,zTopAll,state.document.scene,{values:state.parameters.values});
   if(!fp)return;
   ['x','y','z'].forEach((axis,k)=>values[prefix+axis]=fp.pos[k]);
   if(r.orient&&!r.lookAt)values[prefix+'az']+=fp.yaw+(r.orientOffset||0);

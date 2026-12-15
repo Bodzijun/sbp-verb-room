@@ -164,6 +164,9 @@ set_tests_properties(r070_d7_house_preset PROPERTIES
 add_test(NAME r070_d8_street_preset COMMAND VerbPluginTest)
 set_tests_properties(r070_d8_street_preset PROPERTIES
     ENVIRONMENT "VERB_ONLY_R070_D8=1;VERB_P7_PROFILE=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
+add_test(NAME r075_l1_listener_links COMMAND VerbPluginTest)
+set_tests_properties(r075_l1_listener_links PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R075_L1=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
 add_test(NAME vsl_hall_presets COMMAND VerbPluginTest)
 set_tests_properties(vsl_hall_presets PROPERTIES
     ENVIRONMENT "VERB_VSL_HALL_ONLY=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 360)

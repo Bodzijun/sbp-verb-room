@@ -1611,6 +1611,7 @@ static std::string followObjName(const Model& m, int o) {
     return "Source " + std::to_string(o + 1);
 }
 static int followerCount(const Model& m, int target) {
+    if (target < 0 || target > kListener) return 0;
     int n = 0;
     for (int f = 0; f < kListener; ++f) if (m.paths[(size_t)f].follow.target == target) ++n;
     return n;
@@ -1620,21 +1621,43 @@ static void detachFollower(Model& m, int object, int target) {
     m.params[VerbProcessor::pathParamId(object).toStdString()] =
         m.params.at(VerbProcessor::pathParamId(driver).toStdString());
     auto& follower = m.paths[(size_t)object];
-    follower = followerToOwnPath(follower, m.paths[(size_t)target], followZTop(m));
+    const auto& path = m.paths[(size_t)target];
+    std::optional<PathPoint> look;
+    double yaw = 0.0;
+    if (follower.follow.listenerFrame) {
+        yaw = m.params.at(paramId(kListener, 3).toStdString());
+        if (path.lookPoint) look = path.lookPos;
+        else if (path.lookTarget >= 0 && path.lookTarget < (int)m.sources.size()) {
+            const int t = path.lookTarget;
+            const auto& lookPath = m.paths[(size_t)t];
+            if (!(lookPath.enabled && lookPath.follow.listenerFrame && path.enabled)) {
+                look = PathPoint{m.params.at(paramId(t, 0).toStdString()), m.params.at(paramId(t, 1).toStdString()), 0.0};
+                if (lookPath.enabled && lookPath.points.size() >= 2) {
+                    CompiledPath compiled;
+                    compiled.build(lookPath);
+                    const int lookDriver = pathGroupDriver(m.paths, (int)m.sources.size(), t);
+                    look = compiled.evaluate(m.params.at(VerbProcessor::pathParamId(lookDriver).toStdString()));
+                }
+            }
+        }
+    }
+    follower = followerToOwnPath(follower, path, followZTop(m), 64, yaw, look);
 }
 
 // Unlink every follower of `target` (each becomes its own path = the sampled offset curve). Part of the caller's command: one undo step.
 static void detachFollowersOf(Model& m, int target) {
-    if (target < 0 || target >= kListener) return;
+    if (target < 0 || target > kListener) return;
     for (int f = 0; f < kListener; ++f) {
         auto& fp = m.paths[(size_t)f];
         if (f == target || fp.follow.target != target) continue;
         detachFollower(m, f, target);
     }
 }
-// A usable link target: an existing source with an enabled path of >= 2 points that is not itself a follower.
+static bool followTargetExists(const Model& m, int target) {
+    return target == kListener || (target >= 0 && target < (int)m.sources.size());
+}
 static Fail followTargetCheck(const Model& m, int object, int target) {
-    if (target < 0 || target >= (int)m.sources.size()) return {"invalid", "Target source does not exist", "target"};
+    if (!followTargetExists(m, target)) return {"invalid", "Target source does not exist", "target"};
     if (target == object) return {"invalid", "A source cannot follow itself", "target"};
     const auto& t = m.paths[(size_t)target];
     if (t.follow.active()) return {"invalid", followObjName(m, target) + " already follows " + followObjName(m, t.follow.target) + ": link to that path instead (no chains)", "target"};
@@ -1654,20 +1677,28 @@ static bool parseFollowOffset(const juce::var& v, PathPoint& out) {
     return true;
 }
 
-// path.link {object | objects:[...], target, offset?:[fwd,left,up], followWander?}
-// path.setFollow {object, offset?, followWander?, target?}
-// path.unlink {object}   (the follower keeps its motion as an own path)
+// path.link / path.setFollow accept frame "path" or "listener".
+// path.unlink {object} and path.unlinkAll {target} bake the offset into own paths.
 Fail opFollow(const juce::var& p, Model& m, const Ctx&) {
     Args a(p);
     const auto op = a.get("op").toString();
+    if (op == "path.unlinkAll") {
+        const int t = a.integer("target", 0, kListener);
+        if (a.bad()) return a.f;
+        if (!followTargetExists(m, t)) return {"invalid", "Target source does not exist", "target"};
+        detachFollowersOf(m, t);
+        return {};
+    }
     std::vector<int> objects;
     if (op == "path.link" && a.has("objects")) {
+        if (a.has("object")) return {"invalid", "Use either object or objects", "objects"};
         auto* arr = a.get("objects").getArray();
         if (!arr || arr->isEmpty() || arr->size() > kMaxSources) return {"invalid", "Expected 1..32 source indexes", "objects"};
         for (const auto& v : *arr) {
             if (!(v.isInt() || v.isInt64() || (v.isDouble() && std::floor((double)v) == (double)v))) return {"invalid", "Expected integer source indexes", "objects"};
+            if ((double)v == kListener) return {"invalid", "Only sources can be linked to a path", "objects"};
+            if ((double)v < 0 || (double)v >= (double)m.sources.size()) return {"invalid", "Source does not exist", "objects"};
             const int o = (int)v;
-            if (o < 0 || o >= (int)m.sources.size()) return {"invalid", "Source does not exist", "objects"};
             if (std::find(objects.begin(), objects.end(), o) == objects.end()) objects.push_back(o);
         }
     } else {
@@ -1682,7 +1713,7 @@ Fail opFollow(const juce::var& p, Model& m, const Ctx&) {
         auto& fp = m.paths[(size_t)o];
         if (!fp.follow.active()) return {"invalid", "This source is not linked to a path", "object"};
         const int t = fp.follow.target;
-        if (t >= 0 && t < kListener && t != o) detachFollower(m, o, t);
+        if (t >= 0 && t <= kListener && t != o) detachFollower(m, o, t);
         else { MovementPath cleared; cleared.lookAt = fp.lookAt; cleared.lookPoint = fp.lookPoint; cleared.lookTarget = fp.lookTarget; cleared.lookPos = fp.lookPos; cleared.orientOffset = fp.orientOffset; fp = cleared; }
         return {};
     }
@@ -1691,11 +1722,18 @@ Fail opFollow(const juce::var& p, Model& m, const Ctx&) {
     if (hasOffset && !parseFollowOffset(a.get("offset"), offset)) return {"invalid", "offset must be [forward, left, up] in metres within +/-50", "offset"};
     std::optional<bool> followWander;
     if (a.has("followWander")) { const bool v = a.boolean("followWander"); if (a.bad()) return a.f; followWander = v; }
+    std::optional<bool> listenerFrame;
+    if (a.has("frame")) {
+        const auto frame = a.get("frame");
+        if (!frame.isString() || (frame.toString() != "path" && frame.toString() != "listener"))
+            return {"invalid", "Expected frame 'path' or 'listener'", "frame"};
+        listenerFrame = frame.toString() == "listener";
+    }
     if (op == "path.setFollow") {
         const int o = objects.front();
         auto next = m.paths[(size_t)o];
         if (!next.follow.active()) return {"invalid", "This source is not linked to a path", "object"};
-        if (!hasOffset && !followWander && !a.has("target")) return {"invalid", "Expected offset, followWander and/or target", "offset"};
+        if (!hasOffset && !followWander && !listenerFrame && !a.has("target")) return {"invalid", "Expected offset, followWander, frame and/or target", "offset"};
         if (a.has("target")) {
             const int t = a.integer("target", 0, kListener);
             if (a.bad()) return a.f;
@@ -1704,6 +1742,9 @@ Fail opFollow(const juce::var& p, Model& m, const Ctx&) {
         }
         if (hasOffset) next.follow.offset = offset;
         if (followWander) next.follow.followWander = *followWander;
+        next.follow.listenerFrame = listenerFrame.value_or(next.follow.target == kListener && next.follow.listenerFrame);
+        if (next.follow.listenerFrame && next.follow.target != kListener)
+            return {"invalid", "The listener frame requires the Listener target", "frame"};
         if (!validPath(next)) return {"invalid", "Invalid link", "offset"};
         m.paths[(size_t)o] = std::move(next);
         return {};
@@ -1711,6 +1752,8 @@ Fail opFollow(const juce::var& p, Model& m, const Ctx&) {
     // path.link
     const int t = a.integer("target", 0, kListener);
     if (a.bad()) return a.f;
+    if (listenerFrame.value_or(false) && t != kListener)
+        return {"invalid", "The listener frame requires the Listener target", "frame"};
     for (int o : objects) {
         if (auto f = followTargetCheck(m, o, t); f.bad()) return f.field == "target" && objects.size() > 1 && t == o ? Fail{"invalid", "The target cannot be linked to itself", "objects"} : f;
         if (const int n = followerCount(m, o); n > 0)
@@ -1726,6 +1769,7 @@ Fail opFollow(const juce::var& p, Model& m, const Ctx&) {
         next.follow.target = t;
         next.follow.offset = offset;
         next.follow.followWander = followWander.value_or(true);
+        next.follow.listenerFrame = listenerFrame.value_or(false);
         normalizePathAzKeys(next);
         if (!validPath(next)) return {"invalid", "Invalid link", "offset"};
         m.paths[(size_t)o] = std::move(next);
@@ -1745,7 +1789,7 @@ Fail opSourceRemove(const juce::var& p, Model& m, const Ctx&) {
     }
     detachFollowersOf(m, index);  // V04d: followers of the removed source keep their motion as own paths (same undo step)
     for(int i=index;i+1<(int)m.sources.size();++i){m.paths[(size_t)i]=m.paths[(size_t)i+1];m.params[VerbProcessor::pathParamId(i).toStdString()]=m.params[VerbProcessor::pathParamId(i+1).toStdString()];}
-    for(int o=0;o<kListener;++o){auto& fo=m.paths[(size_t)o].follow;if(fo.target>index)--fo.target;}
+    for(int o=0;o<kListener;++o){auto& fo=m.paths[(size_t)o].follow;if(fo.target>index&&fo.target<kListener)--fo.target;}
     m.paths[m.sources.size()-1]={};
     for(int o=0;o<=kMaxSources;++o){  // E19: Look at targets follow the source list (the removed source leaves the target unset)
         auto& lp=m.paths[(size_t)o];
@@ -2081,7 +2125,7 @@ Fail opPath(const juce::var& p,Model& m,const Ctx& ctx) {
         if(!allowed)return {"invalid","Linked to "+followObjName(m,next.follow.target)+": Position, Laps, Endless, LFO, wander, Coupling and shape come from the target - unlink first","object"};
         if(op=="path.set")next.follow=PathFollow{};  // drawing / generating a path replaces the link
     }
-    if(op=="path.clear"&&o<kListener)detachFollowersOf(m,o);  // V04d: followers keep their motion (same undo step)
+    if(op=="path.clear")detachFollowersOf(m,o);  // followers keep their motion (same undo step)
     if(op=="path.setFlags"&&a.has("group")&&o<kListener&&(int)a.get("group")>=0&&next.follow.active())return {"invalid","A linked source cannot be Coupling-grouped","group"};
     if(op=="path.clear"){
         MovementPath cleared;  // E19: orientation belongs to the object; G1: azKeys require a moving path and clear with it
@@ -3228,8 +3272,9 @@ static const Descriptor kDescriptors[] = {
     {"path.setAzimuthKeys",true,[](const juce::var&){return lbl("Set azimuth keys");},noKey,opPath},
     {"path.setLfo",true,[](const juce::var&){return lbl("Set path LFO");},[](const juce::var& p){return p.getProperty("object",{}).toString().toStdString()+"/lfo";},opPath},
     {"path.link",true,[](const juce::var& p){auto* arr=p.getProperty("objects",{}).getArray();return arr&&arr->size()>1?std::string("Link ")+std::to_string(arr->size())+" sources to path":lbl("Link to path");},noKey,opFollow},
-    {"path.setFollow",true,[](const juce::var& p){return p.hasProperty("offset")?lbl("Edit link offset"):p.hasProperty("target")?lbl("Change link target"):lbl("Follow wander");},[](const juce::var& p){return p.getProperty("object",{}).toString().toStdString()+"/follow";},opFollow},
+    {"path.setFollow",true,[](const juce::var& p){return p.hasProperty("offset")?lbl("Edit link offset"):p.hasProperty("target")?lbl("Change link target"):p.hasProperty("frame")?lbl("Change link frame"):lbl("Follow wander");},[](const juce::var& p){return p.getProperty("object",{}).toString().toStdString()+"/follow";},opFollow},
     {"path.unlink",true,[](const juce::var&){return lbl("Unlink path");},noKey,opFollow},
+    {"path.unlinkAll",true,[](const juce::var&){return lbl("Unlink all followers");},noKey,opFollow},
     {"path.setWander",true,[](const juce::var&){return lbl("Set path wander");},[](const juce::var& p){return p.getProperty("object",{}).toString().toStdString()+"/wander";},opPath},
     {"modulation.addRoute",true,[](const juce::var&){return lbl("Add modulation route");},noKey,opModulation},
     {"modulation.setRoute",true,[](const juce::var&){return lbl("Edit modulation route");},[](const juce::var& p){const auto rt=p.getProperty("route",{});return std::string("mod/")+p.getProperty("index",{}).toString().toStdString()+"/"+rt.getProperty("driver",{}).toString().toStdString()+"/"+rt.getProperty("target",{}).toString().toStdString()+"/"+rt.getProperty("hostOut",0).toString().toStdString();},opModulation},

@@ -2964,10 +2964,10 @@ static void testR070C3bSceneStates(Rig& r) {
         const juce::var capSchema = J(R"({"$ref":"https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Capabilities"})");
         std::string cwhy;
         check(schemas.validate(capSchema, caps, "capabilities.schema.json", cwhy, "capabilities")
-                  && (int)caps.getProperty("contractMinor", {}) == 6
+                  && (int)caps.getProperty("contractMinor", {}) >= 6
                   && (bool)caps.getProperty("features", {}).getProperty("scene.states", {}).getProperty("available", {})
                   && caps.getProperty("features", {}).getProperty("scene.states", {}).getProperty("status", {}).toString() == "preview",
-              "C3b capabilities: scene.states preview available, contractMinor 6, schema-valid " + cwhy);
+              "C3b capabilities: scene.states preview available, contractMinor >= 6, schema-valid " + cwhy);
     }
 
     // 2. Commands + 1-step Undo/Redo + reasonCodes + audition gesture

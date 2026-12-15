@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
+#include <list>
 #include <limits>
 #include <random>
 #include <numeric>
@@ -148,10 +150,60 @@ struct TailCounter {
 };
 struct TailUniform { double operator()(TailCounter& rng)const{return (rng()>>11)*(1.0/9007199254740992.0);} };
 
+// exp(a * distance) = exp(a * metres) * exp(a * fraction) * exp(a * remainder).
+// The first two factors are tabulated at trace preparation. For |a * remainder|
+// <= 0.001, the degree-four Taylor remainder is below 9e-18 in double.
+class TailAir {
+    static constexpr int subdivisions = 256;
+    using Bands = std::array<double, NB>;
+    Bands dbPerMetre{}, logPerMetre{};
+    std::vector<Bands> metres, fractions;
+
+public:
+    struct Distance {
+        const double* metre = nullptr;
+        const double* fraction = nullptr;
+        double remainder = 0.;
+    };
+
+    TailAir(const Scene& sc, double maxPath, bool legacy) {
+        for (int b = 0; b < NB; ++b) {
+            dbPerMetre[b] = airAbsDbPerM(kBandHz[b], sc.tempC, sc.humidity);
+            logPerMetre[b] = -dbPerMetre[b] * (std::log(10.0) / 10.0);
+            legacy |= !(std::abs(logPerMetre[b]) <= .001 * subdivisions);
+        }
+        if (legacy || !(maxPath >= 0. && maxPath <= 32768.)) return;
+        metres.resize(static_cast<size_t>(maxPath) + 1);
+        fractions.resize(subdivisions);
+        for (size_t m = 0; m < metres.size(); ++m)
+            for (int b = 0; b < NB; ++b)
+                metres[m][b] = std::exp(logPerMetre[b] * static_cast<double>(m));
+        for (int f = 0; f < subdivisions; ++f)
+            for (int b = 0; b < NB; ++b)
+                fractions[f][b] = std::exp(logPerMetre[b] * (static_cast<double>(f) / subdivisions));
+    }
+
+    Distance split(double distance) const {
+        if (!(distance >= 0. && distance < static_cast<double>(metres.size())))
+            return {nullptr, nullptr, distance};
+        const auto m = static_cast<size_t>(distance);
+        const double fraction = distance - static_cast<double>(m);
+        const auto f = static_cast<size_t>(fraction * subdivisions);
+        return {metres[m].data(), fractions[f].data(), fraction - static_cast<double>(f) / subdivisions};
+    }
+
+    double energy(const Distance& distance, int band) const {
+        if (!distance.metre) return std::pow(10.0, -dbPerMetre[band] * distance.remainder / 10.0);
+        const double x = logPerMetre[band] * distance.remainder;
+        const double fine = 1. + x * (1. + x * (.5 + x * (1. / 6. + x * (1. / 24.))));
+        return distance.metre[band] * distance.fraction[band] * fine;
+    }
+};
+
 struct TailTracePrepared {
-    Geo g;int R;double c,rd=0,Vs=0;std::array<double,NB> airDb;std::vector<SphereClip> clip;
-    TailTracePrepared(const Scene& sc,const std::vector<Transducer>&rcv,double minRd=0.):g(sc),R((int)rcv.size()),c(speedOfSound(sc.tempC)){
-        for(int b=0;b<NB;++b)airDb[b]=airAbsDbPerM(kBandHz[b],sc.tempC,sc.humidity);
+    Geo g;int R;double c,rd=0,Vs=0;TailAir air;std::vector<SphereClip> clip;
+    TailTracePrepared(const Scene& sc,const std::vector<Transducer>&rcv,double minRd=0.,bool legacyAir=false)
+        :g(sc),R((int)rcv.size()),c(speedOfSound(sc.tempC)),air(sc,c*sc.length,legacyAir){
     rd = sc.detectRadius;
     {
         double x0 = 1e18, x1 = -1e18, y0 = 1e18, y1 = -1e18;
@@ -175,9 +227,9 @@ struct EnergyCaptureFull:std::runtime_error {EnergyCaptureFull():std::runtime_er
 static TailHist traceTailImpl(const Scene& sc, const Transducer& src, const std::vector<Transducer>& rcv, int order, int rays, int seed, bool finalize,
     bool integrated = false, const std::function<bool()>& cancelled = {}, const std::function<void(double)>& progress = {}, TraceCRN* crn = nullptr, int firstRay=0,int lastRay=-1,const TailTracePrepared* prepared=nullptr,TailHist* recycle=nullptr,EnergyCapture* capture=nullptr,double minDetectRadius=0.,const double* windowEnds=nullptr,size_t windows=0) {
     std::unique_ptr<TailTracePrepared> owned;
-    if(!prepared){owned=std::make_unique<TailTracePrepared>(sc,rcv,minDetectRadius);prepared=owned.get();}
+    if(!prepared){owned=std::make_unique<TailTracePrepared>(sc,rcv,minDetectRadius,crn||windows);prepared=owned.get();}
     const auto& g=prepared->g;const int R=prepared->R;const double c=prepared->c;
-    const auto& airDb=prepared->airDb;
+    const auto& air = prepared->air;
     TailHist out=recycle?std::move(*recycle):TailHist{};
     out.binDur = 0.001;
     out.nBins = windows ? windows : integrated ? 1 : (size_t)std::ceil(sc.length / out.binDur) + 2;
@@ -206,6 +258,9 @@ static TailHist traceTailImpl(const Scene& sc, const Transducer& src, const std:
         std::sort(receiverOrder.begin(), receiverOrder.end(), [&](int a, int b) { return rcv[a].pos.x < rcv[b].pos.x; });
         for (const auto& r : rcv) { rz0 = std::min(rz0, r.pos.z - rd); rz1 = std::max(rz1, r.pos.z + rd); }
     }
+    const bool constantSourceGain = src.profile() || (src.shIndex < 0 && src.pattern == 0.);
+    const double sourceGain = constantSourceGain ? std::pow(10.0, src.gainDb / 20.0) : 0.;
+    const double energyFloor = 1e-10 / rays;
     for (int i = firstRay; i < (lastRay<0?rays:lastRay); ++i) {
         if (i % 32 == 0) {
             if (cancelled && cancelled()) throw std::runtime_error("Analysis cancelled");
@@ -215,7 +270,7 @@ static TailHist traceTailImpl(const Scene& sc, const Transducer& src, const std:
         if (crn) crn->rayAcc.assign((size_t)R * NB, 0.0);
         double zc = 2 * U(rng) - 1, ph = 2 * kPi * U(rng), sr_ = std::sqrt(1 - zc * zc);
         Vec3 d{sr_ * std::cos(ph), sr_ * std::sin(ph), zc};
-        double gs = src.profile() != nullptr ? std::pow(10.0, src.gainDb / 20.0) : dirGain(src, d);
+        const double gs = constantSourceGain ? sourceGain : dirGain(src, d);
         std::array<double, NB> e;
         e.fill(gs * gs / rays);
         Vec3 p = src.pos;
@@ -294,9 +349,10 @@ static TailHist traceTailImpl(const Scene& sc, const Transducer& src, const std:
                     if (bin >= out.nBins) return;
                     double grb[NB];
                     dirGainBands(rcv[r], d * -1.0, grb);
+                    const auto distance = air.split(mid);
                     for (int b = 0; b < NB; ++b) {
                         const double gr = grb[b];
-                        const double contrib = 4 * kPi * e[b] * std::pow(10.0, -airDb[b] * mid / 10.0) * chord / vol * gr * gr;
+                        const double contrib = 4 * kPi * e[b] * air.energy(distance, b) * chord / vol * gr * gr;
                         out.h[r][b][bin] += contrib;
                         out.h2[r][b][bin] += contrib * contrib;
                         if (crn) crn->rayAcc[(size_t)r * NB + b] += contrib;
@@ -345,14 +401,17 @@ static TailHist traceTailImpl(const Scene& sc, const Transducer& src, const std:
                 p = p + d * 1e-6;  // step through the wall; not a reflection
                 continue;
             }
-            double emax = 0;
-            for (int b = 0; b < NB; ++b) {
-                e[b] *= rho[b] / (1.0 - pT);
-                emax = std::max(emax, e[b] * std::pow(10.0, -airDb[b] * path / 10.0));
-            }
+            for (int b = 0; b < NB; ++b) e[b] *= rho[b] / (1.0 - pT);
             ++refl;
-            if (emax < 1e-10 / rays) break;
-            if (crn && crn->stopRel > 0 && emax < crn->stopRel / rays) break;
+            const double floor = crn && crn->stopRel > 0 ? std::max(energyFloor, crn->stopRel / rays) : energyFloor;
+            const auto distance = air.split(path);
+            bool survives = false;
+            for (int b = 0; b < NB; ++b)
+                if (e[b] * air.energy(distance, b) >= floor) {
+                    survives = true;
+                    break;
+                }
+            if (!survives) break;
             Vec3 n;
             if (surf < g.W) {
                 const Wall& wl = sc.walls[surf];
@@ -380,28 +439,55 @@ static TailHist traceTailImpl(const Scene& sc, const Transducer& src, const std:
     return out;
 }
 
+static constexpr int tailChunkRays = 1024;
+static int tailChunkCount(int rays) {
+    return rays > 0 ? 1 + (rays - 1) / tailChunkRays : 1;
+}
+
+static unsigned tailChunkWidth(const Scene& sc, size_t receivers, size_t windows,
+                               const TailExecution& execution, size_t& bytes) {
+    bytes = (windows ? windows : static_cast<size_t>(std::ceil(sc.length / .001) + 2)) *
+        std::max<size_t>(1, receivers) * NB * 16;
+    if (!execution.pool) return 1;
+    constexpr size_t budget = 128u * 1024u * 1024u;
+    const auto fitting = static_cast<unsigned>(std::max<size_t>(1, budget / std::max<size_t>(1, bytes)));
+    return std::max(1u, std::min({execution.workers, execution.pool->size(), fitting}));
+}
+
+static void mergeTailChunk(TailHist& into, TailHist& chunk, bool first) {
+    if (first) {
+        into = std::move(chunk);
+        return;
+    }
+    for (size_t r = 0; r < into.h.size(); ++r)
+        for (int b = 0; b < NB; ++b)
+            for (size_t k = 0; k < into.nBins; ++k) {
+                into.h[r][b][k] += chunk.h[r][b][k];
+                into.h2[r][b][k] += chunk.h2[r][b][k];
+            }
+}
+
 static TailHist traceTailBinned(const Scene& sc,const Transducer& src,const std::vector<Transducer>& rcv,int order,int rays,int seed,bool finalize,const std::function<bool()>& cancelled,const TailExecution& execution,double minDetectRadius,const double* windowEnds,size_t windows){
     using Clock=std::chrono::steady_clock;auto prepare=Clock::now();
-    constexpr int chunk=1024;const TailTracePrepared prepared(sc,rcv,minDetectRadius);
-    TailHist out;bool initialized=false;
-    const size_t bytes=(windows ? windows : (size_t)(std::ceil(sc.length/.001)+2))*std::max<size_t>(1,rcv.size())*NB*16;
-    const unsigned width=execution.pool?std::max(1u,std::min<unsigned>(execution.workers,(unsigned)std::max<size_t>(1,128u*1024u*1024u/std::max<size_t>(1,bytes)))):1;
-    const int chunks=std::max(1,(rays+chunk-1)/chunk);
+    const TailTracePrepared prepared(sc,rcv,minDetectRadius,windows!=0);
+    TailHist out;
+    size_t bytes;
+    const unsigned width=tailChunkWidth(sc,rcv.size(),windows,execution,bytes);
+    const int chunks=tailChunkCount(rays);
     std::vector<double> work(chunks,0.);std::atomic<bool> failed{false};
     auto stop=[&]{return failed.load()||(cancelled&&cancelled());};
-    auto run=[&](int j,TailHist recycled=TailHist{}){auto t=Clock::now();auto h=traceTailImpl(sc,src,rcv,order,rays,seed,false,false,stop,{},nullptr,j*chunk,std::min(rays,(j+1)*chunk),&prepared,&recycled,nullptr,0.,windowEnds,windows);work[j]=std::chrono::duration<double,std::milli>(Clock::now()-t).count();return h;};
-    auto merge=[&](TailHist& h){auto t=Clock::now();if(!initialized){out=std::move(h);initialized=true;}
-        else for(size_t r=0;r<rcv.size();++r)for(int b=0;b<NB;++b)for(size_t k=0;k<out.nBins;++k){out.h[r][b][k]+=h.h[r][b][k];out.h2[r][b][k]+=h.h2[r][b][k];}
+    auto run=[&](int j,TailHist recycled=TailHist{}){auto t=Clock::now();const int first=j*tailChunkRays;auto h=traceTailImpl(sc,src,rcv,order,rays,seed,false,false,stop,{},nullptr,first,first+std::min(tailChunkRays,rays-first),&prepared,&recycled,nullptr,0.,windowEnds,windows);work[j]=std::chrono::duration<double,std::milli>(Clock::now()-t).count();return h;};
+    auto merge=[&](TailHist& h,int j){auto t=Clock::now();mergeTailChunk(out,h,j==0);
         if(execution.stats)execution.stats->mergeMs+=std::chrono::duration<double,std::milli>(Clock::now()-t).count();
     };
     if(execution.stats){*execution.stats={};execution.stats->prepareMs=std::chrono::duration<double,std::milli>(Clock::now()-prepare).count();execution.stats->chunks=chunks;execution.stats->peakHistBytes=bytes*std::min<size_t>(chunks,width);}
-    if(width==1){TailHist recycled;for(int j=0;j<chunks;++j){recycled=run(j,std::move(recycled));merge(recycled);}}
+    if(width==1){TailHist recycled;for(int j=0;j<chunks;++j){recycled=run(j,std::move(recycled));merge(recycled,j);}}
     else{
         std::vector<std::future<TailHist>> jobs(chunks);
         try{
             for(int j=0;j<std::min<int>(chunks,width);++j)jobs[j]=execution.pool->submit([&,j]{return run(j);},true);
             for(int j=0;j<chunks;++j){auto t=Clock::now();auto h=jobs[j].get();if(execution.stats)execution.stats->waitMs+=std::chrono::duration<double,std::milli>(Clock::now()-t).count();
-                merge(h);
+                merge(h,j);
                 if(j+(int)width<chunks){int next=j+width;jobs[next]=execution.pool->submit([&,next,recycled=std::move(h)]()mutable{return run(next,std::move(recycled));},true);}
                 if(stop())throw std::runtime_error("Tail rebuild cancelled");
             }
@@ -413,6 +499,69 @@ static TailHist traceTailBinned(const Scene& sc,const Transducer& src,const std:
 
 TailHist traceTail(const Scene& sc,const Transducer& src,const std::vector<Transducer>& rcv,int order,int rays,int seed,bool finalize,const std::function<bool()>& cancelled,const TailExecution& execution,double minDetectRadius) {
     return traceTailBinned(sc,src,rcv,order,rays,seed,finalize,cancelled,execution,minDetectRadius,nullptr,0);
+}
+
+std::vector<TailHist> traceTailBatch(const Scene& sc, const std::vector<TailTraceSource>& sources,
+    const std::vector<Transducer>& receivers, int order, int rays, const TailExecution& execution) {
+    if (sources.empty()) return {};
+    if (sources.size() == 1) {
+        const auto& source = sources.front();
+        std::vector<TailHist> result;
+        result.push_back(traceTail(sc, source.source, receivers, order, rays, source.seed,
+                                   false, execution.cancelled, execution));
+        return result;
+    }
+    const TailTracePrepared prepared(sc, receivers);
+    const size_t chunks = tailChunkCount(rays);
+    const size_t taskCount = chunks * sources.size();
+    size_t bytes;
+    const size_t width = std::min<size_t>(taskCount, tailChunkWidth(sc, receivers.size(), 0, execution, bytes));
+    std::vector<TailHist> result(sources.size());
+    std::atomic<bool> failed{false};
+    const std::function<bool()> stop = [&] {
+        return failed.load(std::memory_order_relaxed) || (execution.cancelled && execution.cancelled());
+    };
+    // Round-robin across sources while consuming each source's chunks in ascending ray order.
+    auto trace = [&](size_t task, TailHist recycled) {
+        const auto& source = sources[task % sources.size()];
+        const auto first = static_cast<int>(task / sources.size()) * tailChunkRays;
+        return traceTailImpl(sc, source.source, receivers, order, rays, source.seed, false, false,
+                             stop, {}, nullptr, first, first + std::min(tailChunkRays, rays - first),
+                             &prepared, &recycled);
+    };
+    auto merge = [&](size_t task, TailHist& chunk) {
+        if (stop()) throw std::runtime_error("Tail rebuild cancelled");
+        mergeTailChunk(result[task % sources.size()], chunk, task < sources.size());
+    };
+    if (width == 1) {
+        TailHist recycled;
+        for (size_t task = 0; task < taskCount; ++task) {
+            recycled = trace(task, std::move(recycled));
+            merge(task, recycled);
+        }
+        return result;
+    }
+    std::vector<std::future<TailHist>> jobs(width);
+    auto launch = [&](size_t task, TailHist recycled = {}) {
+        jobs[task % width] = execution.pool->submit(
+            [&, task, recycled = std::move(recycled)]() mutable {
+                return trace(task, std::move(recycled));
+            }, true);
+    };
+    try {
+        for (size_t task = 0; task < width; ++task) launch(task);
+        for (size_t task = 0; task < taskCount; ++task) {
+            auto chunk = jobs[task % width].get();
+            merge(task, chunk);
+            if (task + width < taskCount) launch(task + width, std::move(chunk));
+        }
+    } catch (...) {
+        failed.store(true, std::memory_order_relaxed);
+        for (auto& job : jobs)
+            if (job.valid()) try { job.get(); } catch (...) {}
+        throw;
+    }
+    return result;
 }
 
 TailHist traceTailWindows(const Scene& sc, const Transducer& src, const std::vector<Transducer>& rcv,
@@ -433,7 +582,7 @@ std::vector<std::array<double, NB>> traceTailEnergy(const Scene& sc, const Trans
 
 
 static void replayEnergy(const TailTracePrepared& prepared,const Transducer& receiver,const SphereClip& clipping,const EnergySegment& segment,std::array<double,NB>& result) {
-    const auto& g=prepared.g;const auto& airDb=prepared.airDb;const double rd=prepared.rd,Vs=prepared.Vs;const auto p=segment.p,d=segment.d;const double L=segment.L,path=segment.path;const auto& e=segment.e;
+    const auto& g=prepared.g;const auto& air=prepared.air;const double rd=prepared.rd,Vs=prepared.Vs;const auto p=segment.p,d=segment.d;const double L=segment.L,path=segment.path;const auto& e=segment.e;
 
                     Vec3 oc = p - receiver.pos;
                     double bq = dot(oc, d), cc = dot(oc, oc) - rd * rd, disc = bq * bq - cc;
@@ -466,9 +615,10 @@ static void replayEnergy(const TailTracePrepared& prepared,const Transducer& rec
                     
                     double grb[NB];
                     dirGainBands(receiver, d * -1.0, grb);
+                    const auto distance = air.split(mid);
                     for (int b = 0; b < NB; ++b) {
                         const double gr = grb[b];
-                        const double contrib = 4 * kPi * e[b] * std::pow(10.0, -airDb[b] * mid / 10.0) * chord / vol * gr * gr;
+                        const double contrib = 4 * kPi * e[b] * air.energy(distance, b) * chord / vol * gr * gr;
                         result[b] += contrib;
                         
                         
@@ -1188,6 +1338,172 @@ double effectiveTailSeconds(const Scene& sc, int erOrder, const std::function<bo
         return tailSecondsFromTrace(h, len);
     }
     return std::min(std::max(len, 0.2), 20.0);
+}
+
+namespace {
+// Store the exact input alongside its hash so a collision cannot reuse a length.
+// Use fixed byte order and floating-point bits, independent of locale and object identity.
+struct LengthProbeKey {
+    uint64_t hash = 14695981039346656037ull;
+    std::string bytes;
+
+    void byte(unsigned char value) {
+        bytes.push_back(static_cast<char>(value));
+        hash = (hash ^ value) * 1099511628211ull;
+    }
+    void word(uint64_t value) {
+        for (int i = 0; i < 8; ++i, value >>= 8) byte(static_cast<unsigned char>(value));
+    }
+    void number(double value) {
+        uint64_t bits;
+        static_assert(sizeof bits == sizeof value);
+        std::memcpy(&bits, &value, sizeof bits);
+        word(bits);
+    }
+    void string(const std::string& value) {
+        word(value.size());
+        for (unsigned char ch : value) byte(ch);
+    }
+    void position(Vec3 value) {
+        number(value.x);
+        number(value.y);
+        number(value.z);
+    }
+    void transducers(const std::vector<Transducer>& items) {
+        word(items.size());
+        for (const auto& t : items) {
+            position(t.pos);
+            for (double value : {t.azimuthDeg, t.elevationDeg, t.pattern, t.patternHf, t.gainDb,
+                                 t.instrumentAmount, t.aimAzDeg, t.aimElDeg, t.aimRollDeg})
+                number(value);
+            word(t.shIndex);
+            string(t.instrument);
+            const auto* profile = t.profile();
+            byte(profile != nullptr);
+            if (profile) {
+                word(profile->order);
+                number(profile->minGain);
+                for (const auto& band : profile->coeffs) {
+                    word(band.size());
+                    for (float coeff : band) number(coeff);
+                }
+            }
+        }
+    }
+    void zones(const std::vector<Zone>& items) {
+        word(items.size());
+        for (const auto& z : items) {
+            word(z.mat);
+            number(z.z);
+            string(z.editor.group);
+            word(z.poly.size());
+            for (const auto& xy : z.poly) {
+                number(xy.first);
+                number(xy.second);
+            }
+        }
+    }
+};
+
+LengthProbeKey lengthProbeKey(const Scene& sc, int erOrder, double absorption, int probeRays) {
+    LengthProbeKey key;
+    for (double value : {sc.sr, sc.length, sc.height, sc.tempC, sc.humidity, sc.detectRadius,
+                         absorption, sc.roughness, sc.listenerYaw})
+        key.number(value);
+    for (int value : {erOrder, probeRays, sc.seed, sc.floorMat, sc.ceilMat, sc.roughSeed})
+        key.word(value);
+    key.byte(sc.ceilingInfinite);
+    key.byte(sc.hasListener);
+    key.position(sc.listenerPos);
+    const auto& c = sc.clutter;
+    for (double value : {c.minLen, c.maxLen, c.tlMin, c.tlMax, c.hMin, c.hMax, c.minDist})
+        key.number(value);
+    key.word(c.count);
+    key.word(c.seed);
+    key.string(c.material);
+    key.word(sc.mats.size());
+    for (const auto& m : sc.mats) {
+        for (double value : m.alpha) key.number(value);
+        for (double value : m.tau) key.number(value);
+        key.number(m.scatter);
+        key.number(m.scatterHf);
+    }
+    key.word(sc.walls.size());
+    for (const auto& w : sc.walls) {
+        for (double value : {w.ax, w.ay, w.bx, w.by, w.z0, w.z1}) key.number(value);
+        key.word(w.mat);
+        key.string(w.editor.group);
+    }
+    key.string(sc.floorEditor.group);
+    key.string(sc.ceilEditor.group);
+    key.zones(sc.floorZones);
+    key.zones(sc.ceilZones);
+    key.transducers(sc.sources);
+    key.transducers(sc.receivers);
+    // Resolved keys already carry their material assignments above. An authored
+    // scene can also carry axes, from which Geo derives its state surface mask.
+    key.word(sc.stateAxes.size());
+    for (const auto& axis : sc.stateAxes) {
+        key.word(axis.id);
+        key.word(static_cast<int>(axis.interp));
+        key.number(axis.minMs);
+        key.word(axis.keys.size());
+        for (const auto& state : axis.keys) {
+            key.word(state.index);
+            key.number(state.pos);
+            key.word(state.overrides.size());
+            for (const auto& ov : state.overrides) {
+                key.word(static_cast<int>(ov.targetKind));
+                key.word(ov.targetMat);
+                key.word(ov.mat);
+                key.string(ov.targetGroup);
+            }
+        }
+    }
+    return key;
+}
+}  // namespace
+
+std::optional<double> cachedEffectiveTailSeconds(Scene sc, int erOrder, double absorption, bool computeIfMiss,
+    const std::function<bool()>& cancelled, const TailExecution& execution, int probeRays) {
+    const auto& stop = cancelled ? cancelled : execution.cancelled;
+    auto checkCancelled = [&] {
+        if (stop && stop()) throw std::runtime_error("Scene superseded");
+    };
+    checkCancelled();
+    absorption = clampTo(absorption, .3, 3., 1.);
+    auto key = lengthProbeKey(sc, erOrder, absorption, probeRays);
+    struct Entry { LengthProbeKey key; double length; };
+    static std::mutex mutex;
+    static std::list<Entry> entries;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = std::find_if(entries.begin(), entries.end(), [&](const Entry& entry) {
+            return entry.key.hash == key.hash && entry.key.bytes == key.bytes;
+        });
+        if (found != entries.end()) {
+            entries.splice(entries.begin(), entries, found);
+            return found->length;
+        }
+    }
+    if (!computeIfMiss) return std::nullopt;
+    for (auto& m : sc.mats)
+        for (int b = 0; b < NB; ++b)
+            m.alpha[b] = std::clamp(m.alpha[b] * absorption, 0., std::max(0., 1. - m.tau[b]));
+    const double length = effectiveTailSeconds(sc, erOrder, stop, execution, probeRays);
+    checkCancelled();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = std::find_if(entries.begin(), entries.end(), [&](const Entry& entry) {
+            return entry.key.hash == key.hash && entry.key.bytes == key.bytes;
+        });
+        if (found != entries.end()) entries.splice(entries.begin(), entries, found);
+        else {
+            entries.push_front({std::move(key), length});
+            if (entries.size() > 64) entries.pop_back();
+        }
+    }
+    return length;
 }
 
 void fadeTailEnd(std::vector<std::vector<float>>& ir, size_t n, double sr) {

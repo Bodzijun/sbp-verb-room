@@ -1,4 +1,4 @@
-# Verb Room 0.7.0 user manual
+# Verb Room 0.7.5 user manual
 
 [Українська версія](Manual_uk.md)
 
@@ -13,7 +13,7 @@
 7. [Movement and paths](#movement) · [Motion modulation](#motion-modulation) · [Trigger zones](#zones)
 8. [Baking explained](#baking) · [Decision table](#bake-decision) · [Workflows](#bake-workflows) · [Statuses](#bake-status) · [Examples](#bake-examples) · [FAQ](#bake-faq)
 9. [Presets and sharing](#presets)
-10. [Settings and performance](#performance)
+10. [Settings and performance](#performance) · [Slower CPUs](#slow-cpu)
 11. [Troubleshooting and known limits](#troubleshooting)
 12. [Reporting problems](#reporting)
 13. [Glossary](#glossary)
@@ -420,7 +420,11 @@ Path ─────────── Body •──→ Forward      Body •
 
 Each follower uses Body's **Position**, timeline, **Laps**, **Endless**, and **Path LFO**. A follower can still set its own orientation and Azimuth keys. **Follow wander** starts on and shares Body's displacement. Turn it off for a source that should follow the drawn curve without that displacement. Plan and 3D show a pale offset curve, a dashed connection to Body, and the live position under the same visibility rules as other paths.
 
-The target must be a source with an enabled path of at least two points. Chains and cycles are refused. Linking replaces the follower's previous curve and **Coupling** assignment. **Unlink (keep as own path)** samples the offset curve into up to 64 points. Clearing Body's path or removing Body applies that conversion to all followers in one undoable command. The sampled path approximates the original motion and does not retain individual timing keys.
+The target must be a source, or the **Listener**, with an enabled path of at least two points. Chains and cycles are refused. The Listener can never follow a path, and a source that is itself followed cannot be linked. Linking replaces the follower's previous curve and **Coupling** assignment. **Unlink (keep as own path)** samples the offset curve into up to 64 points. Clearing Body's path or removing Body applies that conversion to all followers in one undoable command. The sampled path approximates the original motion and does not retain individual timing keys.
+
+**Following the Listener (first person).** When the Listener has an enabled path, **Listener** appears in the **Link to path…** list. A source linked to it follows the Listener's trajectory with its own **Forward / Left / Up** offset, for example footsteps that walk with the camera. Choose how **Forward** is turned with the **Forward** switch. **Path direction** (the default) follows the Listener's direction of movement. **Listener view** follows where the Listener looks, so the offset turns with Yaw (manual Yaw, Along path, Azimuth keys or Look at). Use it for first-person sound such as footsteps or breathing. You can switch it later in the follower's **Path** panel, one Undo step per change. If the Listener's path is cleared, every follower keeps its motion as its own path in the same Undo step. **Unlink all** is also available through the `path.unlinkAll` command. In **Plan** and **3D** the preview shows `preview approximates listener view` when it cannot reproduce the Listener's Yaw exactly without live playback data.
+
+A source cannot be followed by the Listener. Older plug-in builds (0.7.0 and earlier) cannot read a Listener link: they open the project with that source as a static source, and a newer build restores the link.
 
 Linked followers always use the live tail, including when **Follow wander** is off. Use **Link to path** with **Motion**, which renders moving tails live. If each object needs a baked tail, draw a separate path for each object. **Bake** processes eligible independent paths. The classic editor loads and saves rigs through the same processor.
 
@@ -853,6 +857,21 @@ Built-in choices include **Chamber hall - audience, row 6 (chamber orchestra)**,
 
 For large sessions use **Physical**, especially with third-order AmbiX. Try the lower ray budget while editing and restore the mix budget before your final bake. Leave enough host buffer headroom and check for dropouts at the project sample rate. If playback breaks up, raise the REAPER audio device buffer and try again. A 128-sample block at 48 kHz leaves about 2.7 ms for that block, and a 1,024-sample block leaves about 21 ms. These figures describe block duration. In scenes with [Scene States (Preview)](#scene-states) at **96 kHz / 128** with many points and third-order AmbiX, active blending between keys runs two tail convolutions in parallel and approaches the block budget until pausing for ≥100 ms collapses back to 1× load. With 0.2.2 the matching recorded-pass workflow was tested with different block sizes. Allow the engine to rebuild and check the bake status after changing the sample rate.
 
+<a name="slow-cpu"></a>
+
+### Performance on slower CPUs
+
+Verb Room models the direct sound, the early reflections of every source and a diffuse tail. Scenes with many sources and groups are the heaviest, for example a large hall with 32 stereo groups such as **VSL Grand Hall**. In our measurement the biggest share of block cost goes to the direct sound and early reflections, with more than half of the block time in such scenes. The tail is not the main cost.
+
+If playback crackles on a slower processor, especially at 256 samples and 48 kHz, check whether REAPER is processing the track live. A track is processed live while its MIDI editor is open, or while it is armed or recording. REAPER then cannot render its effects ahead of time, so Verb Room has to finish inside a single audio buffer.
+
+- **Allow Anticipative FX** on the track that hosts Verb Room, and do not arm that track. Record the dry signal first and add the room afterwards.
+- Use a **512–1,024-sample** buffer while mixing, and the small buffer only for tracking.
+- Use fewer simultaneous sources and groups, and simplify the room (fewer walls and points).
+- Lower the ray budget in **Tail · convolution** while editing, as described above.
+
+The cost of early reflections is planned to come down in later versions (see the [Roadmap](Roadmap_1.0_en.md)). No dates are promised.
+
 <a name="troubleshooting"></a>
 
 ## 11. Troubleshooting and known limits
@@ -873,7 +892,7 @@ xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Verb Room.vst3
 
 With more than four sources, early reflections update in batches and glide between updates during motion. The geometry is **2.5D**, with vertical walls and horizontal surfaces. Low-frequency wave modes are outside this model. The late tail is a statistical estimate, and the Energy analyzer shows modeled coverage with unit excitation. Treat the readouts as model diagnostics and audition the scene in the session.
 
-Version 0.7.0 is verified through isolated Windows x64 Release regression, Scene States engine/plugin/contract/WebView suites, and host VST3 smoke checks. Earlier REAPER verification by the owner covers pre-release 0.6.1, 0.5.3 timeline and automation changes, and releases through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2), while 0.6.2 was verified through isolated Windows x64 regression and transition suites. A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.7.0 release notes](Release_0.7.0_en.md)
+Version 0.7.5 is verified through isolated Windows x64 Release regression, tail-trace, Scene States and Listener-link engine/plugin/contract/WebView suites, and host VST3 smoke checks. Earlier REAPER verification by the owner covers pre-release 0.6.1, 0.5.3 timeline and automation changes, and releases through 0.5.2 (including 64-channel output bus in 0.3.1, `Mod Out` parameter linking in 0.3.0, MIDI feedback loopback in 0.4.0, clutter visibility + `OUT 2–4` indicators in 0.5.1, and Decca Tree / Spaced AB, Forest presets + Echo Portals, header A/B compare, Per-Stem IR export, widened Sources rows, and Theme source-colour toggle in 0.5.2), while 0.6.2 was verified through isolated Windows x64 regression and transition suites. A community tester tried 0.2.0 on a real Mac. Real-host testing on macOS and Linux machines, as well as performance on older four-core systems, remains open. [0.7.5 release notes](Release_0.7.5_en.md)
 
 <a name="reporting"></a>
 

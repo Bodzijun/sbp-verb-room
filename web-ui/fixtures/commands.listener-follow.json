@@ -1,0 +1,90 @@
+{
+  "fixtureMeta": {
+    "title": "Contract 1.7: commands for Listener links",
+    "valueSources": {
+      "messages": "protocol-example"
+    }
+  },
+  "messages": [
+    {
+      "schemaVersion": 1,
+      "sessionId": "editor-1",
+      "kind": "hello",
+      "payload": {
+        "supportedVersions": [
+          1
+        ],
+        "client": "verb-room-contract-1.7 (fixture)",
+        "ready": true,
+        "contractMinor": 7
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "sessionId": "editor-1",
+      "kind": "command",
+      "requestId": "listener-link-1",
+      "baseRevision": "1",
+      "payload": {
+        "op": "path.link",
+        "objects": [
+          1,
+          2
+        ],
+        "target": 32,
+        "offset": [
+          0.1,
+          0.2,
+          0.3
+        ],
+        "frame": "listener"
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "sessionId": "editor-1",
+      "kind": "command",
+      "requestId": "listener-link-2",
+      "baseRevision": "2",
+      "payload": {
+        "op": "path.setFollow",
+        "object": 1,
+        "frame": "path",
+        "followWander": false
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "sessionId": "editor-1",
+      "kind": "command",
+      "requestId": "listener-link-3",
+      "baseRevision": "3",
+      "payload": {
+        "op": "path.unlink",
+        "object": 1
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "sessionId": "editor-1",
+      "kind": "command",
+      "requestId": "listener-link-4",
+      "baseRevision": "4",
+      "payload": {
+        "op": "path.unlinkAll",
+        "target": 32
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "sessionId": "editor-1",
+      "kind": "command",
+      "requestId": "listener-link-5",
+      "baseRevision": "5",
+      "payload": {
+        "op": "path.clear",
+        "object": 32
+      }
+    }
+  ]
+}

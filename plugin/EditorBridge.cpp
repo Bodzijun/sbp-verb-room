@@ -238,7 +238,12 @@ juce::var EditorBridge::document() const {
     for (const auto& s : proc.getSources()) sources.add(sourceJson(s));
     const auto output = proc.getOutputCfg(); const auto tail = proc.getTailSettings(); const auto layers = proc.getLayerModes();
     juce::Array<juce::var> paths;
-    for(int o=0;o<=verbp::kMaxSources;++o){auto p=proc.getMovementPath(o);juce::Array<juce::var> pts;for(auto& q:p.points)pts.add(array({q[0],q[1],q[2]}));auto po=obj({{"points",pts},{"enabled",p.enabled},{"closed",p.closed},{"smooth",p.smooth},{"orient",p.orient},{"laps",p.laps}});if(p.endless)po.getDynamicObject()->setProperty("endless",true);if(p.endless||p.endlessPeriodS!=verbp::kDefaultEndlessPeriodS)po.getDynamicObject()->setProperty("endlessPeriodS",p.endlessPeriodS);if(p.lookAt){po.getDynamicObject()->setProperty("lookAt",true);if(p.lookPoint)po.getDynamicObject()->setProperty("lookPos",array({p.lookPos[0],p.lookPos[1],p.lookPos[2]}));else if(p.lookTarget>=0)po.getDynamicObject()->setProperty("lookTarget",p.lookTarget);}if(p.orientOffset!=0.0)po.getDynamicObject()->setProperty("orientOffset",p.orientOffset);if(p.group>=0)po.getDynamicObject()->setProperty("group",p.group);if(p.start!=0.0)po.getDynamicObject()->setProperty("start",p.start);if(p.end!=100.0)po.getDynamicObject()->setProperty("end",p.end);bool anyTime=false;for(const auto& t:p.times)if(t.has_value()){anyTime=true;break;}if(anyTime&&p.times.size()==p.points.size()){juce::Array<juce::var> ts;for(const auto& t:p.times)ts.add(t.has_value()?juce::var(*t):juce::var());po.getDynamicObject()->setProperty("times",ts);}bool anyEase=false;for(auto e:p.easings)if(e!=verbp::PathEasing::Linear){anyEase=true;break;}if(anyEase&&p.easings.size()==p.points.size()){juce::Array<juce::var> es;for(auto e:p.easings){const char* en="linear";if(e==verbp::PathEasing::EaseIn)en="easeIn";else if(e==verbp::PathEasing::EaseOut)en="easeOut";else if(e==verbp::PathEasing::EaseInOut)en="easeInOut";es.add(juce::String(en));}po.getDynamicObject()->setProperty("easings",es);}if(!p.azKeys.empty()){juce::Array<juce::var> aks;for(const auto& k:p.azKeys){const char* en="linear";if(k.easing==verbp::AzimuthEasing::EaseIn)en="easeIn";else if(k.easing==verbp::AzimuthEasing::EaseOut)en="easeOut";else if(k.easing==verbp::AzimuthEasing::EaseInOut)en="easeInOut";else if(k.easing==verbp::AzimuthEasing::Hold)en="hold";aks.add(obj({{"t",k.t},{"az",k.azDeg},{"easing",juce::String(en)}}));}po.getDynamicObject()->setProperty("azKeys",aks);}if(!p.lfo.isDefault()){po.getDynamicObject()->setProperty("lfo",obj({{"enabled",p.lfo.enabled},{"shape",juce::String(verbp::lfoShapeName(p.lfo.shape))},{"rateHz",p.lfo.rateHz},{"depth",p.lfo.depth},{"phaseDeg",p.lfo.phaseDeg},{"seed",(int)p.lfo.seed}}));}if(!p.wander.isDefault()){po.getDynamicObject()->setProperty("wander",obj({{"enabled",p.wander.enabled},{"ampHorizM",p.wander.ampHorizM},{"ampVertM",p.wander.ampVertM},{"rateHz",p.wander.rateHz},{"smoothness",p.wander.smoothness},{"pinEnds",p.wander.pinEnds},{"horizOnly",p.wander.horizOnly},{"seed",(int)p.wander.seed}}));}if(p.follow.active()){po.getDynamicObject()->setProperty("follow",obj({{"target",p.follow.target},{"offset",array({p.follow.offset[0],p.follow.offset[1],p.follow.offset[2]})},{"followWander",p.follow.followWander},{"frame",juce::String("path")}}));}paths.add(po);}
+    for(int o=0;o<=verbp::kMaxSources;++o){auto p=proc.getMovementPath(o);juce::Array<juce::var> pts;for(auto& q:p.points)pts.add(array({q[0],q[1],q[2]}));auto po=obj({{"points",pts},{"enabled",p.enabled},{"closed",p.closed},{"smooth",p.smooth},{"orient",p.orient},{"laps",p.laps}});if(p.endless)po.getDynamicObject()->setProperty("endless",true);if(p.endless||p.endlessPeriodS!=verbp::kDefaultEndlessPeriodS)po.getDynamicObject()->setProperty("endlessPeriodS",p.endlessPeriodS);if(p.lookAt){po.getDynamicObject()->setProperty("lookAt",true);if(p.lookPoint)po.getDynamicObject()->setProperty("lookPos",array({p.lookPos[0],p.lookPos[1],p.lookPos[2]}));else if(p.lookTarget>=0)po.getDynamicObject()->setProperty("lookTarget",p.lookTarget);}if(p.orientOffset!=0.0)po.getDynamicObject()->setProperty("orientOffset",p.orientOffset);if(p.group>=0)po.getDynamicObject()->setProperty("group",p.group);if(p.start!=0.0)po.getDynamicObject()->setProperty("start",p.start);if(p.end!=100.0)po.getDynamicObject()->setProperty("end",p.end);bool anyTime=false;for(const auto& t:p.times)if(t.has_value()){anyTime=true;break;}if(anyTime&&p.times.size()==p.points.size()){juce::Array<juce::var> ts;for(const auto& t:p.times)ts.add(t.has_value()?juce::var(*t):juce::var());po.getDynamicObject()->setProperty("times",ts);}bool anyEase=false;for(auto e:p.easings)if(e!=verbp::PathEasing::Linear){anyEase=true;break;}if(anyEase&&p.easings.size()==p.points.size()){juce::Array<juce::var> es;for(auto e:p.easings){const char* en="linear";if(e==verbp::PathEasing::EaseIn)en="easeIn";else if(e==verbp::PathEasing::EaseOut)en="easeOut";else if(e==verbp::PathEasing::EaseInOut)en="easeInOut";es.add(juce::String(en));}po.getDynamicObject()->setProperty("easings",es);}if(!p.azKeys.empty()){juce::Array<juce::var> aks;for(const auto& k:p.azKeys){const char* en="linear";if(k.easing==verbp::AzimuthEasing::EaseIn)en="easeIn";else if(k.easing==verbp::AzimuthEasing::EaseOut)en="easeOut";else if(k.easing==verbp::AzimuthEasing::EaseInOut)en="easeInOut";else if(k.easing==verbp::AzimuthEasing::Hold)en="hold";aks.add(obj({{"t",k.t},{"az",k.azDeg},{"easing",juce::String(en)}}));}po.getDynamicObject()->setProperty("azKeys",aks);}if(!p.lfo.isDefault()){po.getDynamicObject()->setProperty("lfo",obj({{"enabled",p.lfo.enabled},{"shape",juce::String(verbp::lfoShapeName(p.lfo.shape))},{"rateHz",p.lfo.rateHz},{"depth",p.lfo.depth},{"phaseDeg",p.lfo.phaseDeg},{"seed",(int)p.lfo.seed}}));}if(!p.wander.isDefault()){po.getDynamicObject()->setProperty("wander",obj({{"enabled",p.wander.enabled},{"ampHorizM",p.wander.ampHorizM},{"ampVertM",p.wander.ampVertM},{"rateHz",p.wander.rateHz},{"smoothness",p.wander.smoothness},{"pinEnds",p.wander.pinEnds},{"horizOnly",p.wander.horizOnly},{"seed",(int)p.wander.seed}}));}if(p.follow.active() && (p.follow.target != verbp::kListener || clientMinor >= 7)){
+        auto follow = obj({{"target",p.follow.target},{"offset",array({p.follow.offset[0],p.follow.offset[1],p.follow.offset[2]})},{"followWander",p.follow.followWander}});
+        if (p.follow.listenerFrame || p.follow.target != verbp::kListener)
+            follow.getDynamicObject()->setProperty("frame", p.follow.listenerFrame ? "listener" : "path");
+        po.getDynamicObject()->setProperty("follow",follow);
+    }paths.add(po);}
     auto doc = obj({{"paths",paths},{"sceneName", proc.getSceneName()}, {"scene", sceneJson(scene, proc.getAutomationRange(), home, clientMinor >= 6)}, {"sources", sources}, {"output", obj({{"layout", output.layout}, {"radiusM", output.radius}, {"micPattern", output.micPattern},
           {"ambisonicsNormalization", output.ambisonicsNormalization}, {"ambisonicsLevelDb", output.ambisonicsLevelDb}, {"dryFoldDown", output.dryFoldDown},
           {"deccaSpacingM", output.deccaSpacingM}, {"deccaCenterForwardM", output.deccaCenterForwardM}, {"deccaCenterTrimDb", output.deccaCenterTrimDb}, {"abSpacingM", output.abSpacingM}})},
@@ -352,10 +357,9 @@ juce::var EditorBridge::snapshotAttempt(int retries) {
     const int loadState = proc.getLoadState();
     auto caps = juce::JSON::parse(capabilityJson); caps.getDynamicObject()->setProperty("pluginVersion", VERB_WEB_PLUGIN_VERSION);
     prop(caps, "features").getDynamicObject()->setProperty("tail.motion", obj({{"available", true}, {"status", "available"}}));
-    if (clientMinor < 6) {
-        caps.getDynamicObject()->setProperty("contractMinor", clientMinor);
-        prop(caps, "features").getDynamicObject()->removeProperty("scene.states");
-    }
+    caps.getDynamicObject()->setProperty("contractMinor", clientMinor);
+    if (clientMinor < 6) prop(caps, "features").getDynamicObject()->removeProperty("scene.states");
+    if (clientMinor < 7) prop(caps, "features").getDynamicObject()->removeProperty("path.followListener");
     const auto motion = proc.webMotionTailState();
     const bool snapshotTailCurrent = motion == verb::Engine::MotionTailState::Off
         ? tailCurrent : motion == verb::Engine::MotionTailState::Ready;
@@ -416,8 +420,8 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
         int negotiatedMinor = 6;
         if (p.hasProperty("contractMinor")) {
             const auto cm = prop(p, "contractMinor");
-            if (!(cm.isInt() || cm.isInt64()) || (int)cm < 0 || (int)cm > 6)
-                return result(error(id, "invalid", "Invalid hello.contractMinor (expected integer 0..6)"));
+            if (!(cm.isInt() || cm.isInt64()) || (int)cm < 0 || (juce::int64)cm > 7)
+                return result(error(id, "invalid", "Invalid hello.contractMinor (expected integer 0..7)"));
             negotiatedMinor = (int)cm;
         }
         clientMinor = negotiatedMinor;
@@ -441,6 +445,10 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
     if (!ready) return result(error(id, "notReady", "Send hello before commands"));
     if (prop(message, "kind").toString() != "command" || id.isEmpty()) return result(error(id, "invalid", "Expected command with requestId"));
     const auto payload = prop(message, "payload"); const auto op = prop(payload, "op").toString();
+    if (clientMinor < 7 && (op == "path.unlinkAll" ||
+        ((op == "path.link" || op == "path.setFollow") && (prop(payload, "target") == juce::var(verbp::kListener) ||
+                                                           payload.hasProperty("frame")))))
+        return result(error(id, "unsupported", "Listener links and unlink-all require WebView contract 1.7.", false, "contract-minor-required"));
     const bool service = op == "output.resetClip" || op == "telemetry.subscribe" || op == "preferences.set" || op == "preset.list" || op == "catalogs.list" || op == "preset.load" || op == "preset.save" || op == "ir.export" || op == "source.loadDirectivityFile" || op == "analysis.start" || op == "analysis.cancel" || op == "rt60.start" || op == "rt60.cancel" || op == "reflections.query" || op == "editor.setFlags";
     if (service && prop(message, "baseRevision").toString() != decimal(proc.getRevision())) return array({error(id, "staleRevision", "Structural revision changed", true), snapshot()});
     if (op == "app.openExternal")
@@ -790,6 +798,8 @@ void EditorBridge::tick(bool isVisible, double now) {
                 const int target = path.follow.target;
                 if (path.enabled && target >= 0 && target < sourceCount && target != source)
                     rigMembers |= (uint64_t{1} << source) | (uint64_t{1} << target);
+                else if (path.enabled && clientMinor >= 7 && target == verbp::kListener)
+                    rigMembers |= uint64_t{1} << source;
             }
             if (rigMembers != 0) {
                 juce::Array<juce::var> poses;

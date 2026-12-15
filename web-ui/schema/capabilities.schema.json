@@ -177,6 +177,10 @@
         "features": {
           "type": "object",
           "properties": {
+            "path.followListener": {
+              "description": "Contract 1.7: source links to the Listener, Listener yaw frame, and path.unlinkAll.",
+              "$ref": "https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/Feature"
+            },
             "scene.states": {
               "description": "Contract 1.6 (0.7 Preview): discrete scene material states (1 axis, up to 3 keys, up to 32 overrides per key, 256 MB state memory budget), sceneStates.* commands, snapshot stateAxes/sceneState, status.load.sceneStates and sceneState modulation target.",
               "$ref": "https://verbroom.invalid/web-ui/schema/capabilities.schema.json#/$defs/SceneStatesFeature"
@@ -413,7 +417,7 @@
         "contractMinor": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 6
+          "maximum": 7
         }
       },
       "additionalProperties": false,
