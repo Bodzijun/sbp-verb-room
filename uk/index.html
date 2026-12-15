@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Verb Room — фізично змодельований ревербератор VST3. Намалюйте кімнату, і Motion оновлюватиме пізній хвіст у реальному часі під час руху.">
-  <title>Verb Room 0.7.0 — Фізично змодельований ревербератор зі станами сцени, Echo Portals, Motion і стем-шинами</title>
+  <title>Verb Room 0.7.5 — Фізично змодельований ревербератор зі станами сцени, Echo Portals, Motion і стем-шинами</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230a121b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2318b0ca%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%209%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%272.2%27 opacity=%27.7%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713.5%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%271.6%27 opacity=%27.4%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="../style.css">
   <link rel="alternate" hreflang="en" href="../index.html">
@@ -31,7 +31,7 @@
     <section class="hero" aria-labelledby="title">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="release">VST3 · 0.7.0 альфа</p>
+          <p class="release">VST3 · 0.7.5 альфа</p>
           <h1 id="title">Намалюйте кімнату.<br><em>Почуйте її в русі.</em></h1>
           <p class="lead">Фізично змодельований ревербератор. Побудуйте простір зі стін і матеріалів та рухайте в ньому джерела звуку й слухача. У Motion пізня реверберація реагує на цей рух у реальному часі без Bake.</p>
           <div class="hero-actions">
@@ -468,23 +468,23 @@
     <section class="section" id="whats-new" aria-labelledby="whats-new-title">
       <div class="wrap">
         <svg class="divider-wave" viewBox="0 0 128 28" aria-hidden="true"><path d="M0 14h24l5-5 5 10 6-15 6 20 7-13 7 7 6-7 5 6 5-3h52"/></svg>
-        <h2 id="whats-new-title">Що нового в 0.7.0</h2>
+        <h2 id="whats-new-title">Що нового в 0.7.5</h2>
         <div class="features">
           <div>
-            <h3>Стани сцени (Preview): двері, завіси й живі зміни матеріалів</h3>
-            <p>Задайте до трьох ключів матеріалів уздовж однієї автоматизованої осі (<strong>Scene State 1</strong>) і переходьте між ними під час відтворення без очікування на перебудову кімнати. Відчиняйте двері студії в суміжну живу кімнату, засувайте непрозорі настінні завіси в залі або з’єднуйте дві зали (до 4 точок рушія). Хвости сусідніх ключів змішуються наживо й після 100 мс спокою згортаються назад в одну згортку; прямий звук, ранні відбиття й дифракція теж слідують за готовими ключами. У бібліотеці є демо-кімната <strong>Studio door (Scene States, Preview)</strong>.</p>
+            <h3>Link to path слідує за слухачем</h3>
+            <p><strong>Listener</strong> тепер є ціллю в <strong>Path → Link to path…</strong>. Джерело йде за шляхом слухача зі своїм зсувом Forward / Left / Up (±50 м), наприклад кроки, що йдуть разом із камерою. <strong>Forward</strong> за замовчуванням береться з напрямку руху, а в режимі <strong>Listener view</strong> — з погляду слухача. Видалення або відв’язка слухача перетворює слідувачів на власні шляхи одним кроком Undo.</p>
           </div>
           <div>
-            <h3>Motion зі станами сцени</h3>
-            <p>У Motion рушій готує у фоні знімок хвоста для кожного ключа й змішує їх за Scene State 1. Підтримуються двері між двома суміжними кімнатами та закрита кімната з дахом і одним виходом назовні (наприклад, будинок на вулиці); інші топології показують <strong>Unavailable</strong> з кодом і грають базовий ключ. Еталоном лишається Physics.</p>
+            <h3>Швидше трасування хвоста</h3>
+            <p>Дешевший крок затухання, точний кеш проби довжини хвоста і спільні чанки роботи для кількох джерел. На одному ядрі з 48 000 променів трасування на нашій машині до 1,7× швидше (Hall Stereo 1,73×, Studio door 1,48×, Bedroom 1,39×, AmbiX3 1,24–1,35×). Результат залежить від CPU і сцени. Енергія хвоста змінюється не більше ніж на 8,4·10⁻¹¹ дБ по смугах, тож звук не змінюється.</p>
           </div>
           <div>
-            <h3>Edit room і Creative-модуляція</h3>
-            <p>Налаштовуйте стани в <strong>Edit room → Scene → Scene States (Preview)</strong>: режим редагування ключа, inline-перейменування й пересування ключів, бігунок Audition, пунктирна обводка ключів і напівпрозорий проріз <strong>Open aperture</strong> на плані, а також два пресети непрозорих завіс. У Creative глобальна ціль <strong>Scene state Δ</strong> дає змогу керувати Scene State 1 від руху, Path LFO чи зон-тригерів. Нові меню Navigation / Helpers / Objects групують перемикачі попереднього перегляду.</p>
+            <h3>Продуктивність на слабших CPU</h3>
+            <p>У Manual новий розділ: чому великі сцени (як зал із 32 групами) важкі, чому трек може тріщати на 256 семплах і 48 кГц, поки REAPER обробляє його «наживо» (відкритий MIDI-редактор, армований чи записуваний трек), і що допомагає. Зниження вартості прямого звуку й ранніх відбиттів заплановане на 0.8.</p>
           </div>
           <div>
-            <h3>Чесні межі Preview та сумісність</h3>
-            <p>Одна вісь, до 3 ключів, лише матеріали й спільний бюджет пам’яті станів 256 МБ. Перевизначення матеріалів призупиняють Bake (збережені таблиці не зникають), а Freeze RT60 береться з ключа 0. Додавання <code>Scene State 1–4</code> змістило параметр VST3 <strong>Bypass</strong> з індексу 299 на 303 (304 параметри хоста; ParamID Bypass не змінився), тож перевірте огинаючі Bypass у старих проєктах REAPER. Кімнати без станів сцени побітово збігаються з 0.6.2.</p>
+            <h3>Сумісність</h3>
+            <p>Нових параметрів хоста немає (304, <strong>Bypass</strong> на індексі 303). Контракт WebView 1.7 додає <code>path.followListener</code>. Старіші збірки відкривають джерело з прив’язкою до слухача як статичне. Побітові хеші хвоста відрізняються від 0.7.0; звук — ні.</p>
           </div>
         </div>
       </div>
@@ -585,7 +585,7 @@
 
     <section class="section" id="download" aria-labelledby="download-title">
       <div class="wrap">
-        <h2 id="download-title">Завантажити Verb Room 0.7.0</h2>
+        <h2 id="download-title">Завантажити Verb Room 0.7.5</h2>
         <p class="narrow">Windows x64, macOS Universal і Linux x86_64. Суму визначаєте ви, можна завантажити за нуль. Платежі підтримують розробку.</p>
         <div class="download-actions">
           <a class="cta" href="https://ko-fi.com/s/405ebacfcc">Завантажити Verb Room на Ko-fi</a>
@@ -625,16 +625,16 @@
         <h3 class="checksum-title">SHA-256 пакетів</h3>
         <dl class="hashes">
           <div>
-            <dt>VerbRoom-0.7.0-win64.zip</dt>
-            <dd><code>c3fbc41de5d9d7d9ce4c37e94f421e926588f1d07c7c5718eae9ee459a00cfbb</code></dd>
+            <dt>VerbRoom-0.7.5-win64.zip</dt>
+            <dd><code>c07f663bf283c0df49c41d33ad07f42f9d412068835255b2a2fb29c2910ec968</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.7.0-macos-universal.zip</dt>
-            <dd><code>ac3f42aa3c0b112e3b693222db0fde9c5aa12cd4a2c9ad47d2caed98f016425b</code></dd>
+            <dt>VerbRoom-0.7.5-macos-universal.zip</dt>
+            <dd><code>4224b046ab325dc5898a90ac677b21bc774976e5295aec47b390aff21ba49356</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.7.0-linux-x86_64.tar.gz</dt>
-            <dd><code>2fb9c7e10fe04a61cc82a006f9f9e5af5805d87aafc0edc438a8cc8e19e8ac1d</code></dd>
+            <dt>VerbRoom-0.7.5-linux-x86_64.tar.gz</dt>
+            <dd><code>4e74075a9e8f8027877425b7545093e5c214fbbe06235beb64fa45cee127288a</code></dd>
           </div>
         </dl>
       </div>
@@ -667,11 +667,12 @@
         <h2 id="limits">Відомі обмеження</h2>
         <ul>
           <li>Verb Room — альфа-версія. Плагін тестували в REAPER під Windows. Автоматизовані перевірки продуктивності охоплюють сцени з багатьма джерелами. Прослуховування в реальних сесіях і тести продуктивності на старіших чотириядерних системах ще попереду.</li>
-          <li>Версію 0.2.0 перевіряв на реальному Mac тестувальник зі спільноти; 0.2.1–0.7.0 на Mac ще не перевіряли. Щоб скористатися командами хоста, яких редактор macOS не обробляє, клацніть поза вікном плагіна. Збірка для Linux має лише класичний інтерфейс, і в реальному хості її ще не пробували.</li>
+          <li>Версію 0.2.0 перевіряв на реальному Mac тестувальник зі спільноти; 0.2.1–0.7.5 на Mac ще не перевіряли. Щоб скористатися командами хоста, яких редактор macOS не обробляє, клацніть поза вікном плагіна. Збірка для Linux має лише класичний інтерфейс, і в реальному хості її ще не пробували.</li>
           <li>Враховуйте час запуску Motion і спільне згасання від п’яти джерел. Прив’язані джерела використовують живий хвіст. MIDI out у Creative під час відтворення, що повертається до семплера, який подає аудіо у Verb Room, перевірено в REAPER на Windows. Варіанти маршрутизації та Bake описано в <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.4.0_uk.md">огляді 0.4.0</a>.</li>
           <li>Мультивихід VST3 (<code>Out 1–4</code> і від <code>Sources</code> до <code>Sources 32</code>) залежить від підтримки хоста. У REAPER увімкніть допоміжні входи й виходи в Pin Connector і задайте <code>Plug-in bus size = 2</code>. Хости, що ігнорують допоміжні виходи ефектів, усе одно можуть рендерити стеми послідовно через Source <strong>Solo</strong>.</li>
           <li><strong>FX portal</strong> — Preview. У вузьких високих смугах бюджет секцій Dispersion обмежує довжину свіпу (панель показує ефективне значення); зміна довгого свіпу може стати чутною лише приблизно через 0,3 с. Версія 0.6.0 читає FX-портал як Echo, навіть із вимкненим Echo.</li>
           <li><strong>Scene States</strong> — Preview: 1 активна вісь, до 3 ключів, до 32 перевизначень на ключ, лише матеріали та спільний резидентний бюджет пам’яті 256 МБ. Перевизначення матеріалів призупиняють Bake (<strong>Bake paused: Scene States</strong>; збережені таблиці не видаляються), а <strong>Freeze</strong> RT60 береться з ключа 0. <strong>Motion</strong> слідує за станами лише для одних дверей між двома суміжними кімнатами або однієї закритої кімнати з дахом і одним виходом; інші планування показують <strong>Unavailable</strong> і грають базовий ключ. Від 88,2 кГц використовуйте буфер від 512 семплів. На 96 кГц / 128 семплів у важких багатоканальних сценах (наприклад, 64 точки з AmbiX3) активне змішування хвостів наближається до бюджету блоку, доки не згорнеться після 100 мс; NUPC і гібридний хвіст заплановано на 0.8. Класичний редактор не має елементів керування Scene States. Старі збірки грають ключ 0 із пресетів 0.7.0 і втрачають стани при повторному збереженні. У хостах, що прив’язують автоматизацію за індексом параметра (наприклад, REAPER), перевірте огинаючі Bypass у проєктах, збережених у 0.6.x: Bypass змістився з індексу 299 на 303.</li>
+          <li><strong>Слабші CPU.</strong> Великі сцени (наприклад, зал із 32 групами) на старіших процесорах можуть тріщати на малих буферах, поки хост обробляє трек «наживо» (відкритий MIDI-редактор, армований чи записуваний трек). Допомагають Anticipative FX, буфер 512–1024 семпли під час мікшування, менше джерел і груп або простіший зал. 0.7.5 пришвидшує трасування хвоста, але не вартість прямого звуку й ранніх відбиттів на блок; це заплановано на 0.8. Див. розділ Manual про слабші CPU.</li>
           <li><strong>Direct occlusion</strong> зазвичай запізнюється на один-два сегменти обробки й охоплює лише прямий звук; при 100% дифрагований звук може лишатися чутним. Модуляцію <strong>Doppler amount</strong> відкладено. У сцені з 32 джерелами, 64 точками й виходом AmbiX3 вимкнення маршрутів або перемикання стем-шин раніше давало поодинокі блоки близько 25–43 мс; з 0.6.2 ці перемикання виконуються на місці, і наші виміри на Windows показують близько 6–9 мс. На 96 кГц постійне навантаження важкої 4-групової сцени AmbiX3 усе ще може перевищувати бюджет блоку; легший хвіст заплановано на 0.8.</li>
           <li>Геометрія 2,5D обмежена вертикальними стінами й горизонтальними підлогами, стелями та плитами. Модель ґрунтується на геометричній акустиці без низькочастотних кімнатних мод. Пізній хвіст оцінюється статистично.</li>
           <li>Великі сцени можуть відчутно навантажувати процесор, особливо з AmbiX третього порядку в Creative. Для таких проєктів спробуйте Physical. Запікання шляху у великій сцені може тривати близько 1–2 хвилин залежно від сцени, процесора й навантаження.</li>
@@ -682,17 +683,17 @@
 
     <section class="section" aria-labelledby="changes">
       <div class="wrap split">
-        <h2 id="changes">Що змінилося у 0.7.0</h2>
+        <h2 id="changes">Що змінилося у 0.7.5</h2>
         <div>
           <ul>
-            <li><strong>Стани сцени (Preview).</strong> Одна автоматизована вісь (<code>Scene State 1</code>), до 3 ключів матеріалів, змішування хвостів із компенсацією кореляції та згортання до 1× CPU після 100 мс, а також живі переходи прямого звуку, ранніх відбиттів і дифракції.</li>
-            <li><strong>Motion.</strong> Знімки хвоста для кожного ключа: двері між двома кімнатами та закрита кімната з дахом і одним виходом; в інших випадках зрозумілі коди <strong>Unavailable</strong>.</li>
-            <li><strong>Edit room і модуляція.</strong> Панель Scene States з режимом редагування ключа, Audition, індикатором <code>Live</code>, пресети непрозорих завіс, меню видимості попереднього перегляду та глобальна Creative-ціль <code>Scene state Δ</code> (контракт WebView 1.6).</li>
-            <li><strong>Параметри хоста.</strong> Додано <code>Scene State 1–4</code> (індекси 299–302); VST3 <strong>Bypass</strong> змістився з індексу 299 на 303 (разом 304; ParamID без змін).</li>
-            <li><strong>Сумісність.</strong> Кімнати без станів сцени побітово збігаються з 0.6.2; старі збірки відкривають пресети 0.7.0 і грають ключ 0. NUPC і гібридний хвіст заплановано на 0.8.</li>
+            <li><strong>Link to path.</strong> Слухач — ціль із зсувами Forward / Left / Up і системою Forward <code>path</code> або <code>listener</code>.</li>
+            <li><strong>Трасування хвоста.</strong> До 1,7× швидше на одному ядрі; спільні чанки для кількох джерел побітово однакові за будь-якої кількості воркерів.</li>
+            <li><strong>Manual.</strong> Новий розділ про продуктивність на слабших CPU.</li>
+            <li><strong>Контракт WebView 1.7.</strong> <code>capabilities.features["path.followListener"]</code>, ціль 32 для слухача та <code>frame</code>.</li>
+            <li><strong>Сумісність.</strong> Нових параметрів хоста немає; пресети без прив’язки до слухача поводяться як у 0.7.0. NUPC, гібридний хвіст і профіль «слабкий CPU» заплановано на 0.8.</li>
           </ul>
-          <p><a href="#video-070">Переглянути демо 0.7.0</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Release_0.7.0_uk.md">Повні нотатки випуску 0.7.0</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_uk.md">Дорожня карта до 1.0</a></p>
-          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Manual_uk.md">Посібник користувача</a>, зокрема про стани сцени й запікання шляхів. Попередній випуск: <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.6.2_uk.md">нотатки 0.6.2</a>.</p>
+          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Release_0.7.5_uk.md">Повні нотатки випуску 0.7.5</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_uk.md">Дорожня карта до 1.0</a> · <a href="#video-070">Переглянути демо 0.7.0</a></p>
+          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Manual_uk.md">Посібник користувача</a>, зокрема <a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Manual_uk.md#slow-cpu">продуктивність на слабших CPU</a>. Попередній випуск: <a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Release_0.7.0_uk.md">нотатки 0.7.0</a>.</p>
         </div>
       </div>
     </section>
@@ -709,7 +710,7 @@
       </div>
     </section>
   </main>
-  <footer class="footer"><div class="wrap"><p>Verb Room 0.7.0 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Підтримати проєкт</a><a lang="en" hreflang="en" href="../index.html">English version</a></div></div></footer>
+  <footer class="footer"><div class="wrap"><p>Verb Room 0.7.5 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Підтримати проєкт</a><a lang="en" hreflang="en" href="../index.html">English version</a></div></div></footer>
   <dialog class="support-dialog" id="support-dialog" aria-labelledby="support-dialog-title">
     <div class="support-dialog-panel">
       <div class="support-dialog-head">

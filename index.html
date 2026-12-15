@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Verb Room is a physically based VST3 room reverb. Draw a room, then use Motion to update the late tail in real time as sources and the listener move.">
-  <title>Verb Room 0.7.0 – Physically based room reverb with Scene States, Echo Portals, Motion and stem buses</title>
+  <title>Verb Room 0.7.5 – Physically based room reverb with Scene States, Echo Portals, Motion and stem buses</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230a121b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2318b0ca%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%209%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%272.2%27 opacity=%27.7%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713.5%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%271.6%27 opacity=%27.4%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <link rel="alternate" hreflang="uk" href="uk/index.html">
@@ -31,7 +31,7 @@
     <section class="hero" aria-labelledby="title">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="release">VST3 · 0.7.0 alpha</p>
+          <p class="release">VST3 · 0.7.5 alpha</p>
           <h1 id="title">Draw the room.<br><em>Hear it move.</em></h1>
           <p class="lead">A physically based room reverb. Build a space from walls and materials, then move sound sources and the listener through it. With Motion, the late reverb follows that movement in real time without Bake.</p>
           <div class="hero-actions">
@@ -468,23 +468,23 @@
     <section class="section" id="whats-new" aria-labelledby="whats-new-title">
       <div class="wrap">
         <svg class="divider-wave" viewBox="0 0 128 28" aria-hidden="true"><path d="M0 14h24l5-5 5 10 6-15 6 20 7-13 7 7 6-7 5 6 5-3h52"/></svg>
-        <h2 id="whats-new-title">What’s new in 0.7.0</h2>
+        <h2 id="whats-new-title">What’s new in 0.7.5</h2>
         <div class="features">
           <div>
-            <h3>Scene States (Preview): doors, curtains and live material changes</h3>
-            <p>Define up to three material keys along one automatable axis (<strong>Scene State 1</strong>) and move between them during playback without waiting for a room rebuild. Open a studio door to an adjacent live room, draw opaque wall curtains across a hall, or couple two halls (up to 4 engine points). Tails of neighbouring keys are blended in real time and collapse back to a single convolution after 100 ms of steady state; direct sound, early reflections and diffraction follow the ready keys too. A demo room, <strong>Studio door (Scene States, Preview)</strong>, is included.</p>
+            <h3>Link to path follows the Listener</h3>
+            <p>The <strong>Listener</strong> is now a target in <strong>Path → Link to path…</strong>. A source follows the Listener’s path with its own Forward / Left / Up offset (±50 m), for example footsteps that walk with the camera. <strong>Forward</strong> follows the direction of travel by default, or the Listener’s view (<strong>Listener view</strong>). Deleting or unlinking the Listener turns the followers into their own paths in one Undo step.</p>
           </div>
           <div>
-            <h3>Motion with Scene States</h3>
-            <p>In Motion the engine prepares a background tail snapshot for every key and mixes them by Scene State 1. A door between two adjacent rooms and a sealed room with a roof and one exit to open space (for example, a house on a street) are supported; other topologies show <strong>Unavailable</strong> with a code and play the base key. Physics remains the reference.</p>
+            <h3>Faster tail tracing</h3>
+            <p>A cheaper attenuation step, an exact cache for the tail-length probe and shared work chunks for several sources. On one core with 48,000 rays, tracing is up to 1.7× faster on our machine (Hall Stereo 1.73×, Studio door 1.48×, Bedroom 1.39×, AmbiX3 1.24–1.35×). Results depend on the CPU and the scene. The tail energy changes by at most 8.4·10⁻¹¹ dB per band, so the sound is unchanged.</p>
           </div>
           <div>
-            <h3>Edit room and Creative modulation</h3>
-            <p>Configure states in <strong>Edit room → Scene → Scene States (Preview)</strong>: Key edit mode, inline key renaming and repositioning, an Audition slider, dashed key outlines and a semi-transparent <strong>Open aperture</strong> preview in Plan view, plus two opaque wall curtain presets. In Creative mode the global <strong>Scene state Δ</strong> target lets motion, Path LFO or trigger zones drive Scene State 1. New Navigation / Helpers / Objects menus group the preview toggles.</p>
+            <h3>Performance on slower CPUs</h3>
+            <p>The Manual has a new section on why big scenes (such as a 32-group hall) are heavy, why a track can crackle at 256 samples and 48 kHz while REAPER processes it live (open MIDI editor, armed or recording track), and what helps. Lowering the cost of direct sound and early reflections is planned for 0.8.</p>
           </div>
           <div>
-            <h3>Honest Preview limits and compatibility</h3>
-            <p>One axis, up to 3 keys, materials only, and a shared 256 MB state memory budget. Material overrides pause Bake (saved tables are kept), and Freeze RT60 uses Key 0. Adding <code>Scene State 1–4</code> moves the VST3 <strong>Bypass</strong> parameter from index 299 to 303 (304 host parameters; the Bypass ParamID is unchanged), so check Bypass envelopes in older REAPER projects. Rooms without Scene States stay bit-identical to 0.6.2.</p>
+            <h3>Compatibility</h3>
+            <p>No new host parameters (304, <strong>Bypass</strong> at index 303). WebView contract 1.7 adds <code>path.followListener</code>. Older builds open a Listener-linked source as a static source. Bit-for-bit tail hashes differ from 0.7.0; the sound does not.</p>
           </div>
         </div>
       </div>
@@ -585,7 +585,7 @@
 
     <section class="section" id="download" aria-labelledby="download-title">
       <div class="wrap">
-        <h2 id="download-title">Download Verb Room 0.7.0</h2>
+        <h2 id="download-title">Download Verb Room 0.7.5</h2>
         <p class="narrow">Windows x64, macOS Universal and Linux x86_64. Pay what you want, including zero. Payments support development.</p>
         <div class="download-actions">
           <a class="cta" href="https://ko-fi.com/s/405ebacfcc">Get Verb Room on Ko-fi</a>
@@ -625,16 +625,16 @@
         <h3 class="checksum-title">Package SHA-256</h3>
         <dl class="hashes">
           <div>
-            <dt>VerbRoom-0.7.0-win64.zip</dt>
-            <dd><code>c3fbc41de5d9d7d9ce4c37e94f421e926588f1d07c7c5718eae9ee459a00cfbb</code></dd>
+            <dt>VerbRoom-0.7.5-win64.zip</dt>
+            <dd><code>c07f663bf283c0df49c41d33ad07f42f9d412068835255b2a2fb29c2910ec968</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.7.0-macos-universal.zip</dt>
-            <dd><code>ac3f42aa3c0b112e3b693222db0fde9c5aa12cd4a2c9ad47d2caed98f016425b</code></dd>
+            <dt>VerbRoom-0.7.5-macos-universal.zip</dt>
+            <dd><code>4224b046ab325dc5898a90ac677b21bc774976e5295aec47b390aff21ba49356</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.7.0-linux-x86_64.tar.gz</dt>
-            <dd><code>2fb9c7e10fe04a61cc82a006f9f9e5af5805d87aafc0edc438a8cc8e19e8ac1d</code></dd>
+            <dt>VerbRoom-0.7.5-linux-x86_64.tar.gz</dt>
+            <dd><code>4e74075a9e8f8027877425b7545093e5c214fbbe06235beb64fa45cee127288a</code></dd>
           </div>
         </dl>
       </div>
@@ -667,11 +667,12 @@
         <h2 id="limits">Known limitations</h2>
         <ul>
           <li>Verb Room is alpha software. Windows is the platform tested in REAPER. Automated performance checks cover multi-source scenes. Live listening and performance on older four-core systems remain open.</li>
-          <li>Version 0.2.0 was tested on a real Mac by a community tester; 0.2.1 through 0.7.0 have yet to be tested on a Mac. When the macOS editor has focus, click outside it to use host shortcuts the editor does not handle. The Linux build has the classic interface only and has not been tried in a real host yet.</li>
+          <li>Version 0.2.0 was tested on a real Mac by a community tester; 0.2.1 through 0.7.5 have yet to be tested on a Mac. When the macOS editor has focus, click outside it to use host shortcuts the editor does not handle. The Linux build has the classic interface only and has not been tried in a real host yet.</li>
           <li>Allow for Motion’s start-up and shared decay with five or more sources. Linked followers use the live tail. MIDI out in Creative during playback, returning to a sampler that feeds Verb Room, was tested in REAPER on Windows. See <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.4.0_en.md">the 0.4.0 details</a> for routing and Bake options.</li>
           <li>VST3 multi-out routing (<code>Out 1–4</code> and <code>Sources</code> to <code>Sources 32</code>) depends on host support. In REAPER, enable auxiliary inputs and outputs in Pin Connector and set <code>Plug-in bus size = 2</code>. Hosts that ignore auxiliary effect outputs can still render stems one after another with Source <strong>Solo</strong>.</li>
           <li><strong>FX portal</strong> is a Preview. At narrow, high bands the Dispersion section budget limits the sweep length (the panel shows the effective value); changing a long sweep can take up to about 0.3 s to become audible. Version 0.6.0 reads an FX portal as Echo, even with Echo off.</li>
           <li><strong>Scene States</strong> is a Preview: 1 active axis, up to 3 keys, up to 32 overrides per key, materials only, and a shared 256 MB resident memory budget. Material overrides pause Bake (<strong>Bake paused: Scene States</strong>; saved tables are kept), and <strong>Freeze</strong> RT60 uses Key 0. <strong>Motion</strong> follows the states only for one door between two adjacent rooms or one sealed room with a roof and a single exit; other layouts show <strong>Unavailable</strong> and play the base key. At 88.2 kHz and above, use a 512-sample buffer or larger. At 96 kHz / 128 samples with heavy multichannel scenes (for example 64 points with AmbiX3), active tail blending approaches the block budget until it collapses after 100 ms; NUPC and a hybrid tail are planned for 0.8. The classic editor has no Scene States controls. Older builds play Key 0 from 0.7.0 presets and drop Scene States if the preset is saved again. In hosts that bind automation by parameter index (for example REAPER), re-check Bypass envelopes in projects saved with 0.6.x: Bypass moved from index 299 to 303.</li>
+          <li><strong>Slower CPUs.</strong> Big scenes (for example a 32-group hall) can crackle on older processors at small buffers while the host processes the track live (open MIDI editor, armed or recording track). Use Anticipative FX, a 512–1,024-sample buffer while mixing, fewer sources and groups, or a simpler room. 0.7.5 speeds up tail tracing but not the per-block cost of direct sound and early reflections; that is planned for 0.8. See the Manual section on slower CPUs.</li>
           <li><strong>Direct occlusion</strong> typically lags by one or two processing segments and covers only the direct sound; at 100% diffracted sound can still be audible. <strong>Doppler amount</strong> modulation is deferred. In a scene with 32 sources, 64 points and AmbiX3 output, disabling routes or switching stem buses used to produce single blocks of about 25–43 ms; since 0.6.2 these switches are made in place, and our Windows measurements show about 6–9 ms. At 96 kHz the steady load of a heavy 4-group AmbiX3 scene can still exceed the block budget; a lighter tail is planned for 0.8.</li>
           <li>Geometry is 2.5D: vertical walls and horizontal floors, ceilings, and plates. The model covers geometric acoustics without low-frequency room modes. The tail is a statistical estimate.</li>
           <li>Large scenes can be CPU-intensive, especially with third-order AmbiX in Creative mode. Try Physical mode for large sessions. A large-scene path bake can take about 1–2 minutes depending on the scene, CPU, and system load.</li>
@@ -682,17 +683,17 @@
 
     <section class="section" aria-labelledby="changes">
       <div class="wrap split">
-        <h2 id="changes">What changed in 0.7.0</h2>
+        <h2 id="changes">What changed in 0.7.5</h2>
         <div>
           <ul>
-            <li><strong>Scene States (Preview).</strong> One automatable axis (<code>Scene State 1</code>), up to 3 material keys, correlation-compensated tail blending that collapses back to 1× CPU after 100 ms, and live direct, early and diffraction transitions.</li>
-            <li><strong>Motion.</strong> Per-key tail snapshots for a door between two rooms and for a sealed room with a roof and one exit; clear <strong>Unavailable</strong> codes otherwise.</li>
-            <li><strong>Edit room and modulation.</strong> Scene States panel with Key edit mode, Audition, <code>Live</code> key indicator, opaque wall curtain presets, preview visibility menus and the global Creative target <code>Scene state Δ</code> (WebView contract 1.6).</li>
-            <li><strong>Host parameters.</strong> Added <code>Scene State 1–4</code> (indices 299–302); VST3 <strong>Bypass</strong> moved from index 299 to 303 (304 in total; ParamID unchanged).</li>
-            <li><strong>Compatibility.</strong> Rooms without Scene States are bit-identical to 0.6.2; older builds load 0.7.0 presets and play Key 0. NUPC and a hybrid tail are planned for 0.8.</li>
+            <li><strong>Link to path.</strong> The Listener is a target with Forward / Left / Up offsets and a Forward frame of <code>path</code> or <code>listener</code>.</li>
+            <li><strong>Tail tracing.</strong> Up to 1.7× faster tracing on one core; shared chunks for several sources are bitwise identical on any worker count.</li>
+            <li><strong>Manual.</strong> New section on performance on slower CPUs.</li>
+            <li><strong>WebView contract 1.7.</strong> <code>capabilities.features["path.followListener"]</code>, target 32 for the Listener, and <code>frame</code>.</li>
+            <li><strong>Compatibility.</strong> No new host parameters; presets without a Listener link behave as in 0.7.0. NUPC, a hybrid tail and a weak-CPU profile are planned for 0.8.</li>
           </ul>
-          <p><a href="#video-070">Watch the 0.7.0 demo</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Release_0.7.0_en.md">Read the 0.7.0 release notes</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_en.md">See the roadmap to 1.0</a></p>
-          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Manual_en.md">Read the user manual</a>, including Scene States and a guide to baking paths. Previous: <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.6.2_en.md">0.6.2 release notes</a>.</p>
+          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Release_0.7.5_en.md">Read the 0.7.5 release notes</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_en.md">See the roadmap to 1.0</a> · <a href="#video-070">Watch the 0.7.0 demo</a></p>
+          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Manual_en.md">Read the user manual</a>, including <a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Manual_en.md#slow-cpu">performance on slower CPUs</a>. Previous: <a href="https://github.com/Bodzijun/sbp-verb-room/blob/next/docs/Release_0.7.0_en.md">0.7.0 release notes</a>.</p>
         </div>
       </div>
     </section>
@@ -709,7 +710,7 @@
       </div>
     </section>
   </main>
-  <footer class="footer"><div class="wrap"><p>Verb Room 0.7.0 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Support the project</a><a lang="uk" hreflang="uk" href="uk/index.html">Українська версія</a></div></div></footer>
+  <footer class="footer"><div class="wrap"><p>Verb Room 0.7.5 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Support the project</a><a lang="uk" hreflang="uk" href="uk/index.html">Українська версія</a></div></div></footer>
   <dialog class="support-dialog" id="support-dialog" aria-labelledby="support-dialog-title">
     <div class="support-dialog-panel">
       <div class="support-dialog-head">

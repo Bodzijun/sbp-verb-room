@@ -1,9 +1,9 @@
 {
-  "version": "0.7.0",
+  "version": "0.7.5",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "Scene States (Preview): move between up to 3 room material keys (doors, curtains, panels, coupled halls) during playback via host Scene State 1 or Creative modulation; Motion follows the states for a door between two rooms or a sealed room with a roof and one exit.",
-    "Edit room has a Scene States panel with Key edit mode, Audition and opaque wall curtain presets; a demo room, Studio door, is included.",
-    "Host Bypass moved from parameter index 299 to 303 (304 VST3 parameters; ParamID unchanged). Check Bypass envelopes in 0.6.x projects in hosts that bind by index, such as REAPER."
+    "Link to path now follows the Listener (first person): a source follows the Listener's path with its own Forward / Left / Up offset.",
+    "Faster tail tracing: up to 1.7x on one core in our measurements; tail energy changes by at most 8.4e-11 dB per band.",
+    "New Manual section on performance on slower CPUs. No new host parameters; Bypass stays at index 303."
   ]
 }
