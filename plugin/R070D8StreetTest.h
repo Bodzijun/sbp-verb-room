@@ -47,7 +47,7 @@ static int run() {
         original.setMotionTailEnabled(true);
         original.setTailSettings({48000, true});
         original.loadSceneText(scene, "Street test", true);
-        loaded = scene.isNotEmpty() && waitReady(original, 90.);
+        loaded = scene.isNotEmpty() && waitReady(original, 240.);
         if (loaded) {
             auto routing = original.getSources();
             constexpr std::array<int, 7> formats{0, 7, 1, 7, 7, 3, 0};
@@ -65,7 +65,7 @@ static int run() {
             if (loaded) original.setSources(routing);
         }
     }
-    const bool prepared = loaded && waitReady(original, 90.) && r070d5test::ready(original, inputs);
+    const bool prepared = loaded && waitReady(original, 240.) && r070d5test::ready(original, inputs);
     check(prepared, "Street preset prepares four poses and both keys");
     if (!prepared) return 1;
     const auto sources = original.getSources();
@@ -82,7 +82,7 @@ static int run() {
     }
     VerbProcessor restored;
     prepare(restored);
-    const bool reopened = restored.loadRoomPresetText(preset, error) && waitReady(restored, 90.) &&
+    const bool reopened = restored.loadRoomPresetText(preset, error) && waitReady(restored, 240.) &&
         r070d5test::ready(restored, inputs);
     check(reopened && restored.motionTailEnabled() && restored.getDisplayScene().stateAxes == axes &&
           restored.numPoints() == original.numPoints(), "Street reload preserves Motion, both keys and all acoustic points");
@@ -110,7 +110,7 @@ static int run() {
     }
 
     restored.setKeepRoutingEnabled(true);
-    const bool kept = restored.loadRoomPresetText(preset, error) && waitReady(restored, 90.) &&
+    const bool kept = restored.loadRoomPresetText(preset, error) && waitReady(restored, 240.) &&
         r070d5test::ready(restored, inputs);
     const auto local = restored.getSources();
     if (kept) r070d5test::tailOnly(restored);

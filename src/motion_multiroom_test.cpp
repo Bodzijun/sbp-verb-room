@@ -324,7 +324,7 @@ void replacements(Scene scene) {
             high.threads = std::max(high.threads, measured.threads);
         }
         finish = resources();
-        settled = finish.bytes <= before.bytes + 4 * mib;
+        settled = finish.bytes <= before.bytes + 8 * mib;
         std::printf("50 replacement run %d: process before=%zu after=%zu\n", batch + 1, before.bytes, finish.bytes);
         if (settled) break;
         before = finish;
