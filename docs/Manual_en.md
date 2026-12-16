@@ -851,7 +851,12 @@ Built-in choices include **Chamber hall - audience, row 6 (chamber orchestra)**,
 ## 10. Settings and performance
 
 - **Output / microphones** contains **Layout**, **Microphones**, **Show microphone array to scale**, and **Radius**. Check **Rendered / host** and the output meters when setting up surround.
-- **Tail · convolution** contains **Quality**, **Tail rays**, and **Adaptive**. **Preview · 12,000**, **Mix · 48,000**, and **Render · 192,000** set the base ray budget. **Tail rays** sets it manually (8,000–384,000). With any other value the **Quality** menu shows **Custom**. **Adaptive** allows bounded refinement. Changes in quality can invalidate a bake.
+- **Tail · convolution** contains **Quality**, **CPU Mode**, **Tail rays**, and **Adaptive**. **Preview · 12,000**, **Mix · 48,000**, and **Render · 192,000** set the base ray budget. **Tail rays** sets it manually (8,000–384,000). With any other value the **Quality** menu shows **Custom**. **Adaptive** allows bounded refinement. Changes in quality can invalidate a bake.
+- **CPU Mode** is also available under **Decay** in Classic UI. On slower computers, choose **Eco 1** to reduce the cost of early reflections or **Eco 2** for a little more headroom.
+  - **Full** is the default and renders the full early reflection field.
+  - **Eco 1** drops the weakest early reflections and keeps the direct sound, diffracted arrivals, and the first eight reflections. CPU use was about 15–20% lower in the reference measurements.
+  - **Eco 2** drops more weak reflections and uses linear delay interpolation after 12 ms for reflections on non-coincident receivers. Savings depend on the room and layout. Early reflections prepared for Scene States with acoustic overrides retain their taps.
+  - CPU Mode switches while audio is running and keeps the current reverb tail. The DAW project saves the selection. Loading a `.verbroom` preset, recalling an A/B snapshot, or auditioning a Scene State keeps the current selection.
 - **Physics** has **Edge diffraction**. The **Array / host** column has **Keep processing during silence**, which is off by default. REAPER can stop calling a silent plug-in after the reported tail. An alternative is the plug-in's REAPER **Compatibility settings → Ignore plug-in reported tail size**.
 - **Theme** has **Accent**, **Background tint**, **Tint strength**, viewport palettes and per-element colors, an **Energy palette**, **Material-class colours instead of theme roles**, and **Source colours instead of theme role** (colour source markers, multi-channel points, and labels by per-source colour in the 2D/3D viewport). **Mouse wheel changes values (Alt+wheel always does)** is off by default to protect values when scrolling. **Classic UI** is in **Theme** on supported platforms.
 
@@ -869,6 +874,7 @@ If playback crackles on a slower processor, especially at 256 samples and 48 kHz
 - Use a **512–1,024-sample** buffer while mixing, and the small buffer only for tracking.
 - Use fewer simultaneous sources and groups, and simplify the room (fewer walls and points).
 - Lower the ray budget in **Tail · convolution** while editing, as described above.
+- Switch **CPU Mode** in **Settings → Tail · convolution** to **Eco 1** (or **Eco 2** for heavier scenes) to reduce early-reflection CPU load without losing room presets or A/B settings, then return to **Full** for critical offline renders if needed.
 
 The cost of early reflections is planned to come down in later versions (see the [Roadmap](Roadmap_1.0_en.md)). No dates are promised.
 

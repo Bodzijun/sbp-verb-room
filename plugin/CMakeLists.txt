@@ -104,6 +104,10 @@ if(MSVC)
   target_link_options(VerbPluginTest PRIVATE /STACK:4194304)
 endif()
 
+add_test(NAME r080_eco_plumbing COMMAND VerbPluginTest)
+set_tests_properties(r080_eco_plumbing PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R080_C2=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
+
 add_test(NAME source_stems COMMAND VerbPluginTest)
 set_tests_properties(source_stems PROPERTIES
     ENVIRONMENT "VERB_ONLY_ST_S1=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)

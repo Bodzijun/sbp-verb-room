@@ -2036,6 +2036,14 @@
             },
             "keepProcessing": {
               "type": "boolean"
+            },
+            "ecoMode": {
+              "type": "string",
+              "enum": [
+                "full",
+                "eco1",
+                "eco2"
+              ]
             }
           },
           "additionalProperties": false,

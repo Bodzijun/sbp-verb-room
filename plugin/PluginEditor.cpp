@@ -685,7 +685,7 @@ VerbEditor::VerbEditor(VerbProcessor& p) : AudioProcessorEditor(&p), proc(p) {
     addAndMakeVisible(sourceMixer);
     addAndMakeVisible(decayView);
     addChildComponent(energyView); addChildComponent(energyView.controlsPanel());
-    for (auto* c : std::initializer_list<juce::Component*>{&qualityBox, &qualityLabel, &qualityInfo, &adaptiveTail}) addAndMakeVisible(*c);
+    for (auto* c : std::initializer_list<juce::Component*>{&qualityBox, &qualityLabel, &cpuModeBox, &cpuModeLabel, &qualityInfo, &adaptiveTail}) addAndMakeVisible(*c);
     setupRow(rayRow, "Base rays", 8000, 384000, 1000, "");
     qualityLabel.setText("Tail quality", juce::dontSendNotification);
     qualityBox.addItem("Preview (12k)", 1); qualityBox.addItem("Mix (48k)", 2);
@@ -696,6 +696,17 @@ VerbEditor::VerbEditor(VerbProcessor& p) : AudioProcessorEditor(&p), proc(p) {
         const int budgets[] = {12000, 48000, 192000};
         settings.rays = budgets[qualityBox.getSelectedId() - 1];
         proc.setTailSettings(settings); refreshTailSettings();
+    };
+    cpuModeLabel.setText("CPU Mode", juce::dontSendNotification);
+    cpuModeBox.addItem("Full", 1);
+    cpuModeBox.addItem("Eco 1", 2);
+    cpuModeBox.addItem("Eco 2", 3);
+    cpuModeBox.setComponentID("cpu-mode");
+    cpuModeBox.setTooltip("Eco lowers CPU use by dropping the weakest early reflections (Eco 1: \xe2\x89\x88" "15\xe2\x80\x93" "20 % less CPU, Eco 2: slightly more); sound change is very small. Use on slower computers.");
+    cpuModeBox.onChange = [this] {
+        if (updatingUI) return;
+        if (const int id = cpuModeBox.getSelectedId(); id > 0)
+            proc.setEcoMode(static_cast<verbp::EcoMode>(id - 1));
     };
     auto commitRays = [this] {
         if (updatingUI) return;
@@ -952,6 +963,7 @@ void VerbEditor::showTab(int t) {
     energyView.setVisible(t == 5); energyView.controlsPanel().setVisible(t == 5);
     if (t == 5) energyView.update();
     decayView.setVisible(t == 4);
+    if (t == 4) refreshTailSettings();
     sourceMixer.setVisible(t == 2);
     if (t == 2) sourceMixer.refresh();
     navLockBtn.setVisible(t != 2 && t != 4 && t != 5); outlinerBtn.setVisible(t != 2 && t != 4 && t != 5);
@@ -962,7 +974,7 @@ void VerbEditor::showTab(int t) {
     for (int g=0;g<3;++g) { decaySliders[g].setVisible(t==2); decayLabels[g].setVisible(t==2); }
     refreshCreativeControls();
     mixLabel.setText("Dry / wet (%)",juce::dontSendNotification);
-    for (auto* c : std::initializer_list<juce::Component*>{&qualityBox, &qualityLabel, &qualityInfo, &rayRow.label, &rayRow.slider, &adaptiveTail}) c->setVisible(t == 4);
+    for (auto* c : std::initializer_list<juce::Component*>{&qualityBox, &qualityLabel, &cpuModeBox, &cpuModeLabel, &qualityInfo, &rayRow.label, &rayRow.slider, &adaptiveTail}) c->setVisible(t == 4);
     for (auto* c : std::initializer_list<juce::Component*>{&toolMove, &toolBox, &toolAdd, &toolFloorZone, &toolCeilZone, &toolDelete, &toolUndo, &toolClear, &viewTop, &viewFront, &viewSide, &viewIso, &autoViewBtn}) c->setVisible(t != 4 && t != 2 && t != 5);
     for (auto* c : std::initializer_list<juce::Component*>{&soloLabel, &soloDirect, &soloEarly, &soloTail}) c->setVisible(t == 2);
     const bool s = t == 1, m = t == 2, sp = t == 3;
@@ -2547,8 +2559,14 @@ void VerbEditor::resized() {
     {
         auto a = panel;
         header(4, a, "TAIL QUALITY", 2);
-        qualityLabel.setBounds(a.removeFromTop(18));
-        qualityBox.setBounds(a.removeFromTop(28)); a.removeFromTop(12);
+        auto selectors = a.removeFromTop(46);
+        auto quality = selectors.removeFromLeft((selectors.getWidth() - 8) / 2);
+        selectors.removeFromLeft(8);
+        qualityLabel.setBounds(quality.removeFromTop(18));
+        qualityBox.setBounds(quality);
+        cpuModeLabel.setBounds(selectors.removeFromTop(18));
+        cpuModeBox.setBounds(selectors);
+        a.removeFromTop(12);
         rayRow.label.setBounds(a.removeFromTop(18));
         rayRow.slider.setBounds(a.removeFromTop(28)); a.removeFromTop(8);
         adaptiveTail.setBounds(a.removeFromTop(26)); a.removeFromTop(12);
@@ -2563,6 +2581,7 @@ void VerbEditor::refreshTailSettings() {
     adaptiveTail.setToggleState(settings.adaptive, juce::dontSendNotification);
     const int id = settings.rays == 12000 ? 1 : settings.rays == 48000 ? 2 : settings.rays == 192000 ? 3 : 4;
     qualityBox.setSelectedId(id, juce::dontSendNotification);
+    cpuModeBox.setSelectedId(static_cast<int>(proc.getEcoMode()) + 1, juce::dontSendNotification);
     updatingUI = old;
     auto d = proc.getTailDiagnostics();
     juce::String info = "Higher quality takes longer to load. The current room keeps playing while a new tail is built.";

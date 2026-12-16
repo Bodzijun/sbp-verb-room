@@ -2026,6 +2026,9 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
         st.setProperty("keepRouting", keepRouting.load(), nullptr);
         if (keepProcessing.load()) st.setProperty("keepProcessing", true, nullptr);   // optional: absent in old projects and when OFF
         else st.removeProperty("keepProcessing", nullptr);                           // the APVTS tree may still carry the field of a restored state
+        const auto cpuMode = getEcoMode();
+        if (cpuMode != verbp::EcoMode::Full) st.setProperty("ecoMode", verbp::ecoModeName(cpuMode), nullptr);
+        else st.removeProperty("ecoMode", nullptr);
         if (motionTailEnabled()) st.setProperty("motionTail", true, nullptr);
         else st.removeProperty("motionTail", nullptr);
         st.setProperty("mixerCompact", mixerCompact.load(), nullptr);
@@ -2402,6 +2405,9 @@ void VerbProcessor::applyStateInformation(const void* data, int size, bool prese
         mixerCompact = (bool)st.getProperty("mixerCompact", true);
         navLocked = (bool)st.getProperty("navLocked", false);
         showOutliner = (bool)st.getProperty("showOutliner", false);
+        auto restoredEco = verbp::EcoMode::Full;
+        verbp::parseEcoMode(st.getProperty("ecoMode"), restoredEco);
+        if (ecoMode.exchange(restoredEco) != restoredEco) ++structRevision;
     }
     if (!st.getChildWithProperty("id", "spatialDry").isValid()) {
         juce::ValueTree param("PARAM"); param.setProperty("id", "spatialDry", nullptr);
@@ -3300,6 +3306,46 @@ void VerbProcessor::setTailSettings(verbp::TailSettings settings) {
     updateHostDisplay(juce::AudioProcessor::ChangeDetails().withNonParameterStateChanged(true));
 }
 
+static void fillEcoEngineConfig(verbp::EcoMode mode, verb::EngineConfig& ec) noexcept {
+    switch (mode) {
+    case verbp::EcoMode::Eco1:
+        ec.ecoMode = true;
+        ec.ecoFlags = verb::Engine::kEcoE1;
+        ec.ecoPruneEps = 0.025;
+        ec.ecoKeepFirstN = 8;
+        ec.ecoLinearDelayMs = 12.0;
+        break;
+    case verbp::EcoMode::Eco2:
+        ec.ecoMode = true;
+        ec.ecoFlags = verb::Engine::kEcoE1 | verb::Engine::kEcoE3;
+        ec.ecoPruneEps = 0.16;
+        ec.ecoKeepFirstN = 8;
+        ec.ecoLinearDelayMs = 12.0;
+        break;
+    case verbp::EcoMode::Full:
+    default:
+        ec.ecoMode = false;
+        ec.ecoFlags = 0;
+        ec.ecoPruneEps = 0.01;
+        ec.ecoKeepFirstN = 8;
+        ec.ecoLinearDelayMs = 12.0;
+        break;
+    }
+}
+
+static void applyEcoModeToEngine(verb::Engine& eng, verbp::EcoMode mode) noexcept {
+    verb::EngineConfig ec;
+    fillEcoEngineConfig(mode, ec);
+    eng.setEcoConfig(ec.ecoMode, ec.ecoFlags, ec.ecoPruneEps, ec.ecoLinearDelayMs, ec.ecoKeepFirstN);
+}
+
+void VerbProcessor::setEcoMode(verbp::EcoMode m) {
+    if (ecoMode.exchange(m) == m) return;
+    ++structRevision;
+    wake.signal();
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+}
+
 void VerbProcessor::setMotionTailEnabled(bool enabled) {
     auto request = motionTailRequest.load();
     do {
@@ -4082,6 +4128,7 @@ void VerbProcessor::run() {
         return states;
     };
     std::vector<verb::DirectivityState> publishedSourceStates; // loader-owned snapshots
+    auto appliedEcoMode = verbp::EcoMode::Full;
     while (!threadShouldExit()) {
         wake.wait(250);
         if (threadShouldExit()) break;
@@ -4089,6 +4136,11 @@ void VerbProcessor::run() {
         if (bundle && motionRequest != appliedMotionTailRequest) {
             bundle->engine->setMotionTail(bool(motionRequest & 1));
             appliedMotionTailRequest = motionRequest;
+        }
+        const auto requestedEcoMode = getEcoMode();
+        if (bundle && requestedEcoMode != appliedEcoMode) {
+            applyEcoModeToEngine(*bundle->engine, requestedEcoMode);
+            appliedEcoMode = requestedEcoMode;
         }
         const auto directivityEpoch = srcDirectivityEpoch.load(std::memory_order_acquire);
         if (bundle && directivityEpoch != directivitySeen) {
@@ -4342,6 +4394,8 @@ void VerbProcessor::run() {
             ec.motionCallbackFrames = maxBlock;
             ec.tailThread = !offlineRender.load();
             ec.motionTail = motionTailEnabled();
+            const auto constructionEcoMode = getEcoMode();
+            fillEcoEngineConfig(constructionEcoMode, ec);
             ec.sharedTail = points.size() > 4;  // many sources: one late-field convolver per output channel
             const auto quality = getTailSettings();
             ec.tailRays = quality.rays;
@@ -4456,6 +4510,9 @@ void VerbProcessor::run() {
                 if (reqSerial.load() != myRequest) continue;
                 appliedMotionTailRequest = motionTailRequest.load();
                 nb->engine->setMotionTail(bool(appliedMotionTailRequest & 1));
+                appliedEcoMode = getEcoMode();
+                if (appliedEcoMode != constructionEcoMode)
+                    applyEcoModeToEngine(*nb->engine, appliedEcoMode);
                 webMotionReadyRequest = 0;
                 if (bundle && (nb->engine->numGroups() > 1 || bundle->engine->numGroups() > 1)
                     && (nb->groupBus != bundle->groupBus || nb->sourceGroup != bundle->sourceGroup))
@@ -4704,6 +4761,7 @@ juce::String VerbProcessor::getRoomPresetText() {
     auto stateXml = getXmlFromBinary(data.getData(), (int)data.getSize());
     if (!stateXml) return {};
     while (auto* rp = stateXml->getChildByName("RecordedPass")) stateXml->removeChildElement(rp, true);
+    stateXml->removeAttribute("ecoMode");
     stateXml->setAttribute("sceneText", getRoomText());
     // New presets spell out Off as well as On so Keep I/O can distinguish a legacy preset.
     if (!stateXml->hasAttribute("motionTail")) stateXml->setAttribute("motionTail", false);
@@ -4791,9 +4849,7 @@ bool VerbProcessor::loadRoomPresetText(const juce::String& text, juce::String& e
     getStateInformation(localData);
     auto localXml = getXmlFromBinary(localData.getData(), (int)localData.getSize());
     const auto local = juce::ValueTree::fromXml(*localXml);
-    for (const char* key : {"keepRouting", "inputMeters", "mixerCompact", "navLocked", "showOutliner"})
-        st.setProperty(key, local.getProperty(key), nullptr);
-    if (local.hasProperty("keepProcessing")) st.setProperty("keepProcessing", true, nullptr); else st.removeProperty("keepProcessing", nullptr);   // host-level preference stays local
+    st.removeProperty("ecoMode", nullptr);
     if (keepRoutingEnabled()) {
         if (!st.hasProperty("motionTail") && local.hasProperty("motionTail"))
             st.setProperty("motionTail", local.getProperty("motionTail"), nullptr);
@@ -4911,7 +4967,7 @@ bool VerbProcessor::loadRoomPresetText(const juce::String& text, juce::String& e
     juce::MemoryBlock data;
     auto stateXml = st.createXml();
     copyXmlToBinary(*stateXml, data);
-    applyStateInformation(data.getData(), (int)data.getSize(), false, false);
+    applyStateInformation(data.getData(), (int)data.getSize(), true, false);
     return true;
 }
 

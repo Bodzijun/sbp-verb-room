@@ -204,6 +204,128 @@ static int testVslHallSuite();
 #include "R070C2StateEarlyTest.h"
 #include "R070D1ListenerTest.h"
 #include "R070C5bDemoRoomTest.h"
+#include "tests/EngineTestAccess.h"
+
+static int testR080EcoPlumbing() {
+    using verbp::EcoMode;
+    const auto before = fails;
+    VerbProcessor p;
+    p.setTailSettings({8000, false});
+    p.setPlayConfigDetails(2, 2, 48000, 256);
+    p.prepareToPlay(48000, 256);
+    if (!waitReady(p, 60)) {
+        check(false, "CPU Mode processor starts");
+        return 1;
+    }
+
+    juce::AudioBuffer<float> audio(2, 256);
+    juce::MidiBuffer midi;
+    const auto processImpulse = [&] {
+        for (int i = 0; i < 16; ++i) {
+            audio.clear();
+            if (i == 0) audio.setSample(0, 0, 1.f);
+            stage2Process(p, audio, midi);
+        }
+    };
+    const auto waitEco = [&](bool enabled) {
+        const double deadline = juce::Time::getMillisecondCounterHiRes() + 5000.;
+        do {
+            const auto e = E9bAccess::engine(p);
+            if (e && e->eco() == enabled) return true;
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+        } while (juce::Time::getMillisecondCounterHiRes() < deadline);
+        return false;
+    };
+    const auto project = [&] {
+        juce::MemoryBlock bytes;
+        p.getStateInformation(bytes);
+        return juce::AudioProcessor::getXmlFromBinary(bytes.getData(), (int)bytes.getSize());
+    };
+    const auto restore = [&](const juce::XmlElement& xml, EcoMode mode) {
+        const auto previousLoad = p.getLoadSerial();
+        juce::MemoryBlock bytes;
+        juce::AudioProcessor::copyXmlToBinary(xml, bytes);
+        p.setStateInformation(bytes.getData(), (int)bytes.getSize());
+        return waitReady(p, 60) && p.getLoadSerial() > previousLoad
+            && p.getEcoMode() == mode && waitEco(mode != EcoMode::Full);
+    };
+
+    const auto full = project();
+    check(full && !full->hasAttribute("ecoMode") && p.getEcoMode() == EcoMode::Full && waitEco(false),
+          "new instance starts in Full and omits the optional state field");
+    const auto fullPreset = p.getRoomPresetText();
+    const auto engine = E9bAccess::engine(p);
+    const auto serial = p.getLoadSerial();
+    processImpulse();
+    const auto allocations = stage2AudioAllocations;
+    p.setEcoMode(EcoMode::Eco1);
+    check(waitEco(true), "Eco 1 reaches the live engine");
+    processImpulse();
+    const auto eco1 = project();
+    p.setEcoMode(EcoMode::Eco2);
+    // A new control-period solve after the loader has had time to publish the request.
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+    processImpulse();
+    const auto eco2 = project();
+    check(E9bAccess::engine(p) == engine && p.getLoadSerial() == serial,
+          "live ECO switching keeps the running engine");
+    check(stage2AudioAllocations == allocations, "live ECO switching allocates zero times in processBlock");
+    check(eco1 && eco1->getStringAttribute("ecoMode") == "eco1", "project serializes Eco 1");
+    check(eco2 && eco2->getStringAttribute("ecoMode") == "eco2", "project serializes Eco 2");
+    check(!fullPreset.isEmpty() && fullPreset == p.getRoomPresetText(), "CPU Mode does not affect preset bytes");
+    if (!full || !eco1 || !eco2) return 1;
+    check(restore(*eco1, EcoMode::Eco1), "project reload applies Eco 1 to the replacement engine");
+    check(restore(*eco2, EcoMode::Eco2), "project reload applies Eco 2 to the replacement engine");
+    auto unknown = *eco2;
+    unknown.setAttribute("ecoMode", "eco99");
+    check(restore(unknown, EcoMode::Full), "unknown project mode restores Full");
+    check(restore(*eco1, EcoMode::Eco1) && restore(*full, EcoMode::Full), "project without CPU Mode restores Full");
+
+    auto preset = juce::parseXML(fullPreset);
+    auto* presetState = preset ? preset->getChildByName("VerbState") : nullptr;
+    check(presetState != nullptr, "preset contains VerbState");
+    if (!presetState) return 1;
+    presetState->setAttribute("ecoMode", "eco1");
+    p.setEcoMode(EcoMode::Eco2);
+    for (const bool keepIO : {false, true}) {
+        p.setKeepRoutingEnabled(keepIO);
+        const auto previousLoad = p.getLoadSerial();
+        juce::String error;
+        check(p.loadRoomPresetText(preset->toString(), error) && waitReady(p, 60)
+                  && p.getLoadSerial() > previousLoad && p.getEcoMode() == EcoMode::Eco2 && waitEco(true),
+              keepIO ? "preset reload preserves local Eco 2 with Keep I/O" : "preset reload preserves local Eco 2 without Keep I/O");
+    }
+    processImpulse();
+
+    auto& session = p.getEditorSession();
+    check(session.run(juce::JSON::parse(R"({"op":"comparison.activate","slot":"B"})")).ok, "capture comparison slot A");
+    p.setEcoMode(EcoMode::Full);
+    check(session.run(juce::JSON::parse(R"({"op":"comparison.activate","slot":"A"})")).ok
+              && waitReady(p, 60) && waitEco(false) && p.getEcoMode() == EcoMode::Full,
+          "A/B recall preserves local Full with an Eco 2 snapshot");
+
+    p.loadSceneText(verb::test::stateDoorRoom, "CPU Mode Scene States", true);
+    check(waitReady(p, 60) && p.getDisplayScene().stateAxes.size() == 1, "scene with two keys loads");
+    const auto sceneText = p.getRoomText();
+    auto* axis = p.sceneStateParameter(0);
+    if (!axis) return 1;
+    p.setEcoMode(EcoMode::Eco1);
+    check(waitEco(true), "Eco 1 reaches the Scene States engine");
+    axis->setValueNotifyingHost(1.f);
+    processImpulse();
+    check(p.effectiveSceneState() > .5 && p.getEcoMode() == EcoMode::Eco1 && p.getRoomText() == sceneText,
+          "auditioning the second Scene State keeps CPU Mode and the authored scene");
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());
+    auto* classic = dynamic_cast<VerbEditor*>(editor.get());
+    auto* combo = classic ? dynamic_cast<juce::ComboBox*>(classic->findChildWithID("cpu-mode")) : nullptr;
+    if (classic) classic->showPage(4, -1);
+    check(combo && combo->isVisible() && combo->getText() == "Eco 1", "Classic Decay shows the current CPU Mode");
+    if (combo) combo->setSelectedId(1, juce::sendNotificationSync);
+    check(p.getEcoMode() == EcoMode::Full && waitEco(false), "Classic CPU Mode switches the live engine back to Full");
+
+    return fails == before ? 0 : 1;
+}
 #include "R070D5MultiroomTest.h"
 #include "R070D6AmbixTest.h"
 #include "R070D7HouseTest.h"
@@ -564,6 +686,7 @@ int main() {
             return fails ? 1 : 0;
         }},
         {"VERB_ONLY_ST_S5", testDryFoldDown},
+        {"VERB_ONLY_R080_C2", testR080EcoPlumbing},
         {"VERB_ONLY_R040", testR040Stems},
         {"VERB_ONLY_W2_052", testWave2_052},
         {"VERB_ONLY_R061_FX", r061test::run},
@@ -2979,6 +3102,7 @@ receiver R 0 0 1.5 0 0
     r062btest::run();
     r070c3atest::run();
     r070c5btest::run();
+    testR080EcoPlumbing();
     std::printf(fails ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fails);
     return fails ? 1 : 0;
 }

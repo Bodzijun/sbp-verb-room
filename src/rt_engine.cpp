@@ -180,6 +180,7 @@ constexpr uint32_t kDiffKey = 0x7FFFFFFFu;  // tap key of the edge-diffracted di
 struct Tap {
     uint32_t key = 0;
     uint8_t variant = 0;
+    bool linear = false;
     double d0 = 0, d1 = 0;
     double ref = 0;  // slowly smoothed true delay: the Doppler-free reference
     float g0[8] = {}, g1[8] = {};
@@ -547,6 +548,25 @@ struct Engine::Impl {
     std::vector<double> spPatCache, spAmtCache, spAimAzCache, spAimElCache, spAimRollCache;
     std::vector<const DirectivityProfile*> spDirCache;
     std::vector<Vec3> spPnowCache;
+    // R080-C1: manual ECO mode state (zero allocations on audio thread)
+    std::atomic<bool> reqEcoMode{false};
+    std::atomic<int> reqEcoFlags{0};
+    std::atomic<double> reqEcoPruneEps{0.01};
+    std::atomic<int> reqEcoKeepFirstN{8};
+    std::atomic<double> reqEcoLinearDelayMs{12.0};
+    std::atomic<unsigned> ecoConfigVersion{0};
+    bool ecoE1Active = false, ecoE3Active = false;
+    int ecoFlagsEff = 0, ecoKeepFirstNEff = 8;
+    double ecoPruneEpsEff = 0.01, ecoLinearDelaySamples = 576.0;
+    struct PruneItem {
+        size_t idx = 0;
+        double energy = 0.0;
+        double rankEnergy = 0.0;
+        bool protectedTap = false;
+        bool wasActive = false;
+    };
+    std::vector<PruneItem> pruneScratch;
+    std::vector<uint8_t> pruneKeepMask;
     int rrCursor = 0, rrStrideLast = 1;
     size_t ringMask = 0;
     std::vector<std::vector<Tap>> links;  // [s*R + r]
@@ -995,6 +1015,12 @@ struct Engine::Impl {
             if (!state.ok) throw SceneStateError(state.reasonCode, state.message);
         }
         if (const char* pe = std::getenv("VERB_P7_PROFILE")) p7Enabled = (std::atoi(pe) != 0);
+        reqEcoMode.store(cfg.ecoMode, std::memory_order_relaxed);
+        reqEcoFlags.store(cfg.ecoFlags, std::memory_order_relaxed);
+        reqEcoPruneEps.store(cfg.ecoPruneEps, std::memory_order_relaxed);
+        reqEcoKeepFirstN.store(cfg.ecoKeepFirstN, std::memory_order_relaxed);
+        reqEcoLinearDelayMs.store(cfg.ecoLinearDelayMs, std::memory_order_relaxed);
+        syncEcoParams();
         if (cfg.erOrder < 1 || cfg.erOrder > 4) throw std::runtime_error("erOrder must be 1..4");
         if (cfg.groups < 1 || cfg.groups > EngineConfig::maxGroups)
             throw std::invalid_argument("groups must be 1..4");
@@ -1307,6 +1333,8 @@ struct Engine::Impl {
         // order 1: at most direct + one reflection per surface, doubled for the fading copies of moving paths
         const size_t tapCap = cfg.erOrder <= 1 ? (size_t)(2 * (maxWalls + 4 + kMaxPlates)) : 1024;
         for (auto& l : links) l.reserve(tapCap);
+        pruneScratch.reserve(2048);
+        pruneKeepMask.assign(2048, 1);
 
         // initial late field (synchronous), then the optional refresher
         for (int s = 0; s < S; ++s) {
@@ -4040,6 +4068,115 @@ struct Engine::Impl {
         return {sumT2, occlusionReceiverCount, occlusionReceiverCount > 0};
     }
 
+    bool syncEcoParams() noexcept {
+        const unsigned version = ecoConfigVersion.load(std::memory_order_acquire);
+        if (version & 1) return false;
+        const bool wantEco = reqEcoMode.load(std::memory_order_acquire);
+        const int wantFlagsRaw = reqEcoFlags.load(std::memory_order_acquire);
+        const int wantFlags = wantEco ? (wantFlagsRaw & (Engine::kEcoE1 | Engine::kEcoE3)) : 0;
+        const double wantEps = std::clamp(reqEcoPruneEps.load(std::memory_order_relaxed), 0.0, 0.25);
+        const int wantKeepN = std::clamp(reqEcoKeepFirstN.load(std::memory_order_relaxed), 0, 64);
+        const double wantLinSamples = std::clamp(reqEcoLinearDelayMs.load(std::memory_order_relaxed), 0.0, 500.0) * 0.001 * sr;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (ecoConfigVersion.load(std::memory_order_relaxed) != version) return false;
+        const bool changed = wantFlags != ecoFlagsEff
+            || (wantFlags != 0 && (wantEps != ecoPruneEpsEff
+                || wantKeepN != ecoKeepFirstNEff || wantLinSamples != ecoLinearDelaySamples));
+        ecoFlagsEff = wantFlags;
+        ecoE1Active = (ecoFlagsEff & Engine::kEcoE1) != 0;
+        ecoE3Active = (ecoFlagsEff & Engine::kEcoE3) != 0;
+        ecoPruneEpsEff = wantEps;
+        ecoKeepFirstNEff = wantKeepN;
+        ecoLinearDelaySamples = wantLinSamples;
+        return changed;
+    }
+
+    void pruneEarlyPaths(int s, int r) {
+        if (!ecoE1Active || ecoPruneEpsEff <= 0.0 || found.size() <= 1) return;
+        const int keepFirstN = ecoKeepFirstNEff;
+        const auto& curTaps = links[(size_t)s * RM + r];
+        const double maxDelay = (double)ringMask - 16;
+        pruneScratch.clear();
+        double eTotal = 0.0;
+        double eBandTotal[NB] = {};
+        for (size_t i = 0; i < found.size(); ++i) {
+            const Found& f = found[i];
+            if (f.key == 0 || f.key == kDiffKey || f.delay >= maxDelay) continue;
+            double rgW = 1.0;
+            if (coincidentOmni) {
+                rgW = 0.0;
+                for (int ch = 0; ch < R; ++ch) rgW += (double)f.rg[ch] * f.rg[ch];
+            }
+            double e = 0.0;
+            for (int b = 0; b < NB; ++b) {
+                const double eb = (double)f.amp[b] * f.amp[b] * rgW;
+                e += eb;
+                eBandTotal[b] += eb;
+            }
+            bool wasActive = false;
+            for (const Tap& t : curTaps) {
+                if (!t.jumpFadeOut && t.key == f.key && t.variant == f.variant) {
+                    float g1max = 0.f;
+                    for (int b = 0; b < NB; ++b) g1max = std::max(g1max, std::fabs(t.g1[b]));
+                    if (g1max >= 3e-5f) { wasActive = true; break; }
+                }
+            }
+            const double rankE = wasActive ? (e * 1.5) : e;
+            pruneScratch.push_back({i, e, rankE, false, wasActive});
+            eTotal += e;
+        }
+        if (eTotal <= 0.0 || pruneScratch.empty()) return;
+        std::fill_n(pruneKeepMask.data(), found.size(), (uint8_t)1);
+
+        if (keepFirstN > 0) {
+            std::sort(pruneScratch.begin(), pruneScratch.end(), [&](const PruneItem& a, const PruneItem& b) {
+                if (found[a.idx].delay != found[b.idx].delay) return found[a.idx].delay < found[b.idx].delay;
+                return a.idx < b.idx;
+            });
+            const size_t protectedCount = std::min(pruneScratch.size(), (size_t)keepFirstN);
+            for (size_t i = 0; i < protectedCount; ++i) pruneScratch[i].protectedTap = true;
+        }
+
+        std::sort(pruneScratch.begin(), pruneScratch.end(), [](const PruneItem& a, const PruneItem& b) {
+            if (a.protectedTap != b.protectedTap) return !a.protectedTap;
+            if (a.rankEnergy != b.rankEnergy) return a.rankEnergy < b.rankEnergy;
+            return a.idx < b.idx;
+        });
+
+        const double totalCap = ecoPruneEpsEff * eTotal;
+        const double bandCapScale = std::min(0.08, 2.5 * ecoPruneEpsEff);
+        double discTotal = 0.0;
+        double discBand[NB] = {};
+        for (const auto& item : pruneScratch) {
+            if (item.protectedTap) break;
+            const Found& f = found[item.idx];
+            const double effCap = item.wasActive ? (0.85 * totalCap) : totalCap;
+            if (discTotal + item.energy > effCap) continue;
+            double rgW = 1.0;
+            if (coincidentOmni) {
+                rgW = 0.0;
+                for (int ch = 0; ch < R; ++ch) rgW += (double)f.rg[ch] * f.rg[ch];
+            }
+            bool bandOk = true;
+            for (int b = 0; b < NB; ++b) {
+                if (eBandTotal[b] <= 0.0) continue;
+                const double eb = (double)f.amp[b] * f.amp[b] * rgW;
+                const double bCap = (item.wasActive ? 0.85 : 1.0) * bandCapScale * eBandTotal[b];
+                if (discBand[b] + eb > bCap) { bandOk = false; break; }
+            }
+            if (!bandOk) continue;
+            discTotal += item.energy;
+            for (int b = 0; b < NB; ++b) discBand[b] += (double)f.amp[b] * f.amp[b] * rgW;
+            pruneKeepMask[item.idx] = 0;
+        }
+
+        size_t writePos = 0;
+        for (size_t i = 0; i < found.size(); ++i) {
+            if (pruneKeepMask[i]) found[writePos++] = found[i];
+        }
+        found.resize(writePos);
+    }
+
     template<bool Profile>
     void findEarlyPaths(int s, int r, const Transducer& src, double* occlusionSum, float* transmission = nullptr) {
         const auto td0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -4134,6 +4271,10 @@ struct Engine::Impl {
         auto& taps = links[(size_t)s * RM + r];
         const int fadeN = std::max(1, fadePeriods);
         const int glideN = std::max(1, nextGlideLen);
+        const auto useLinear = [this](const Found& f) {
+            return ecoE3Active && !coincidentOmni && f.key != 0 && f.key != kDiffKey
+                && f.delay > ecoLinearDelaySamples;
+        };
         auto snapTapToStart = [this](Tap& t) {
             if (t.glideIdx + 1 >= t.glideLen) {
                 t.d0 = t.d1;
@@ -4191,6 +4332,7 @@ struct Engine::Impl {
                 Tap t;
                 t.key = fc.key; t.seen = true; t.d0 = t.d1 = fc.delay; t.ref = fc.delay;
                 t.variant = fc.variant;
+                t.linear = useLinear(fc);
                 t.glideIdx = 0; t.glideLen = 1;
                 t.jumpFadeIn = true;
                 t.fadeTotal = fadeN;
@@ -4233,9 +4375,10 @@ struct Engine::Impl {
         for (const Found& fc : paths) {
             Found f = fc;
             if (f.delay >= maxDelay) continue;
+            const bool linear = useLinear(f);
             Tap* tp = nullptr;
             for (auto& t : taps)
-                if (!t.jumpFadeOut && t.key == f.key && t.variant == f.variant && !t.seen) { tp = &t; break; }
+                if (!t.jumpFadeOut && t.key == f.key && t.variant == f.variant && t.linear == linear && !t.seen) { tp = &t; break; }
             const double tru = f.delay;
             if (tp) {
                 // Doppler strength: blend the true delay with its slow average (k=1: physical, 0: pitch-free)
@@ -4287,6 +4430,7 @@ struct Engine::Impl {
                 Tap t;
                 t.key = f.key; t.seen = true; t.d0 = t.d1 = f.delay; t.ref = tru;
                 t.variant = f.variant;
+                t.linear = linear;
                 t.glideIdx = 0; t.glideLen = firstSolve ? 1 : glideN;
                 std::memcpy(t.g1, f.amp, sizeof(float) * NB);
                 if (firstSolve) std::memcpy(t.g0, t.g1, sizeof t.g0);
@@ -4316,6 +4460,7 @@ struct Engine::Impl {
     void solveLink(int s, int r, const Transducer& src, bool jumpNow, int fadePeriods, int nextGlideLen,
                    double* occlusionSum) {
         findEarlyPaths<Profile>(s, r, src, occlusionSum);
+        if (ecoE1Active) pruneEarlyPaths(s, r);
         applyEarlyPaths(s, r, jumpNow, fadePeriods, nextGlideLen, found);
     }
 
@@ -4470,6 +4615,7 @@ struct Engine::Impl {
 
     void startPeriod(double portalAllDb, const PortalLevelDelta* portalLevels, int portalLevelCount,
                      const DirectivityAmountOverlay* directivityAmounts) {
+        const bool ecoCfgChanged = syncEcoParams();
         const bool resetDirectivity = std::exchange(directivityResetPending, false);
         const auto directivityPoints = directivityAmounts ? directivityAmounts->points : std::uint64_t{0};
         const auto sp0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -4858,6 +5004,7 @@ struct Engine::Impl {
             if (changed) { sp.quiet = 0; sp.pendingSolve = true; }
             else if (overlayChanged) sp.pendingSolve = true;
             else if (!sp.pendingSolve && sp.quiet < (1 << 30)) ++sp.quiet;
+            if (ecoCfgChanged && !firstSolve) { sp.pendingSolve = true; sp.quiet = 0; }
             if (earlyBank) {
                 const unsigned warm = earlyWorlds & ~earlyBank->settledMasks[(size_t)s];
                 earlyWork |= warm | earlyActive;
@@ -5087,6 +5234,28 @@ struct Engine::Impl {
         }
     }
 
+    static inline int64_t floorToI64(double x) noexcept {
+       #if VERB_REQUIRE_AVX2
+        const __m128d v = _mm_set_sd(x);
+        return _mm_cvttsd_si64(_mm_floor_sd(v, v));
+       #else
+        return (int64_t)std::floor(x);
+       #endif
+    }
+
+    static inline int64_t floorPosAndFrac(double pos, float& fracOut) noexcept {
+       #if VERB_REQUIRE_AVX2
+        const __m128d vp = _mm_set_sd(pos);
+        const __m128d vf = _mm_floor_sd(vp, vp);
+        fracOut = _mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(), _mm_sub_sd(vp, vf)));
+        return _mm_cvttsd_si64(vf);
+       #else
+        const double fl = std::floor(pos);
+        fracOut = (float)(pos - fl);
+        return (int64_t)fl;
+       #endif
+    }
+
     static float foldFrame(const float* g, const float* fr) {
         return g[0]*fr[0]+g[1]*fr[1]+g[2]*fr[2]+g[3]*fr[3]+g[4]*fr[4]+g[5]*fr[5]+g[6]*fr[6];
     }
@@ -5097,8 +5266,8 @@ struct Engine::Impl {
        #if VERB_REQUIRE_AVX2
         const size_t idx0 = (size_t)begin & ringMask;
         if (idx0 + (size_t)count <= ringMask + 1) {
-            const __m256 vg0 = _mm256_setr_ps(g0[0], g0[1], g0[2], g0[3], g0[4], g0[5], g0[6], 0.f);
-            const __m256 vg1 = dual ? _mm256_setr_ps(g1[0], g1[1], g1[2], g1[3], g1[4], g1[5], g1[6], 0.f) : _mm256_setzero_ps();
+            const __m256 vg0 = _mm256_loadu_ps(g0);
+            const __m256 vg1 = dual ? _mm256_loadu_ps(g1) : _mm256_setzero_ps();
             const float* fr = ring + idx0 * 8;
             for (; u + 4 <= count; u += 4, fr += 32) {
                 const __m256 f0 = _mm256_loadu_ps(fr);
@@ -5125,18 +5294,72 @@ struct Engine::Impl {
         }
     }
 
+    void foldFramesLinearAdd(const float* g, const float* ring, int64_t begin, int count, float w0, float w1, float* dst) const {
+        int u = 0;
+       #if VERB_REQUIRE_AVX2
+        const size_t idx0 = (size_t)begin & ringMask;
+        if (count > 0 && idx0 + (size_t)count + 1 <= ringMask + 1) {
+            const __m256 vg = _mm256_loadu_ps(g);
+            const __m128 vw0 = _mm_set1_ps(w0);
+            const __m128 vw1 = _mm_set1_ps(w1);
+            const float* fr = ring + idx0 * 8;
+            __m128 prevVec = _mm_set1_ps(foldFrame(g, fr));
+            fr += 8;
+            for (; u + 4 <= count; u += 4, fr += 32) {
+                const __m256 f0 = _mm256_loadu_ps(fr);
+                const __m256 f1 = _mm256_loadu_ps(fr + 8);
+                const __m256 f2 = _mm256_loadu_ps(fr + 16);
+                const __m256 f3 = _mm256_loadu_ps(fr + 24);
+                const __m256 h01 = _mm256_hadd_ps(_mm256_mul_ps(vg, f0), _mm256_mul_ps(vg, f1));
+                const __m256 h23 = _mm256_hadd_ps(_mm256_mul_ps(vg, f2), _mm256_mul_ps(vg, f3));
+                const __m256 sv = _mm256_hadd_ps(h01, h23);
+                const __m128 cur4 = _mm_add_ps(_mm256_castps256_ps128(sv), _mm256_extractf128_ps(sv, 1));
+                const __m128 left4 = _mm_castsi128_ps(_mm_alignr_epi8(_mm_castps_si128(cur4), _mm_castps_si128(prevVec), 12));
+                const __m128 interp4 = _mm_add_ps(_mm_mul_ps(vw0, left4), _mm_mul_ps(vw1, cur4));
+                _mm_storeu_ps(dst + u, _mm_add_ps(_mm_loadu_ps(dst + u), interp4));
+                prevVec = cur4;
+            }
+        }
+       #endif
+        if (u < count) {
+            float prevS = foldFrame(g, ring + (((size_t)(begin + u) & ringMask) * 8));
+            for (; u < count; ++u) {
+                const float curS = foldFrame(g, ring + (((size_t)(begin + u + 1) & ringMask) * 8));
+                dst[u] += w0 * prevS + w1 * curS;
+                prevS = curS;
+            }
+        }
+    }
+
     // Direct-path taps (key 0) accumulate into `out`, reflections into `early`.
     void renderTaps(int s, int r, int ph, int m, float* out, float* early) {
         Src& sp = *srcs[s];
         const float* ring = sp.ring.data();
         const float invCtrl = 1.f / cfg.ctrlInterval;
+        const double gcountD = (double)(int64_t)gcount;
+        const double gcountEndD = (double)(int64_t)(gcount + m - 1);
+       #if VERB_REQUIRE_AVX2
+        const __m256 vAbsMask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+        const __m256 vGainThresh = _mm256_set1_ps(3e-5f);
+       #endif
         for (const Tap& t : links[(size_t)s * RM + r]) {
+           #if VERB_REQUIRE_AVX2
+            const __m256 vg0 = _mm256_loadu_ps(t.g0);
+            const __m256 vg1 = _mm256_loadu_ps(t.g1);
+            const __m256 vmax = _mm256_max_ps(_mm256_and_ps(vg0, vAbsMask), _mm256_and_ps(vg1, vAbsMask));
+            if (_mm256_movemask_ps(_mm256_cmp_ps(vmax, vGainThresh, _CMP_GE_OQ)) == 0) {
+                if (p7Enabled) ++p7.tapsSkipped;
+                continue;
+            }
+            const bool gainsStat = (_mm256_movemask_ps(_mm256_cmp_ps(vg0, vg1, _CMP_EQ_OQ)) == 0xFF);
+           #else
             float gmax = 0; bool gainsStat = true;
             for (int k = 0; k < NB; ++k) {
                 gmax = std::max(gmax, std::max(std::fabs(t.g0[k]), std::fabs(t.g1[k])));
                 gainsStat = gainsStat && t.g0[k] == t.g1[k];
             }
             if (gmax < 3e-5f) { if (p7Enabled) ++p7.tapsSkipped; continue; }  // below -90 dB: inaudible, not worth rendering
+           #endif
             float* const dst = (t.key == 0 || t.key == kDiffKey) ? out : early;
             const bool constDelay = (t.d0 == t.d1);
             // The band gains do not depend on the interpolation phase, so each frame is first folded into ONE value
@@ -5145,9 +5368,13 @@ struct Engine::Impl {
             if (constDelay && gainsStat) {
                 if (p7Enabled) ++p7.tapsStat;
                 // constant delay and gains for the whole period: fractional position and weights are constant
-                const double pos0 = (double)(int64_t)gcount - t.d1;
-                const int64_t i00 = (int64_t)std::floor(pos0);
-                const float f = (float)(pos0 - (double)i00), f2 = f * f, f3 = f2 * f;
+                float f;
+                const int64_t i00 = floorPosAndFrac(gcountD - t.d1, f);
+                if (t.linear) {
+                    foldFramesLinearAdd(t.g1, ring, i00, m, 1.f - f, f, dst);
+                    continue;
+                }
+                const float f2 = f * f, f3 = f2 * f;
                 const float w0 = -0.5f * f3 + f2 - 0.5f * f, w1 = 1.5f * f3 - 2.5f * f2 + 1.f, w2 = -1.5f * f3 + 2.f * f2 + 0.5f * f, w3 = 0.5f * f3 - 0.5f * f2;
                 float* sb = sbA.data();
                 foldFrames<false>(t.g1, nullptr, ring, i00 - 1, m + 3, sb, nullptr);
@@ -5170,9 +5397,36 @@ struct Engine::Impl {
                 const int glen = std::max(1, t.glideLen);
                 const int gph = t.glideIdx * cfg.ctrlInterval + ph;
                 const float invGlide = (glen == 1) ? invCtrl : (1.f / (float)(glen * cfg.ctrlInterval));
-                const double pos0 = (double)(int64_t)gcount - t.d1;
-                const int64_t i00 = (int64_t)std::floor(pos0);
-                const float f = (float)(pos0 - (double)i00), f2 = f * f, f3 = f2 * f;
+                float f;
+                const int64_t i00 = floorPosAndFrac(gcountD - t.d1, f);
+                if (t.linear) {
+                    const float lw0 = 1.f - f, lw1 = f;
+                    float* s0 = sbA.data();
+                    float* s1 = sbB.data();
+                    foldFrames<true>(t.g0, t.g1, ring, i00, m + 1, s0, s1);
+                    int j = 0;
+                   #if VERB_REQUIRE_AVX2
+                    const __m256 vw0 = _mm256_set1_ps(lw0), vw1 = _mm256_set1_ps(lw1);
+                    __m256 vtt = _mm256_mul_ps(_mm256_setr_ps((float)(gph + 1), (float)(gph + 2), (float)(gph + 3), (float)(gph + 4),
+                                                              (float)(gph + 5), (float)(gph + 6), (float)(gph + 7), (float)(gph + 8)), _mm256_set1_ps(invGlide));
+                    const __m256 vdt = _mm256_set1_ps(8.f * invGlide);
+                    for (; j + 8 <= m; j += 8) {
+                        const __m256 a = _mm256_add_ps(_mm256_mul_ps(vw0, _mm256_loadu_ps(s0 + j)), _mm256_mul_ps(vw1, _mm256_loadu_ps(s0 + j + 1)));
+                        const __m256 b = _mm256_add_ps(_mm256_mul_ps(vw0, _mm256_loadu_ps(s1 + j)), _mm256_mul_ps(vw1, _mm256_loadu_ps(s1 + j + 1)));
+                        const __m256 val = _mm256_add_ps(a, _mm256_mul_ps(vtt, _mm256_sub_ps(b, a)));
+                        _mm256_storeu_ps(dst + j, _mm256_add_ps(_mm256_loadu_ps(dst + j), val));
+                        vtt = _mm256_add_ps(vtt, vdt);
+                    }
+                   #endif
+                    for (; j < m; ++j) {
+                        const float tt = (gph + j + 1) * invGlide;
+                        const float a = lw0 * s0[j] + lw1 * s0[j + 1];
+                        const float b = lw0 * s1[j] + lw1 * s1[j + 1];
+                        dst[j] += a + tt * (b - a);
+                    }
+                    continue;
+                }
+                const float f2 = f * f, f3 = f2 * f;
                 const float w0 = -0.5f * f3 + f2 - 0.5f * f, w1 = 1.5f * f3 - 2.5f * f2 + 1.f, w2 = -1.5f * f3 + 2.f * f2 + 0.5f * f, w3 = 0.5f * f3 - 0.5f * f2;
                 float* s0 = sbA.data();
                 float* s1 = sbB.data();
@@ -5213,8 +5467,78 @@ struct Engine::Impl {
                 const int gph = t.glideIdx * cfg.ctrlInterval + ph;
                 const float invGlide = (glen == 1) ? invCtrl : (1.f / (float)(glen * cfg.ctrlInterval));
                 const double dA = t.d0 + (t.d1 - t.d0) * (gph + 1) * invGlide, dB = t.d0 + (t.d1 - t.d0) * (gph + m) * invGlide;
-                const double pA = (double)(int64_t)gcount - dA, pB = (double)(int64_t)(gcount + m - 1) - dB;
-                const int64_t iLo = (int64_t)std::floor(std::min(pA, pB)) - 2, iHi = (int64_t)std::floor(std::max(pA, pB)) + 3;
+                const double pA = gcountD - dA, pB = gcountEndD - dB;
+                if (t.linear) {
+                    const int64_t iLo = floorToI64(std::min(pA, pB)) - 1, iHi = floorToI64(std::max(pA, pB)) + 2;
+                    const int cnt = (int)(iHi - iLo) + 1;
+                    if (cnt > (int)sbA.size()) continue;
+                    float* s0 = sbA.data();
+                    float* s1 = sbB.data();
+                    if (gainsStat) { foldFrames<false>(t.g0, nullptr, ring, iLo, cnt, s0, nullptr); s1 = s0; }
+                    else foldFrames<true>(t.g0, t.g1, ring, iLo, cnt, s0, s1);
+                    int j = 0;
+                   #if VERB_REQUIRE_AVX2
+                    const double ddScalar = t.d1 - t.d0;
+                    const double posBase = gcountD - (t.d0 + ddScalar * (double)(gph + 1) * (double)invGlide);
+                    const double dPos = 1.0 - ddScalar * (double)invGlide;
+                    const double relBase = posBase - (double)iLo;
+                    __m256d vRel0 = _mm256_setr_pd(relBase, relBase + dPos, relBase + 2.0 * dPos, relBase + 3.0 * dPos);
+                    __m256d vRel1 = _mm256_add_pd(vRel0, _mm256_set1_pd(4.0 * dPos));
+                    const __m256d vStep8 = _mm256_set1_pd(8.0 * dPos);
+                    __m256 vtt = _mm256_mul_ps(_mm256_setr_ps((float)(gph + 1), (float)(gph + 2), (float)(gph + 3), (float)(gph + 4),
+                                                              (float)(gph + 5), (float)(gph + 6), (float)(gph + 7), (float)(gph + 8)), _mm256_set1_ps(invGlide));
+                    const __m256 vdt = _mm256_set1_ps(8.f * invGlide);
+                    const __m256 one = _mm256_set1_ps(1.f);
+                    const __m256i vSeq = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+                    for (; j + 8 <= m; j += 8) {
+                        const __m256d w0d = _mm256_floor_pd(vRel0);
+                        const __m256d w1d = _mm256_floor_pd(vRel1);
+                        const __m128i i0_4 = _mm256_cvtpd_epi32(w0d);
+                        const __m128i i1_4 = _mm256_cvtpd_epi32(w1d);
+                        const __m256i indices = _mm256_inserti128_si256(_mm256_castsi128_si256(i0_4), i1_4, 1);
+                        const __m128 f0_4 = _mm256_cvtpd_ps(_mm256_sub_pd(vRel0, w0d));
+                        const __m128 f1_4 = _mm256_cvtpd_ps(_mm256_sub_pd(vRel1, w1d));
+                        const __m256 lw1 = _mm256_insertf128_ps(_mm256_castps128_ps256(f0_4), f1_4, 1);
+                        const __m256 lw0 = _mm256_sub_ps(one, lw1);
+                        const int idx0 = _mm_cvtsi128_si32(i0_4);
+                        const bool contiguous = (_mm256_movemask_epi8(_mm256_cmpeq_epi32(indices, _mm256_add_epi32(_mm256_set1_epi32(idx0), vSeq))) == -1);
+                        __m256 a, b;
+                        if (contiguous) {
+                            const float* base0 = s0 + idx0;
+                            a = _mm256_add_ps(_mm256_mul_ps(lw0, _mm256_loadu_ps(base0)), _mm256_mul_ps(lw1, _mm256_loadu_ps(base0 + 1)));
+                            if (gainsStat) b = a;
+                            else {
+                                const float* base1 = s1 + idx0;
+                                b = _mm256_add_ps(_mm256_mul_ps(lw0, _mm256_loadu_ps(base1)), _mm256_mul_ps(lw1, _mm256_loadu_ps(base1 + 1)));
+                            }
+                        } else {
+                            auto gatherLin = [&](const float* vals) {
+                                return _mm256_add_ps(_mm256_mul_ps(lw0, _mm256_i32gather_ps(vals, indices, 4)),
+                                                     _mm256_mul_ps(lw1, _mm256_i32gather_ps(vals + 1, indices, 4)));
+                            };
+                            a = gatherLin(s0);
+                            b = gainsStat ? a : gatherLin(s1);
+                        }
+                        const __m256 val = _mm256_add_ps(a, _mm256_mul_ps(vtt, _mm256_sub_ps(b, a)));
+                        _mm256_storeu_ps(dst + j, _mm256_add_ps(_mm256_loadu_ps(dst + j), val));
+                        vRel0 = _mm256_add_pd(vRel0, vStep8);
+                        vRel1 = _mm256_add_pd(vRel1, vStep8);
+                        vtt = _mm256_add_ps(vtt, vdt);
+                    }
+                   #endif
+                    for (; j < m; ++j) {
+                        const float tt = (gph + j + 1) * invGlide;
+                        float f;
+                        const int64_t i0 = floorPosAndFrac((double)(int64_t)(gcount + j) - (t.d0 + (t.d1 - t.d0) * tt), f);
+                        const int u = (int)(i0 - iLo);
+                        const float lw0 = 1.f - f, lw1 = f;
+                        const float A = lw0 * s0[u] + lw1 * s0[u + 1];
+                        const float Bv = gainsStat ? A : (lw0 * s1[u] + lw1 * s1[u + 1]);
+                        dst[j] += A + tt * (Bv - A);
+                    }
+                    continue;
+                }
+                const int64_t iLo = floorToI64(std::min(pA, pB)) - 2, iHi = floorToI64(std::max(pA, pB)) + 3;
                 const int cnt = (int)(iHi - iLo) + 1;
                 if (cnt > (int)sbA.size()) continue;  // cannot happen (delay steps are limited), but never overrun
                 float* s0 = sbA.data();
@@ -5224,7 +5548,7 @@ struct Engine::Impl {
                 int j = 0;
                #if VERB_REQUIRE_AVX2
                 const double ddScalar = t.d1 - t.d0;
-                const double posBase = (double)(int64_t)gcount - (t.d0 + ddScalar * (double)(gph + 1) * (double)invGlide);
+                const double posBase = gcountD - (t.d0 + ddScalar * (double)(gph + 1) * (double)invGlide);
                 const double dPos = 1.0 - ddScalar * (double)invGlide;
                 const double relBase = posBase - (double)(iLo + 1);
                 __m256d vRel0 = _mm256_setr_pd(relBase, relBase + dPos, relBase + 2.0 * dPos, relBase + 3.0 * dPos);
@@ -5287,9 +5611,9 @@ struct Engine::Impl {
                #endif
                 for (; j < m; ++j) {
                     const float tt = (gph + j + 1) * invGlide;
-                    const double pos = (double)(int64_t)(gcount + j) - (t.d0 + (t.d1 - t.d0) * tt);
-                    const int64_t i0 = (int64_t)std::floor(pos);
-                    const float f = (float)(pos - (double)i0), f2 = f * f, f3 = f2 * f;
+                    float f;
+                    const int64_t i0 = floorPosAndFrac((double)(int64_t)(gcount + j) - (t.d0 + (t.d1 - t.d0) * tt), f);
+                    const float f2 = f * f, f3 = f2 * f;
                     const float w0 = -0.5f * f3 + f2 - 0.5f * f, w1 = 1.5f * f3 - 2.5f * f2 + 1.f, w2 = -1.5f * f3 + 2.f * f2 + 0.5f * f, w3 = 0.5f * f3 - 0.5f * f2;
                     const int u = (int)(i0 - 1 - iLo);
                     const float A = w0 * s0[u] + w1 * s0[u + 1] + w2 * s0[u + 2] + w3 * s0[u + 3];
@@ -5367,9 +5691,9 @@ struct Engine::Impl {
 
             if (constDelay && gainsStat && rgStat) {
                 if (p7Enabled) p7.tapsStat += (uint64_t)R;
-                const double pos0 = (double)(int64_t)gcount - t.d1;
-                const int64_t i00 = (int64_t)std::floor(pos0);
-                const float f = (float)(pos0 - (double)i00), f2 = f * f, f3 = f2 * f;
+                float f;
+                const int64_t i00 = floorPosAndFrac((double)(int64_t)gcount - t.d1, f);
+                const float f2 = f * f, f3 = f2 * f;
                 const float w0 = -0.5f * f3 + f2 - 0.5f * f, w1 = 1.5f * f3 - 2.5f * f2 + 1.f, w2 = -1.5f * f3 + 2.f * f2 + 0.5f * f, w3 = 0.5f * f3 - 0.5f * f2;
                 float* sb = sbA.data();
                 foldFrames<false>(t.g1, nullptr, ring, i00 - 1, m + 3, sb, nullptr);
@@ -5395,9 +5719,9 @@ struct Engine::Impl {
             if (p7Enabled) p7.tapsMoving += (uint64_t)R;
 
             if (constDelay) {
-                const double pos0 = (double)(int64_t)gcount - t.d1;
-                const int64_t i00 = (int64_t)std::floor(pos0);
-                const float f = (float)(pos0 - (double)i00), f2 = f * f, f3 = f2 * f;
+                float f;
+                const int64_t i00 = floorPosAndFrac((double)(int64_t)gcount - t.d1, f);
+                const float f2 = f * f, f3 = f2 * f;
                 const float w0 = -0.5f * f3 + f2 - 0.5f * f, w1 = 1.5f * f3 - 2.5f * f2 + 1.f, w2 = -1.5f * f3 + 2.f * f2 + 0.5f * f, w3 = 0.5f * f3 - 0.5f * f2;
                 float* s0 = sbA.data();
                 float* s1 = sbB.data();
@@ -5450,7 +5774,7 @@ struct Engine::Impl {
             // Moving delay
             const double dA = t.d0 + (t.d1 - t.d0) * (gph + 1) * invGlide, dB = t.d0 + (t.d1 - t.d0) * (gph + m) * invGlide;
             const double pA = (double)(int64_t)gcount - dA, pB = (double)(int64_t)(gcount + m - 1) - dB;
-            const int64_t iLo = (int64_t)std::floor(std::min(pA, pB)) - 2, iHi = (int64_t)std::floor(std::max(pA, pB)) + 3;
+            const int64_t iLo = floorToI64(std::min(pA, pB)) - 2, iHi = floorToI64(std::max(pA, pB)) + 3;
             const int cnt = (int)(iHi - iLo) + 1;
             if (cnt > (int)sbA.size()) continue;
             float* s0 = sbA.data();
@@ -6685,30 +7009,49 @@ struct Engine::Impl {
                     if (p7Enabled) p7.creativeWetNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tdf1).count();
                 }
             } else {
+                const auto trt0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 for (int row = 0; row < groupRows; ++row) {
-                    const int r = row % R;
-                    const int group = row / R;
-                    const int channel = groupIds[(size_t)group] * R + r;
-                    const auto trt0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     float* acc = &tmpOut[(size_t)row * ctrl];
                     float* ear = &tmpEarly[(size_t)row * ctrl];
                     std::fill(acc, acc + m, 0.f);
                     std::fill(ear, ear + m, 0.f);
-                    for (int s : groupSources[(size_t)group])
-                        for (int k = 0; k < M; ++k) renderTaps(s, r * M + k, ph, m, acc, ear);
-                    if (M > 1) {
-                        const float inv = 1.f / (float)M;
+                }
+                const int numGroups = (int)groupIds.size();
+                for (int group = 0; group < numGroups; ++group) {
+                    const int baseRow = group * R;
+                    for (int s : groupSources[(size_t)group]) {
+                        for (int r = 0; r < R; ++r) {
+                            const int row = baseRow + r;
+                            float* acc = &tmpOut[(size_t)row * ctrl];
+                            float* ear = &tmpEarly[(size_t)row * ctrl];
+                            for (int k = 0; k < M; ++k) renderTaps(s, r * M + k, ph, m, acc, ear);
+                        }
+                    }
+                }
+                if (M > 1) {
+                    const float inv = 1.f / (float)M;
+                    for (int row = 0; row < groupRows; ++row) {
+                        float* acc = &tmpOut[(size_t)row * ctrl];
+                        float* ear = &tmpEarly[(size_t)row * ctrl];
                         for (int j = 0; j < m; ++j) { acc[j] *= inv; ear[j] *= inv; }
                     }
-                    const auto trt1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-                    if (p7Enabled) p7.renderTapsNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(trt1 - trt0).count();
+                }
+                const auto trt1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                if (p7Enabled) p7.renderTapsNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(trt1 - trt0).count();
+                for (int row = 0; row < groupRows; ++row) {
+                    const int r = row % R;
+                    const int group = row / R;
+                    const int channel = groupIds[(size_t)group] * R + r;
+                    const auto tdf0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                    float* acc = &tmpOut[(size_t)row * ctrl];
+                    float* ear = &tmpEarly[(size_t)row * ctrl];
                     diffuse(r, row, ear, m, diffG);
                     if (portalsActive) {
                         const float* pm = portalCur->mix.data() + (size_t)row * ctrl;
                         for (int j = 0; j < m; ++j) ear[j] += pm[j];
                     }
                     const auto tdf1 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-                    if (p7Enabled) p7.diffuseNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tdf1 - trt1).count();
+                    if (p7Enabled) p7.diffuseNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tdf1 - tdf0).count();
                     const size_t tr = tailMask + 1;
                     for (int j = 0; j < m; ++j) {
                         const float tg = tailGa + (tailGb - tailGa) * (float)(ph + j + 1) / (float)ctrl;
@@ -7382,6 +7725,22 @@ bool Engine::setScene(const Scene& s, double absorption, const std::function<boo
 void Engine::setReceiverSpread(double m) { p_->params[p_->S * 4 + 4].store(m); }
 void Engine::setEarlyLevel(double dB) { p_->params[p_->S * 4 + 5].store(dB); }
 void Engine::setEarlyDiffusion(double a) { p_->params[p_->S * 4 + 6].store(a); }
+void Engine::setEco(bool enabled) noexcept {
+    p_->ecoConfigVersion.fetch_add(1, std::memory_order_acq_rel);
+    p_->reqEcoMode.store(enabled, std::memory_order_relaxed);
+    p_->ecoConfigVersion.fetch_add(1, std::memory_order_release);
+}
+bool Engine::eco() const noexcept { return p_->reqEcoMode.load(std::memory_order_acquire); }
+void Engine::setEcoConfig(bool enabled, int flags, double pruneEps,
+                          double linearDelayMs, int keepFirstN) noexcept {
+    p_->ecoConfigVersion.fetch_add(1, std::memory_order_acq_rel);
+    p_->reqEcoFlags.store(flags, std::memory_order_relaxed);
+    p_->reqEcoPruneEps.store(pruneEps, std::memory_order_relaxed);
+    p_->reqEcoLinearDelayMs.store(linearDelayMs, std::memory_order_relaxed);
+    p_->reqEcoKeepFirstN.store(keepFirstN, std::memory_order_relaxed);
+    p_->reqEcoMode.store(enabled, std::memory_order_relaxed);
+    p_->ecoConfigVersion.fetch_add(1, std::memory_order_release);
+}
 void Engine::setTailLevel(double dB) { p_->params[p_->S * 5 + 8].store(dB); }
 void Engine::acknowledgePoseScale(double scale){p_->poseScaleReady.store(scale,std::memory_order_release);}
 void Engine::setCreativeWet(double pd,double width,bool freeze,double duck,double release) {

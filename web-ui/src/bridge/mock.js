@@ -291,6 +291,8 @@ export async function createMockBridge(options = {}) {
     state.capabilities.features['ab.compare'] = { available: true, status: 'available' };
     state.limits = state.limits || {};
     state.limits.maxClutterUi = 100;
+    state.document.editorFlags = state.document.editorFlags || {};
+    state.document.editorFlags.ecoMode ??= 'full';
     state.comparison = { active: activeSlot, populated: { A: !!slotA, B: !!slotB } };
     if (keepPreferences && old) state.preferences = clone(old.preferences || {});
     try {
@@ -302,10 +304,11 @@ export async function createMockBridge(options = {}) {
     syncSceneStates(state);
     validateModel(state, validator);
   }
-  function change(next, requestId, paths = ['document', 'host', 'parameters', 'preferences'], editedPathObject = null, { preserveBake = false } = {}) {
+  function change(next, requestId, paths = ['document', 'host', 'parameters', 'preferences'], editedPathObject = null, { preserveBake = false, updateCpuMode = false } = {}) {
+    if (!updateCpuMode) next.document.editorFlags.ecoMode = state.document.editorFlags.ecoMode;
     // Compare the acoustic document without the format choices. This also keeps
     // a bake current when output-only changes are undone.
-    const acousticDocument = ({ output, scene, modulation, paths, motionTail, ...document }) => {
+    const acousticDocument = ({ output, scene, modulation, paths, motionTail, editorFlags, ...document }) => {
       const { ambisonicsNormalization, ambisonicsLevelDb, dryFoldDown, ...receivers } = output;
       const { automationRange, stateAxes, ...sceneRest } = scene || {};
       const acousticPaths = Array.isArray(paths)
@@ -537,6 +540,11 @@ export async function createMockBridge(options = {}) {
             Object.assign(next.preferences, preferences); if (editorFlags) Object.assign(next.document.editorFlags, editorFlags);
           }
           change(next, message.requestId, ['preferences', 'document']); result = ack();
+        } else if (op === 'editor.setFlags') {
+          const next = clone(state);
+          applyMutation(next, p);
+          change(next, message.requestId, ['document'], null, { updateCpuMode: true });
+          result = ack();
         } else if (op === 'analysis.start') {
           if (job?.running) reject('notReady', 'An analysis is already running');
           const id = `mock-job-${Date.now()}`, startRevision = state.revision;
@@ -599,7 +607,7 @@ export async function createMockBridge(options = {}) {
               syncDescriptorsWithRange(state);
             }
           }
-          state.document.editorFlags = { ...state.document.editorFlags, ...Object.fromEntries(['keepRouting', 'keepProcessing', 'inputMeters', 'mixerCompact', 'navLocked', 'outlinerVisible'].filter(k => k in old.document.editorFlags).map(k => [k, old.document.editorFlags[k]])) };
+          state.document.editorFlags = { ...state.document.editorFlags, ...Object.fromEntries(['keepRouting', 'keepProcessing', 'ecoMode', 'inputMeters', 'mixerCompact', 'navLocked', 'outlinerVisible'].filter(k => k in old.document.editorFlags).map(k => [k, old.document.editorFlags[k]])) };
           updateHost(state); validateModel(state, validator);
           state.revision = (BigInt(old.revision) + 1n).toString(); event({ event: 'resync.required', reason: 'asyncLoad', currentRevision: state.revision }); snapshot(); scheduleTail(35); result = ack();
         } else if (op === 'catalogs.list') {
@@ -653,7 +661,7 @@ export async function createMockBridge(options = {}) {
                 snapshot();
                 result = ack({ changed: ['comparison'] });
               } else {
-                const keptFlags = Object.fromEntries(['keepRouting', 'keepProcessing', 'inputMeters', 'mixerCompact', 'navLocked', 'outlinerVisible']
+                const keptFlags = Object.fromEntries(['keepRouting', 'keepProcessing', 'ecoMode', 'inputMeters', 'mixerCompact', 'navLocked', 'outlinerVisible']
                   .filter(k => k in (state.document.editorFlags || {})).map(k => [k, state.document.editorFlags[k]]));
                 const rev = (BigInt(state.revision) + 1n).toString();
                 state.document = clone(dst.document);

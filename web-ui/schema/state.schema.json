@@ -924,6 +924,15 @@
           "type": "boolean",
           "description": "E21 optional: report an infinite tail so the host keeps calling the plugin during silence. Absent = off."
         },
+        "ecoMode": {
+          "type": "string",
+          "enum": [
+            "full",
+            "eco1",
+            "eco2"
+          ],
+          "description": "R080-C2 optional: machine CPU mode setting (full, eco1, eco2). Absent = full."
+        },
         "layerModes": {
           "type": "object",
           "properties": {

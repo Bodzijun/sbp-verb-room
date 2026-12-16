@@ -247,7 +247,7 @@ juce::var EditorBridge::document() const {
     auto doc = obj({{"paths",paths},{"sceneName", proc.getSceneName()}, {"scene", sceneJson(scene, proc.getAutomationRange(), home, clientMinor >= 6)}, {"sources", sources}, {"output", obj({{"layout", output.layout}, {"radiusM", output.radius}, {"micPattern", output.micPattern},
           {"ambisonicsNormalization", output.ambisonicsNormalization}, {"ambisonicsLevelDb", output.ambisonicsLevelDb}, {"dryFoldDown", output.dryFoldDown},
           {"deccaSpacingM", output.deccaSpacingM}, {"deccaCenterForwardM", output.deccaCenterForwardM}, {"deccaCenterTrimDb", output.deccaCenterTrimDb}, {"abSpacingM", output.abSpacingM}})},
-        {"tail", obj({{"baseRays", tail.rays}, {"adaptive", tail.adaptive}})}, {"editorFlags", obj({{"navLocked", proc.navigationLocked()}, {"outlinerVisible", proc.outlinerVisible()}, {"mixerCompact", proc.mixerCompactEnabled()}, {"inputMeters", proc.inputMetersEnabled()}, {"keepRouting", proc.keepRoutingEnabled()}, {"keepProcessing", proc.keepProcessingEnabled()},
+        {"tail", obj({{"baseRays", tail.rays}, {"adaptive", tail.adaptive}})}, {"editorFlags", obj({{"navLocked", proc.navigationLocked()}, {"outlinerVisible", proc.outlinerVisible()}, {"mixerCompact", proc.mixerCompactEnabled()}, {"inputMeters", proc.inputMetersEnabled()}, {"keepRouting", proc.keepRoutingEnabled()}, {"keepProcessing", proc.keepProcessingEnabled()}, {"ecoMode", juce::String(verbp::ecoModeName(proc.getEcoMode()))},
         {"layerModes", obj({{"walls", layers[0]}, {"floors", layers[1]}, {"ceilings", layers[2]}, {"plates", layers[3]}})}})}});
     if (proc.motionTailEnabled()) doc.getDynamicObject()->setProperty("motionTail", true);
     const auto modRoutes = proc.getModulationRoutes();
@@ -482,11 +482,20 @@ juce::var EditorBridge::dispatch(const juce::var& message) {
     }
     if (op == "editor.setFlags") {
         const auto flags = prop(payload, "flags"); if (!flags.isObject()) return result(error(id, "invalid", "Expected flags object"));
+        verbp::EcoMode parsedEco = verbp::EcoMode::Full;
+        bool hasEco = false;
         for (const auto& f : flags.getDynamicObject()->getProperties()) {
-            if (!f.value.isBool() || !(f.name.toString() == "navLocked" || f.name.toString() == "outlinerVisible" || f.name.toString() == "mixerCompact" || f.name.toString() == "inputMeters" || f.name.toString() == "keepRouting" || f.name.toString() == "keepProcessing")) return result(error(id, "invalid", "Unknown or invalid editor flag"));
+            if (f.name.toString() == "ecoMode") {
+                if (!verbp::parseEcoMode(f.value, parsedEco))
+                    return result(error(id, "invalid", "Unknown or invalid editor flag"));
+                hasEco = true;
+            } else if (!f.value.isBool() || !(f.name.toString() == "navLocked" || f.name.toString() == "outlinerVisible" || f.name.toString() == "mixerCompact" || f.name.toString() == "inputMeters" || f.name.toString() == "keepRouting" || f.name.toString() == "keepProcessing")) {
+                return result(error(id, "invalid", "Unknown or invalid editor flag"));
+            }
         }
         const auto set = [&](const char* k, auto fn) { if (flags.hasProperty(k)) (proc.*fn)((bool)prop(flags, k)); };
         set("navLocked", &VerbProcessor::setNavigationLocked); set("outlinerVisible", &VerbProcessor::setOutlinerVisible); set("mixerCompact", &VerbProcessor::setMixerCompactEnabled); set("inputMeters", &VerbProcessor::setInputMetersEnabled); set("keepRouting", &VerbProcessor::setKeepRoutingEnabled); set("keepProcessing", &VerbProcessor::setKeepProcessingEnabled);
+        if (hasEco) proc.setEcoMode(parsedEco);
         proc.bumpRevision(); return array({ack(id), snapshot()});
     }
     if (op == "preferences.set") {

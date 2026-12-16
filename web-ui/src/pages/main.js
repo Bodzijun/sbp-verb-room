@@ -451,11 +451,14 @@ export function mixPanel(ctx) {
     ])
   ]), { className: 'mix-scroll-view' });
 }
+const CPU_MODE_HINT = 'Eco lowers CPU use by dropping the weakest early reflections (Eco 1: ≈15–20 % less CPU, Eco 2: slightly more); sound change is very small. Use on slower computers.';
 export function outputPanel(ctx) {
   const { store } = ctx, state = store.state, tail = state.document.tail, o = outputParts(ctx);
+  const ecoMode = ['full', 'eco1', 'eco2'].includes(state.document.editorFlags?.ecoMode) ? state.document.editorFlags.ecoMode : 'full';
   const colOutput = element('div', { className: 'stack' }, [heading('Output / microphones'), ...o.main]);
   const colTail = element('div', { className: 'stack' }, [heading('Tail · convolution'),
     row('Quality', select('Tail quality', [[12000, 'Preview · 12,000'], [48000, 'Mix · 48,000'], [192000, 'Render · 192,000'], ...([12000,48000,192000].includes(tail.baseRays)?[]:[[tail.baseRays,'Custom']])], tail.baseRays, n => store.command({ op: 'tail.setQuality', baseRays: Number(n) }))),
+    row('CPU Mode', select('CPU Mode', [['full', 'Full'], ['eco1', 'Eco 1'], ['eco2', 'Eco 2']], ecoMode, ecoMode => store.command({ op: 'editor.setFlags', flags: { ecoMode } }), { id: 'cpu-mode', title: CPU_MODE_HINT, 'aria-description': CPU_MODE_HINT })),
     slider('Tail rays', tail.baseRays, 8000, 384000, 1, baseRays => store.command({ op: 'tail.setQuality', baseRays })),
     check('Adaptive', tail.adaptive, adaptive => store.command({ op: 'tail.setQuality', adaptive })),
     heading('Physics'), check('Edge diffraction', state.document.scene.diffraction, enabled => store.command({ op: 'room.setDiffraction', enabled })),

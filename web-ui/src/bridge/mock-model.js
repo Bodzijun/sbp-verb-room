@@ -1314,7 +1314,18 @@ export function applyMutation(state, command, original = state, presetMaterials 
     }
   }
   else if (op === 'layers.set') { d.editorFlags.layerModes ||= {walls:0,floors:0,ceilings:0,plates:0}; d.editorFlags.layerModes[['walls','floors','ceilings','plates'][command.layer]] = command.mode; }
-  else if (op === 'editor.setFlags') Object.assign(d.editorFlags, command.flags);
+  else if (op === 'editor.setFlags') {
+    const flags = command.flags;
+    if (!flags || typeof flags !== 'object' || Array.isArray(flags) || !Object.keys(flags).length) reject('invalid', 'Expected non-empty flags object', 'flags');
+    for (const [k, v] of Object.entries(flags)) {
+      if (k === 'ecoMode') {
+        if (!['full', 'eco1', 'eco2'].includes(v)) reject('invalid', 'Unknown or invalid editor flag', 'flags');
+      } else if (typeof v !== 'boolean' || !['navLocked', 'outlinerVisible', 'mixerCompact', 'inputMeters', 'keepRouting', 'keepProcessing'].includes(k)) {
+        reject('invalid', 'Unknown or invalid editor flag', 'flags');
+      }
+    }
+    Object.assign(d.editorFlags, flags);
+  }
   else if (op === 'tail.setQuality') ['baseRays', 'adaptive'].forEach(k => { if (k in command) d.tail[k] = command[k]; });
   else if (op === 'tail.setMotion') {
     if (typeof command.enabled !== 'boolean') reject('invalid', 'enabled must be a boolean');

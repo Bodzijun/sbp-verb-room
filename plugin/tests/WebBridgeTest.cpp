@@ -83,12 +83,23 @@ int main() {
         else if (channel == "verb.parameters") lastParamSnapshot = value;
     });
     int serial = 0;
-    const auto send = [&](const juce::var& payload, const juce::String& base = {}, const juce::String& tx = {}) {
+    const auto send = [&](const juce::var& payload, const juce::String& base = {}, const juce::String& tx = {}, bool validRequest = true) {
         auto m = obj({{"schemaVersion", 1}, {"sessionId", "test-live"}, {"kind", "command"}, {"requestId", "test-" + juce::String(++serial)}, {"baseRevision", base.isNotEmpty() ? base : decimal(p.getRevision())}, {"payload", payload}});
         if (tx.isNotEmpty()) m.getDynamicObject()->setProperty("transactionId", tx);
-        record(m); const auto replies = bridge.handle(m); if (const auto* a = replies.getArray()) for (const auto& r : *a) record(r); return replies;
+        if (validRequest) {
+            record(m);
+        } else {
+            std::string why;
+            check(!schemas.validate(schemas.files["envelope.schema.json"], m, "envelope.schema.json", why, "$"),
+                  "schema rejects deliberately invalid CPU Mode command");
+        }
+        const auto replies = bridge.handle(m);
+        if (const auto* a = replies.getArray()) for (const auto& r : *a) record(r);
+        return replies;
     };
-    const auto command = [&](const std::string& text) { return send(juce::JSON::parse(juce::String(text))); };
+    const auto command = [&](const std::string& text, bool validRequest = true) {
+        return send(juce::JSON::parse(juce::String(text)), {}, {}, validRequest);
+    };
     const auto hello = bridge.handle(obj({{"schemaVersion",1},{"sessionId","test-live"},{"kind","hello"},{"payload",obj({{"supportedVersions",array({1})},{"ready",true}})}}));
     for (const auto& m : *hello.getArray()) record(m);
     check(hello.isArray() && prop((*hello.getArray())[0], "kind").toString() == "snapshot", "ready returns full validated snapshot");
@@ -208,6 +219,28 @@ int main() {
     command(R"({"op":"history.undo"})"); command(R"({"op":"history.redo"})");
     check(!p.getEditorSession().undoLabel().empty(), "history has human-readable undo label");
     command(R"({"op":"editor.setFlags","flags":{"keepRouting":false,"navLocked":true}})");
+    {
+        auto snapEco = [&](const char* expectedMode, const char* msg) {
+            const auto rEco = command(std::string(R"({"op":"editor.setFlags","flags":{"ecoMode":")") + expectedMode + R"("}})");
+            const auto& arr = *rEco.getArray();
+            const bool ackOk = prop(arr[0], "kind").toString() == "ack";
+            const auto docFlags = prop(prop(prop(arr.getLast(), "payload"), "document"), "editorFlags");
+            const auto snapMode = prop(docFlags, "ecoMode").toString();
+            check(ackOk && snapMode == expectedMode, msg);
+        };
+        snapEco("eco1", "R080-C2 editor.setFlags switches CPU Mode to eco1");
+        check(p.getEcoMode() == verbp::EcoMode::Eco1, "R080-C2 processor reflects eco1");
+        snapEco("eco2", "R080-C2 editor.setFlags switches CPU Mode to eco2");
+        check(p.getEcoMode() == verbp::EcoMode::Eco2, "R080-C2 processor reflects eco2");
+        snapEco("full", "R080-C2 editor.setFlags switches CPU Mode back to full");
+        check(p.getEcoMode() == verbp::EcoMode::Full, "R080-C2 processor reflects full");
+        const auto badEco1 = command(R"({"op":"editor.setFlags","flags":{"ecoMode":"invalid"}})", false);
+        const auto badEco2 = command(R"({"op":"editor.setFlags","flags":{"ecoMode":1}})", false);
+        check(prop((*badEco1.getArray())[0], "kind").toString() == "error"
+                  && prop((*badEco2.getArray())[0], "kind").toString() == "error"
+                  && p.getEcoMode() == verbp::EcoMode::Full,
+              "R080-C2 editor.setFlags rejects invalid or non-string ecoMode");
+    }
     command(R"({"op":"layers.set","layer":0,"mode":1})");
     command(R"({"op":"session.setViewState","viewState":{"page":"edit","projection":"front"}})");
     command(R"({"op":"preferences.set","patch":{"viewportTheme":"Amber","materialColours":{"Wood":"#ff0000"},"layoutChoice":"B"}})");

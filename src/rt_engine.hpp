@@ -66,6 +66,12 @@ struct EngineConfig {
     bool manualWorker = false;
     unsigned rebuildWorkers = 0; // internal/test override;0=hardware concurrency-1,1=serial
     bool motionTail = false; // fixed photo with pose-dependent late-field gains, independent of E4a
+    // R080-C1: manual ECO mode (off by default; bit-exact output when false)
+    bool ecoMode = false;
+    int ecoFlags = 0;                 // E1/E3 mask when ecoMode is enabled
+    double ecoPruneEps = 0.01;        // E1: discarded early reflection energy share epsilon
+    int ecoKeepFirstN = 8;            // E1: earliest reflections protected per link
+    double ecoLinearDelayMs = 12.0;   // E3: delay threshold T (ms) above which early reflections use linear interp
     static constexpr int maxGroups = 4;
     int groups = 1;
     std::vector<int> sourceGroups; // empty = all in group 0; otherwise one group index per source
@@ -184,6 +190,14 @@ public:
     // diffusers, like rough real surfaces do. Turns the regular comb ("flanger/phaser") of mirror-like
     // reflections into an irregular, diffuse colouration.
     void setEarlyDiffusion(double amount);
+    // R080-C1: manual ECO mode (false by default; bit-exact when false).
+    static constexpr int kEcoE1 = 1;
+    static constexpr int kEcoE3 = 4;
+    void setEco(bool enabled) noexcept;
+    bool eco() const noexcept;
+    // Publish from one control thread. The audio callback picks up complete configurations at control boundaries.
+    void setEcoConfig(bool enabled, int flags, double pruneEps,
+                      double linearDelayMs = 12.0, int keepFirstN = 8) noexcept;
     // Echo portals (at most kMaxPortals, sanitized here). Control thread only: builds an immutable set off the audio thread
     // (DSP state of a portal is kept by its id across edits; a new id gets fresh, zeroed state) and hands it to process()
     // lock-free. Never re-traces or rebuilds the world. Without enabled portals the output is bit-identical to no portals.

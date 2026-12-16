@@ -81,6 +81,27 @@ struct TailSettings {
     bool adaptive = true;
 };
 
+enum class EcoMode : int { Full = 0, Eco1 = 1, Eco2 = 2 };
+
+inline const char* ecoModeName(EcoMode m) noexcept {
+    switch (m) {
+    case EcoMode::Eco1: return "eco1";
+    case EcoMode::Eco2: return "eco2";
+    case EcoMode::Full:
+    default: return "full";
+    }
+}
+
+inline bool parseEcoMode(const juce::var& value, EcoMode& mode) noexcept {
+    if (!value.isString()) return false;
+    const auto name = value.toString();
+    if (name == "full") mode = EcoMode::Full;
+    else if (name == "eco1") mode = EcoMode::Eco1;
+    else if (name == "eco2") mode = EcoMode::Eco2;
+    else return false;
+    return true;
+}
+
 class ModOutParameter final : public juce::AudioProcessorParameterWithID {
 public:
     explicit ModOutParameter(int slotOneBased)
@@ -290,6 +311,8 @@ public:
     void setTailSettings(verbp::TailSettings);
     bool motionTailEnabled() const noexcept { return (motionTailRequest.load() & 1) != 0; }
     void setMotionTailEnabled(bool enabled);
+    verbp::EcoMode getEcoMode() const noexcept { return ecoMode.load(); }
+    void setEcoMode(verbp::EcoMode m);
     verb::Engine::MotionTailState webMotionTailState() const;
     std::shared_ptr<const verb::TailDiagnostics> getTailDiagnostics() const;
     bool isTailCurrent() const;
@@ -562,6 +585,7 @@ private:
     std::atomic<bool> webTailCurrent{false};
     std::atomic<uint64_t> motionTailRequest{0}, webMotionReadyRequest{0};
     uint64_t appliedMotionTailRequest = 0; // loader thread only
+    std::atomic<verbp::EcoMode> ecoMode{verbp::EcoMode::Full};
     std::atomic<int> webBakePercent{0};
     std::atomic<int> webBakeStart{-2};
     std::atomic<bool> webBakeCancel{false};

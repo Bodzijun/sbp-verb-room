@@ -201,8 +201,8 @@ private:
     EnergyMapView energyView{proc};
     TailDecayView decayView;
     SourceMixerView sourceMixer{proc};
-    juce::ComboBox qualityBox;
-    juce::Label qualityLabel, qualityInfo;
+    juce::ComboBox qualityBox, cpuModeBox;
+    juce::Label qualityLabel, cpuModeLabel, qualityInfo;
     Row rayRow;
     juce::ToggleButton adaptiveTail{"Adaptive rays (up to 4x base)"};
     void refreshTailSettings();
