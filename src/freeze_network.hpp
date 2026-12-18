@@ -20,7 +20,9 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 #include "dsp.hpp"
 #if defined(_M_X64) || defined(__SSE2__)
@@ -28,14 +30,24 @@
 #define VERB_FREEZE_SSE 1
 #endif
 
+// R080-D2 tests only: counts fitBank calls per thread (header-only test targets define it; never verbcore).
+#ifndef VERB_FREEZE_FIT_PROBE
+#define VERB_FREEZE_FIT_PROBE 0
+#endif
+
 namespace verb {
+
+#if VERB_FREEZE_FIT_PROBE
+inline thread_local unsigned long long freezeFitBankCalls = 0;
+#endif
 
 class DiffusingNetwork {
 public:
     static constexpr int N = 16, bands = 7;
     static constexpr double minDelaySec = .045, maxDelaySec = .160;
-private:
     struct Absorb { std::array<float,6> d{}; float g6 = 1; };   // H = g6 + sum d_k LP_k
+    using DecayBank = std::array<Absorb,N>;                     // per-line absorption of the decaying state
+private:
     double sr = 48000;
     int channels = 0, total = 0;
     std::array<int,N> m{}, offset{}, pos{};
@@ -58,8 +70,10 @@ private:
         for (int i = 0; i < N; ++i) s[i] *= .25f;
     }
 public:
-    void prepare(double rate, int count) {
-        sr = rate; channels = count; total = 0;
+    // Delay lengths, output signs and band-bank responses at `rate`, without buffers: everything the
+    // absorption fit reads. prepare() and the off-thread fit (FreezeDecayExchange::compute) share it.
+    void prepareCoefficients(double rate) {
+        sr = rate; total = 0;
         int last = 0;
         for (int i = 0; i < N; ++i) {
             const double t = minDelaySec * std::pow(maxDelaySec / minDelaySec, i / (double)(N - 1));
@@ -71,15 +85,18 @@ public:
         const int sign[N] = {1,-1,1,1,-1,1,-1,-1,1,1,-1,1,1,-1,-1,1};
         for (int i = 0; i < N; ++i) c[i] = .25f * sign[i];
         for (int k = 0; k < 6; ++k) alpha[k] = (float)(1 - std::exp(-2 * 3.141592653589793 * 125 * std::pow(2., k) * std::sqrt(2.) / sr));
-        buf.assign((size_t)channels * total, 0.f);
-        lp.assign((size_t)channels * N * 12, 0.f);
-        eqState.assign((size_t)channels * 12, 0.f);
         for (int b = 0; b < bands; ++b) for (int q = 0; q < probes; ++q) for (int k = 0; k < 6; ++k) {
             const double hz = std::min(.45 * sr, 125 * std::pow(2., b + (q - (probes - 1) / 2.) * .2));
             const double w = 2 * 3.141592653589793 * hz / sr, a = alpha[k];
             const double dr = 1 - (1 - a) * std::cos(w), di = (1 - a) * std::sin(w), den = dr * dr + di * di;
             lpAt[((size_t)b * probes + q) * 6 + k] = {a * dr / den, -a * di / den};
         }
+    }
+    void prepare(double rate, int count) {
+        prepareCoefficients(rate); channels = count;
+        buf.assign((size_t)channels * total, 0.f);
+        lp.assign((size_t)channels * N * 12, 0.f);
+        eqState.assign((size_t)channels * 12, 0.f);
         eq = Absorb{}; eq.g6 = 1;
         seamLen = std::max(1, (int)std::lround(.01 * sr)); seamSeed.resize((size_t)seamLen); seamBuf.resize((size_t)seamLen);
         for (int k = 0; k < seamLen; ++k) { const double x = 1.5707963267948966 * (k + 1) / (seamLen + 1); seamSeed[(size_t)k] = (float)std::cos(x); seamBuf[(size_t)k] = (float)std::sin(x); }
@@ -102,6 +119,9 @@ public:
     }
     // Bank whose octave-averaged dB response equals target[b] (fixed-point iterations, no trigonometry).
     Absorb fitBank(const std::array<double,7>& target, bool decay = false) const {
+#if VERB_FREEZE_FIT_PROBE
+        ++freezeFitBankCalls;
+#endif
         std::array<double,7> g = target; Absorb a;
         auto load = [&] { a.g6 = (float)std::pow(10., g[6] / 20); for (int k = 0; k < 6; ++k) a.d[k] = (float)(std::pow(10., g[k] / 20) - std::pow(10., g[k + 1] / 20)); };
         for (int it = 0; it < 40; ++it) { load(); for (int b = 0; b < bands; ++b) g[b] += target[b] - bandDb(a, b, decay); }
@@ -172,13 +192,19 @@ public:
         return 2 * 10 * std::log10(re * re + im * im);   // two stages
     }
     // Absorption for the decaying (non-frozen) state: per line gain 10^(-3 m_i/(RT60_b fs)).
-    void setDecay(const std::array<double,7>& rt60) {
+    // Depends only on the sample rate (m, alpha, lpAt) and rt60, never on the channel count.
+    DecayBank fitDecay(const std::array<double,7>& rt60) const {
+        DecayBank out{};
         for (int i = 0; i < N; ++i) {
             std::array<double,7> target{};
             for (int b = 0; b < bands; ++b) target[b] = -30. * m[i] / (std::clamp(rt60[b], .05, 60.) * sr);  // per stage
-            absorb[i] = fitBank(target, true);
+            out[(size_t)i] = fitBank(target, true);
         }
+        return out;
     }
+    void setDecay(const std::array<double,7>& rt60) { absorb = fitDecay(rt60); }
+    void installDecay(const DecayBank& bank) noexcept { absorb = bank; }   // a bank from fitDecay at this rate
+    const DecayBank& decayBank() const noexcept { return absorb; }
     // Samples of seed beyond the longest line: the continuation used by the seam crossfade.
     int seam() const { return seamLen; }
     // One block of m <= minDelay() samples for every channel. The caller provides, per line, where
@@ -234,6 +260,63 @@ public:
     }
     float applyEq(float x, float* z) const { float y = eq.g6 * x; for (int k = 0; k < 6; ++k) { z[k] += alpha[k] * (x - z[k]); y += eq.d[k] * z[k]; } return y; }
     void clearFilters() { std::fill(lp.begin(), lp.end(), 0.f); std::fill(eqState.begin(), eqState.end(), 0.f); }
+};
+
+// R080-D2: the room-decay fit (16 x fitBank, 0.4..1.2 ms) runs on the thread that changes the decay
+// (constructor, scene loader, tail worker); the audio thread only copies the finished bank.
+struct FreezeDecayFit {
+    double sr = 0;
+    std::array<double,7> rt{};
+    DiffusingNetwork::DecayBank bank{};
+};
+
+// Many publishers (non-audio threads, serialized by a mutex), one audio reader: a triple buffer.
+// The last publication wins; the reader keeps its slot until it takes a newer one (no tearing, no
+// lock, allocation or system call on the reader side).
+class FreezeDecayExchange {
+public:
+    // Any non-audio thread: exactly the bank TailFreeze::setRoomDecay(rt60) fits at `rate`.
+    static FreezeDecayFit compute(double rate, const std::array<double,7>& rt60) {
+        DiffusingNetwork fitter; fitter.prepareCoefficients(rate);
+        FreezeDecayFit f; f.sr = rate; f.rt = rt60; f.bank = fitter.fitDecay(rt60);
+        return f;
+    }
+    void publish(const FreezeDecayFit& f) { std::lock_guard<std::mutex> lock(writeMx); publishLocked(f); }
+    // Edits the latest published rt60, fits and publishes it, serialized against every other publisher.
+    template <class Edit> void update(double rate, Edit&& edit) {
+        std::lock_guard<std::mutex> lock(writeMx);
+        std::array<double,7> rt = latestFit.rt;
+        if (!hasLatest) rt.fill(2.);   // TailFreeze::prepare default
+        edit(rt);
+        publishLocked(compute(rate, rt));
+    }
+    // Non-audio threads: the newest publication (false before the first one).
+    bool latest(FreezeDecayFit& out) const {
+        std::lock_guard<std::mutex> lock(writeMx);
+        if (!hasLatest) return false;
+        out = latestFit; return true;
+    }
+    // Audio thread (single reader): the newest publication not taken yet, else nullptr. Wait-free.
+    const FreezeDecayFit* acquire() noexcept {
+        if (!(middle.load(std::memory_order_acquire) & kFresh)) return nullptr;
+        front = middle.exchange(front, std::memory_order_acq_rel) & kIndex;
+        taken = true;
+        return &slot[(size_t)front];
+    }
+    // Audio thread: the publication taken last (nullptr before the first acquire()).
+    const FreezeDecayFit* current() const noexcept { return taken ? &slot[(size_t)front] : nullptr; }
+private:
+    static constexpr int kIndex = 3, kFresh = 4;
+    std::array<FreezeDecayFit,3> slot{};
+    mutable std::mutex writeMx;
+    FreezeDecayFit latestFit{}; bool hasLatest = false; int back = 0;   // publishers, under writeMx
+    std::atomic<int> middle{1};                                          // slot index | kFresh
+    int front = 2; bool taken = false;                                   // audio reader
+    void publishLocked(const FreezeDecayFit& f) {
+        latestFit = f; hasLatest = true;
+        slot[(size_t)back] = f;
+        back = middle.exchange(back | kFresh, std::memory_order_acq_rel) & kIndex;
+    }
 };
 
 class TailFreeze {
@@ -406,7 +489,16 @@ public:
         rt.fill(2.); net.setDecay(rt);
         head = filled = elapsed = phase = 0; state = State::Idle; convGain = 1; pending = false; job = Job{};
     }
-    void setRoomDecay(const std::array<double,7>& rt60) { rt = rt60; net.setDecay(rt); }
+    void setRoomDecay(const std::array<double,7>& rt60) { rt = rt60; net.setDecay(rt); }   // fits: not on the audio thread
+    // Audio-thread safe: the same state as setRoomDecay(fit.rt), from a bank fitted elsewhere. False (and
+    // nothing changed) when the bank was fitted for another sample rate.
+    bool installRoomDecay(const FreezeDecayFit& fit) noexcept {
+        if (fit.sr != sr) return false;
+        rt = fit.rt; net.installDecay(fit.bank);
+        return true;
+    }
+    double sampleRate() const noexcept { return sr; }
+    const std::array<double,7>& roomDecay() const noexcept { return rt; }
     // false in Physical mode: no history is written, the component costs one branch per block.
     void setArmed(bool a) { if (a && !armed) filled = 0; armed = a; }
     State currentState() const { return state; }

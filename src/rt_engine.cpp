@@ -769,8 +769,8 @@ struct Engine::Impl {
     std::atomic<double> requestedPredelay{0}, requestedWidth{100}, requestedDuck{0}, requestedRelease{300};
     std::atomic<bool> requestedFreeze{false};
     std::atomic<float> publishedDuck{0};
-    std::array<std::atomic<double>,7> freezeRt60{};
-    std::atomic<uint64_t> freezeRtRevision{0};uint64_t freezeRtSeen=~0ull;
+    // R080-D2: room decay of the Freeze network, fitted by whichever thread changes it; process() only copies the bank.
+    FreezeDecayExchange freezeDecay;
     WetPredelay wetPredelay; TailFreeze tailFreeze; WetDuck wetDuck;
     std::atomic<bool> freezeAvailable{true};
     std::vector<std::pair<int,int>> widthPairs;
@@ -1136,8 +1136,8 @@ struct Engine::Impl {
         }
         wetPredelay.prepare(sr, groupRows);
         tailFreeze.prepare(sr,R,cfg.ctrlInterval,(int)groupIds.size());wetDuck.prepare(sr);
-        auto rt=estimateRoomRT60(sc);tailFreeze.setRoomDecay(rt);
-        for(int b=0;b<7;++b)freezeRt60[b]=rt[b];
+        freezeDecay.publish(FreezeDecayExchange::compute(sr,estimateRoomRT60(sc)));
+        if(const auto* fit=freezeDecay.acquire())tailFreeze.installRoomDecay(*fit);  // before process() exists
         creativeTail.assign((size_t)groupRows*cfg.ctrlInterval,0);
         creativeDirect=creativeTail;
         creativeHeld=creativeTail;
@@ -1420,8 +1420,7 @@ struct Engine::Impl {
         d->raysUsed = used; d->rayLimit = limit; d->shared = shared;
         d->baseRays = cfg.tailRays;
         d->adaptive = cfg.adaptiveTail; d->needsMoreRays = sparse;
-        for(int b=0;b<NB;++b)if(d->rt60[b]>0)freezeRt60[b].store(d->rt60[b],std::memory_order_relaxed);
-        freezeRtRevision.fetch_add(1,std::memory_order_release);
+        freezeDecay.update(sr,[&](std::array<double,7>& rt){for(int b=0;b<NB;++b)if(d->rt60[b]>0)rt[b]=d->rt60[b];});
         std::lock_guard<std::mutex> lock(diagnosticsMx);
         diagnostics = std::move(d);
     }
@@ -3806,6 +3805,7 @@ struct Engine::Impl {
             if (plates > kMaxPlates) return false;
         }
         const auto releaseRt = estimateRoomRT60(ns);
+        const auto releaseFit = FreezeDecayExchange::compute(sr, releaseRt);  // published with the world below
         Scene n = sc;
         // Preserve construction anchors for ordinary edits, and scale those same
         // anchors with Size. Mic capsule offsets remain physical distances.
@@ -3846,7 +3846,7 @@ struct Engine::Impl {
             worlds.push_back(w);
             latest = w;
             currentAbsorption = absorption;
-            for (int b = 0; b < NB; ++b) freezeRt60[b].store(releaseRt[b], std::memory_order_relaxed);
+            freezeDecay.publish(releaseFit);  // before pendingWorld: the audio thread installs it with the world
             std::atomic_store(&analysisScene, std::shared_ptr<const Scene>(w, &w->sc));
             stateBakePaused.store(w->pauseBake, std::memory_order_release);
             geomSerial.store(w->serial, std::memory_order_release);
@@ -4620,8 +4620,7 @@ struct Engine::Impl {
         const auto directivityPoints = directivityAmounts ? directivityAmounts->points : std::uint64_t{0};
         const auto sp0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (p7Enabled) ++p7.startPeriodCalls;
-        const auto freezeRevision=freezeRtRevision.load(std::memory_order_acquire);
-        if(freezeRtSeen!=freezeRevision){std::array<double,7> rt;for(int b=0;b<7;++b)rt[b]=freezeRt60[b].load(std::memory_order_relaxed);tailFreeze.setRoomDecay(rt);freezeRtSeen=freezeRevision;}
+        if(const auto* fit=freezeDecay.acquire())tailFreeze.installRoomDecay(*fit);  // copy only: fitted by the publisher
         const int mask = soloMask.load(std::memory_order_relaxed);
         for (int k = 0; k < 3; ++k) {
             const float target = (mask == 0 || (mask & (1 << k)))
@@ -4639,11 +4638,9 @@ struct Engine::Impl {
             airAmp = pw->airAmp;
             ackSerial.store(pw->serial);
             earlySolve->jobSlot = -1;  // a search in progress belongs to the old geometry
-            {
-                std::array<double,7> rt;
-                for(int b=0;b<7;++b)rt[b]=freezeRt60[b].load(std::memory_order_relaxed);
-                tailFreeze.setRoomDecay(rt);
-            }
+            // The world's decay was published before pendingWorld; re-install the newest bank (a copy).
+            freezeDecay.acquire();
+            if (const auto* fit = freezeDecay.current()) tailFreeze.installRoomDecay(*fit);
             worldChanged = true;
         }
         motionBeginPeriod(motionRequest.load(std::memory_order_acquire));
@@ -7283,9 +7280,8 @@ std::shared_ptr<Engine::GroupRoutingUpdate> Engine::prepareGroupRouting(
         upd->wetPredelay.prepare(q.sr, upd->groupRows);
         upd->swapFreeze = true;
         upd->tailFreeze.prepare(q.sr, q.R, ctrl, (int)newDenseCount);
-        std::array<double, 7> rt{};
-        for (int b = 0; b < 7; ++b) rt[(size_t)b] = q.freezeRt60[(size_t)b].load(std::memory_order_relaxed);
-        upd->tailFreeze.setRoomDecay(rt);
+        FreezeDecayFit fit;  // reuse the newest published fit (same bank setRoomDecay would fit)
+        if (q.freezeDecay.latest(fit)) upd->tailFreeze.installRoomDecay(fit);
     }
 
     // Allocate missing shared-tail convolvers only if capacity grows above previously pooled maximum.
