@@ -8,9 +8,15 @@
 
 #ifdef _WIN32
 #include "bake_diagnostics.hpp"
+#include <intrin.h>
 #include <tlhelp32.h>
 #elif defined(__APPLE__)
 #include <mach/mach.h>
+#include <malloc/malloc.h>
+#endif
+#include <ctime>
+#if !defined(_WIN32) && (defined(__x86_64__) || defined(__i386__))
+#include <xmmintrin.h>
 #endif
 
 namespace {
@@ -242,13 +248,75 @@ void walking(const Scene& scene, bool shared) {
           "The departing source drops further with a closed door");
 }
 
-struct Resources { size_t bytes = 0; unsigned threads = 0; };
+struct Resources { size_t bytes = 0; unsigned threads = 0; size_t resident = 0; };
 
-Resources resources() {
+#ifdef _WIN32
+// R080-E1: true for a thread the OS thread pool started (its start routine is in ntdll.dll, e.g. TppWorkerThread).
+// Such workers come and go with the system (loader, timers) and may stay listed for seconds; none of them is created
+// by the engine, which only starts std::thread workers (their start routine is in this executable's CRT). Measured:
+// right after join() the Toolhelp snapshot never listed one of the test's own threads in 400 rounds, but listed a
+// foreign ntdll pool worker in all of them (out/R080/E1/tools/thread_lag_probe2.cpp).
+using QueryThread = LONG(WINAPI*)(HANDLE, int, PVOID, ULONG, PULONG);
+const HMODULE ntdllModule = GetModuleHandleW(L"ntdll.dll");
+const QueryThread queryThread = ntdllModule ? (QueryThread)(void*)GetProcAddress(ntdllModule, "NtQueryInformationThread") : nullptr;
+
+// The Win32 start routine of a thread of this process (nullptr if it cannot be read).
+void* threadStartAddress(DWORD id) {
+    if (!queryThread) return nullptr;
+    // ThreadQuerySetWin32StartAddress needs THREAD_QUERY_INFORMATION (the limited right is refused).
+    const HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, id);
+    if (!thread) return nullptr;
+    void* start = nullptr;
+    const bool known = queryThread(thread, 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof(start), nullptr) >= 0;
+    CloseHandle(thread);
+    return known ? start : nullptr;
+}
+
+bool osPoolThread(DWORD id) {
+    static const HMODULE ntdll = ntdllModule;
+    static const auto query = queryThread;
+    static const MODULEINFO range = [] {
+        MODULEINFO info{};
+        if (ntdll) GetModuleInformation(GetCurrentProcess(), ntdll, &info, sizeof(info));
+        return info;
+    }();
+    if (!query || !range.lpBaseOfDll) return false;
+    void* start = threadStartAddress(id);
+    const auto* base = static_cast<const char*>(range.lpBaseOfDll);
+    return start && static_cast<const char*>(start) >= base && static_cast<const char*>(start) < base + range.SizeOfImage;
+}
+
+// Diagnostics for a failed settle: every counted thread with the module its start routine is in.
+void describeThreads() {
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 thread{};
+    thread.dwSize = sizeof(thread);
+    if (Thread32First(snapshot, &thread)) {
+        do {
+            if (thread.th32OwnerProcessID != GetCurrentProcessId() || osPoolThread(thread.th32ThreadID)) continue;
+            void* start = threadStartAddress(thread.th32ThreadID);
+            HMODULE module = nullptr;
+            wchar_t name[MAX_PATH] = L"?";
+            if (start && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                            static_cast<LPCWSTR>(start), &module))
+                GetModuleFileNameW(module, name, MAX_PATH);
+            std::printf("  counted thread %lu%s start=%p in %ls\n", (unsigned long)thread.th32ThreadID,
+                        thread.th32ThreadID == GetCurrentThreadId() ? " (this)" : "", start, name);
+        } while (Thread32Next(snapshot, &thread));
+    }
+    CloseHandle(snapshot);
+}
+#else
+void describeThreads() {}
+#endif
+
+// withBytes = false: only the thread count (polled every millisecond while threads settle).
+Resources resources(bool withBytes = true) {
     Resources value;
 #ifdef _WIN32
     PROCESS_MEMORY_COUNTERS_EX memory{};
-    if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&memory, sizeof(memory)))
+    if (withBytes && GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&memory, sizeof(memory)))
         value.bytes = memory.PrivateUsage;
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot != INVALID_HANDLE_VALUE) {
@@ -256,16 +324,27 @@ Resources resources() {
         thread.dwSize = sizeof(thread);
         if (Thread32First(snapshot, &thread)) {
             do {
-                if (thread.th32OwnerProcessID == GetCurrentProcessId()) ++value.threads;
+                if (thread.th32OwnerProcessID == GetCurrentProcessId() && !osPoolThread(thread.th32ThreadID)) ++value.threads;
             } while (Thread32Next(snapshot, &thread));
         }
         CloseHandle(snapshot);
     }
 #elif defined(__APPLE__)
-    mach_task_basic_info info{};
-    mach_msg_type_number_t fields = MACH_TASK_BASIC_INFO_COUNT;
-    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &fields) == KERN_SUCCESS)
-        value.bytes = info.resident_size;
+    // R080-E1: bytes handed out by all malloc zones (operator new, malloc and posix_memalign all end there) instead of
+    // the resident size. The resident size also holds freed pages that macOS malloc keeps for reuse until memory
+    // pressure, so it moved with the allocator rather than with the engine: with 3/3/3 threads and identical bank
+    // sizes it grew 15.7 + 0.1 MB over two batches of 50 replacements in R075 CI and 16.0 + 12.6 MB in R080 CI3
+    // (about one 28.1 MiB bank in all). Bytes in use do not count such pages, but count every live allocation, so a
+    // leak or a bank kept alive still shows. The resident size is printed for comparison.
+    if (withBytes) {
+        malloc_statistics_t heap{};
+        malloc_zone_statistics(nullptr, &heap);
+        value.bytes = heap.size_in_use;
+        mach_task_basic_info info{};
+        mach_msg_type_number_t fields = MACH_TASK_BASIC_INFO_COUNT;
+        if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &fields) == KERN_SUCCESS)
+            value.resident = info.resident_size;
+    }
     thread_act_array_t threads = nullptr;
     mach_msg_type_number_t count = 0;
     if (task_threads(mach_task_self(), &threads, &count) == KERN_SUCCESS) {
@@ -281,6 +360,48 @@ Resources resources() {
     }
 #endif
     return value;
+}
+
+// R080-E1: the process thread count lags behind std::thread::join(). Linux wakes the joiner from the exiting thread's
+// clear-tid futex before the task has left the thread group ("Threads:" in /proc/self/status), macOS lists the Mach
+// thread in task_threads() until its termination completes, and a Toolhelp snapshot can still hold a thread that is
+// being torn down. Every engine and bake-pool thread is joined (none is detached), so a joined thread that is still
+// counted is gone a moment later, whereas a leaked thread never is. Sampling the count straight after a change made
+// the "thread count does not grow" checks depend on that teardown race (most likely on 2-3 vCPU runners). The checks
+// below therefore compare counts after the joined threads have finished leaving, within a bounded wait.
+struct ThreadSample { unsigned threads = 0; double waitedMs = 0.; };
+
+// Wait (at most timeoutMs) until the count is at or below `limit`; returns the last count and the time waited.
+ThreadSample settledThreads(unsigned limit, double timeoutMs = 2000.) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto waited = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+    unsigned n = resources(false).threads;
+    while (n > limit && waited() < timeoutMs) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        n = resources(false).threads;
+    }
+    static int described = 0;
+    if (n > limit && described++ < 3) {
+        std::printf("thread count %u still above %u after %.0f ms:\n", n, limit, waited());
+        describeThreads();
+    }
+    return {n, waited()};
+}
+
+// The steady count once no joined thread is still leaving: five equal polls in a row, 1 ms apart (at most timeoutMs;
+// the lowest count seen if it never steadies).
+unsigned quiescentThreads(double timeoutMs = 2000.) {
+    const auto start = std::chrono::steady_clock::now();
+    unsigned last = resources(false).threads, lowest = last;
+    for (int same = 0; same < 4;) {
+        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() >= timeoutMs) return lowest;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const unsigned n = resources(false).threads;
+        same = n == last ? same + 1 : 0;
+        last = n;
+        lowest = std::min(lowest, n);
+    }
+    return last;
 }
 
 void replacements(Scene scene) {
@@ -311,9 +432,12 @@ void replacements(Scene scene) {
     };
     for (int i = 0; i < 12; ++i) replace(i, true);
     constexpr size_t mib = 1024u * 1024;
-    const auto start = resources();
+    auto start = resources();
+    start.threads = quiescentThreads();  // the warmed steady count (see settledThreads)
     auto before = start;
     auto high = start;
+    unsigned rawHigh = start.threads;
+    double waitedHigh = 0.;
     Resources finish{};
     bool settled = false;
     for (int batch = 0; batch < 2; ++batch) {
@@ -321,17 +445,27 @@ void replacements(Scene scene) {
             replace(i, false);
             const auto measured = resources();
             high.bytes = std::max(high.bytes, measured.bytes);
-            high.threads = std::max(high.threads, measured.threads);
+            high.resident = std::max(high.resident, measured.resident);
+            rawHigh = std::max(rawHigh, measured.threads);
+            const auto threads = settledThreads(start.threads);
+            high.threads = std::max(high.threads, threads.threads);
+            waitedHigh = std::max(waitedHigh, threads.waitedMs);
         }
         finish = resources();
+        finish.threads = settledThreads(start.threads).threads;
         settled = finish.bytes <= before.bytes + 8 * mib;
         std::printf("50 replacement run %d: process before=%zu after=%zu\n", batch + 1, before.bytes, finish.bytes);
         if (settled) break;
         before = finish;
     }
-    std::printf("50 replacements resident=%.5f/%.5f MiB peak=%.5f MiB bytes=%zu/%zu/%zu threads=%u/%u/%u\n",
+    std::printf("50 replacements resident=%.5f/%.5f MiB peak=%.5f MiB bytes=%zu/%zu/%zu threads=%u/%u/%u "
+                "(unsettled peak=%u, longest settle wait=%.1f ms)\n",
                 resident[0], resident[1], peak, start.bytes, high.bytes, finish.bytes,
-                start.threads, high.threads, finish.threads);
+                start.threads, high.threads, finish.threads, rawHigh, waitedHigh);
+#ifdef __APPLE__
+    std::printf("macOS bytes above are malloc bytes in use; resident size (not checked)=%zu/%zu/%zu\n",
+                start.resident, high.resident, finish.resident);
+#endif
     check(ok && peak <= 256., "Fifty scene and pose changes keep identical resident bank sizes");
     // System heaps may retain a segment of the size of the outgoing bank.
     const size_t bankBytes = (size_t)(mib * std::max(resident[0], resident[1]));
@@ -346,9 +480,32 @@ void replacements(Scene scene) {
 
 } // namespace
 
+// R080-E1: the plug-in's audio callback runs with denormals flushed (juce::ScopedNoDenormals: FTZ|DAZ on x86, FPCR.FZ
+// on AArch64), and so did this test, but only on Windows. Elsewhere the outgoing bank of a tail transition decays into
+// denormals: on Linux (portable build) every transition block then cost 4.0-4.7 ms of thread CPU against at most
+// 1.5 ms for any block with FTZ/DAZ, which is what missed the AmbiX hand-over deadline in CI. The test now runs in the
+// plug-in's FP mode on every platform.
+struct PluginFpMode {
+#if !defined(_WIN32) && (defined(__x86_64__) || defined(__i386__))
+    const unsigned before = _mm_getcsr();
+    PluginFpMode() { _mm_setcsr(before | 0x8040u); }
+    ~PluginFpMode() { _mm_setcsr(before); }
+#elif !defined(_WIN32) && defined(__aarch64__)
+    std::uint64_t before = 0;
+    PluginFpMode() {
+        asm volatile("mrs %0, fpcr" : "=r"(before));
+        const std::uint64_t flushed = before | (std::uint64_t{1} << 24);
+        asm volatile("msr fpcr, %0" : : "r"(flushed));
+    }
+    ~PluginFpMode() { asm volatile("msr fpcr, %0" : : "r"(before)); }
+#endif
+};
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     const verb::bake_diag::ScopedDenormalMode pluginFpMode(1);
+#else
+    const PluginFpMode pluginFpMode;
 #endif
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const auto room = studio();

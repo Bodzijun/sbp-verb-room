@@ -194,19 +194,23 @@ jobs:
             ctest --test-dir build --output-on-failure --timeout 600 -R '^((C1|P4|E16|E17|E18|E21|E23)_suite|source_stems|stem_buses|dry_fold_down|wave2_052)$'
           fi
 
-      - name: FX portal suites (informational)
+      # fx_portal_modules_plugin compares Per-Stem IR exports with each other. Until R080-E1 its exports kept the Echo
+      # "Wind" LFO on, whose phase depends on the wall-clock warm-up of the export, so a repeat export could differ by
+      # up to 1.5e-3 and the 10x-noise check failed now and then (macOS R080-CI1, Windows R070-C2). The test now exports
+      # without Wind; it stays informational until CI runs confirm it.
+      - name: FX portal plug-in suite (informational)
         continue-on-error: true
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
-          "${runner[@]}" ctest --test-dir build --output-on-failure -R '^fx_portal_modules(_plugin)?$'
+          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^fx_portal_modules_plugin$'
 
-      - name: 0.6.2 orientation undo, transition, 0.7 Scene States and 0.7.5 tail/Listener-link suites (informational)
-        continue-on-error: true
+      # Green on Linux and macOS in every recorded run (R080-CI1, R080-CI2); blocking since R080-E1.
+      - name: FX portal modules, 0.6.2 orientation undo, transition, 0.7 Scene States and 0.7.5 tail/Listener-link suites
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
-          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(r062_orientation_undo|r062b_transitions|r070_c3a_params|r070_c1_state_tail|r070_c1b_state_mix|r070_c2_state_early|r070_c3b_contract|r070_c5b_demo_room|r075_tail_length_cache|r075_tail_chunks|r075_l1_listener_links)$'
+          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(fx_portal_modules|r062_orientation_undo|r062b_transitions|r070_c3a_params|r070_c1_state_tail|r070_c1b_state_mix|r070_c2_state_early|r070_c3b_contract|r070_c5b_demo_room|r075_tail_length_cache|r075_tail_chunks|r075_l1_listener_links)$'
 
       - name: 0.7 moving listener, Motion key tails and scene state presets
         run: |
@@ -215,8 +219,13 @@ jobs:
           "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^r070_(d1_(state_listener|listener_preset)|d3_motion_(states|preset)|d5_motion_(multiroom|lifetime|preset)|d6_ambix_(keys|lifetime)|d7_house_(motion|preset)|d8_street_(motion|preset))$'
 
       # Deadline timing under listener rotation during a scene hand-over. Shared 2-3 core hosted runners run the
-      # background photo worker and the audio thread on the same cores, so a few late blocks are expected there
-      # (Windows, pinned to a performance core: 0 late). Reported, but does not fail the job.
+      # background photo worker and the audio thread on the same cores, so the wall time of a block includes time the
+      # render thread was preempted. Since R080-E1 the deadline check uses the render thread's CPU time (wall time is
+      # still printed; VERB_D6_TIMING=wall restores the wall-time check). In the R080 CI runs only the hand-over
+      # phase missed (wall p99.9 5.1-7.7 ms vs the 4.8 ms bound). On Linux that was mostly denormals: outside Windows
+      # the test ran without the plug-in's FTZ/DAZ (4.0-4.7 ms per transition block vs at most 1.5 ms with it); since
+      # R080-E1 it runs in the plug-in's FP mode on every platform. Reported, but does not fail the job until CI runs
+      # confirm both changes on Linux and macOS (arm64).
       - name: 0.7 AmbiX rotation timing (informational)
         continue-on-error: true
         run: |

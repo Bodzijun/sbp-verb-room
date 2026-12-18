@@ -130,6 +130,52 @@ void ambixDoorKeys(const Scene& studioRoom) {
     }
 }
 
+// R080-E1: block timing under listener rotation. The wall time of a block also contains the time the render thread
+// was not running: on 2-3 vCPU hosted runners the background photo worker, the OS and other jobs preempt it. In the
+// R080 CI runs only the 720 deg/s hand-over phase missed its bound (wall p99.9 5.1-7.7 ms with a 5.33 ms budget,
+// Linux and macOS, every run); the fixed and moving phases held. The thread CPU time of the render thread is what
+// one block really costs, an expensive block included, and does not depend on how the runner shares its cores.
+// Both are printed for every phase so that CI shows which part of a miss is preemption and which is real work.
+// The Linux hand-over misses were mostly denormals: the test ran without the plug-in's FTZ/DAZ outside Windows, and
+// the outgoing bank of a transition decays into denormals (4.0-4.7 ms of thread CPU per transition block with GCC,
+// VERB_AVX2=OFF, against at most 1.5 ms for any block with FTZ/DAZ; see PluginFpMode in motion_multiroom_test.cpp).
+// A test thread runs at normal priority (a host's audio thread does not), so its wall time also measures the
+// machine: on a Windows desktop with other audio and monitor apps running, 3 of 10 wall-gated runs missed in a
+// fixed/moving phase with one late block (wall 5.7-15.8 ms) whose thread CPU time was below 2 ms; thread CPU p99.9
+// stayed at or below 3.03 ms in all 10. The deadline check therefore uses the thread CPU time; VERB_D6_TIMING=wall
+// selects the wall time. The bounds are the same for both.
+enum class TimingGate { Wall, Cpu };
+
+TimingGate ambixTimingGate() {
+    if (const char* v = std::getenv("VERB_D6_TIMING"))
+        if (std::strcmp(v, "wall") == 0) return TimingGate::Wall;
+    return TimingGate::Cpu;
+}
+
+// CPU time of the calling thread in microseconds (time spent preempted is not counted).
+double threadCpuMicros() {
+#ifdef _WIN32
+    // QueryThreadCycleTime counts invariant-TSC ticks; their rate is taken from the TSC against the performance counter.
+    static const double ticksPerMicro = [] {
+        LARGE_INTEGER f{}, a{}, b{};
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&a);
+        const unsigned long long t0 = __rdtsc();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        QueryPerformanceCounter(&b);
+        const unsigned long long t1 = __rdtsc();
+        return (double)(t1 - t0) / (1.e6 * (double)(b.QuadPart - a.QuadPart) / (double)f.QuadPart);
+    }();
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    return (double)cycles / ticksPerMicro;
+#else
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return 1.e6 * (double)ts.tv_sec + 1.e-3 * (double)ts.tv_nsec;
+#endif
+}
+
 void ambixDoorStress(const Scene& studioRoom, Layout layout) {
     constexpr int rate = 48000, frames = 256;
     constexpr double limit = 1.e6 * frames / rate;
@@ -145,23 +191,35 @@ void ambixDoorStress(const Scene& studioRoom, Layout layout) {
         seed = 1664525u * seed + 1013904223u;
         sample = .18f * (float)(seed >> 16) / 65535.f - .09f;
     }
-    std::vector<double> times;
+    std::vector<double> times, cpuTimes;
     times.reserve(8192);
+    cpuTimes.reserve(8192);
+    const auto gate = ambixTimingGate();
     const auto process = [&] {
+        const double c = threadCpuMicros();
         const auto t = Clock::now();
         audio.tick(engine);
         times.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t).count());
+        cpuTimes.push_back(threadCpuMicros() - c);
     };
     const auto assertTiming = [&](const char* name, int speed) {
         check(!times.empty(), "AmbiX timing phase has callbacks");
         if (times.empty()) return;
-        std::sort(times.begin(), times.end());
-        const size_t late = (size_t)(times.end() - std::upper_bound(times.begin(), times.end(), limit));
-        const double p999 = times[(size_t)std::ceil(times.size() * .999) - 1];
+        struct Stats { size_t late; double p999, max; };
+        const auto stats = [&](std::vector<double>& v) {
+            std::sort(v.begin(), v.end());
+            const size_t late = (size_t)(v.end() - std::upper_bound(v.begin(), v.end(), limit));
+            return Stats{late, v[(size_t)std::ceil(v.size() * .999) - 1], v.back()};
+        };
+        const auto wall = stats(times), cpu = stats(cpuTimes);
         std::printf("AmbiX %d ch %s yaw=%d deg/s n=%zu p99.9=%.1f max=%.1f budget=%.1f us late=%zu\n",
-                    engine.numReceivers(), name, speed, times.size(), p999, times.back(), limit, late);
-        check(late == 0 && p999 < .90 * limit, "AmbiX meets all block deadlines with p99.9 headroom");
+                    engine.numReceivers(), name, speed, times.size(), wall.p999, wall.max, limit, wall.late);
+        std::printf("AmbiX %d ch %s yaw=%d deg/s thread CPU p99.9=%.1f max=%.1f us late=%zu (gate: %s)\n",
+                    engine.numReceivers(), name, speed, cpu.p999, cpu.max, cpu.late, gate == TimingGate::Wall ? "wall" : "thread CPU");
+        const auto& gated = gate == TimingGate::Wall ? wall : cpu;
+        check(gated.late == 0 && gated.p999 < .90 * limit, "AmbiX meets all block deadlines with p99.9 headroom");
         times.clear();
+        cpuTimes.clear();
     };
     engine.setListener(3., 5., 1.4, 0.);
     engine.setSceneState(.5);
@@ -269,33 +327,40 @@ void ambixDoorLifetime(const Scene& studioRoom) {
         if (warm) resident[f] = status.extraMemoryMB;
         else ok &= resident[f] == status.extraMemoryMB;
     };
-    unsigned warmedThreads = resources().threads;
+    // Thread counts are taken once the joined threads of the destroyed engine have left (see settledThreads).
+    unsigned warmedThreads = quiescentThreads();
     for (int i = 0; i < 12; ++i) {
         replace(i, true);
-        warmedThreads = std::max(warmedThreads, resources().threads);
+        warmedThreads = std::max(warmedThreads, quiescentThreads());
     }
     const auto before = resources();
-    warmedThreads = std::max(warmedThreads, before.threads);
     const size_t liveBefore = testLiveHeapBytes.load(std::memory_order_relaxed);
     size_t livePeak = liveBefore;
     auto peak = before;
+    peak.threads = 0;
     auto after = before;
+    unsigned rawPeak = 0;
+    double waitedPeak = 0.;
     for (int i = 0; i < 50; ++i) {
         replace(i, false);
         const size_t live = testLiveHeapBytes.load(std::memory_order_relaxed);
         livePeak = std::max(livePeak, live);
         after = resources();
         peak.bytes = std::max(peak.bytes, after.bytes);
-        peak.threads = std::max(peak.threads, after.threads);
+        rawPeak = std::max(rawPeak, after.threads);
+        const auto threads = settledThreads(warmedThreads);
+        after.threads = threads.threads;
+        peak.threads = std::max(peak.threads, threads.threads);
+        waitedPeak = std::max(waitedPeak, threads.waitedMs);
         if ((i + 1) % 10 == 0)
             std::printf("AmbiX lifetime cycle=%d process bytes=%zu live C++ bytes=%zu threads=%u\n",
                         i + 1, after.bytes, live, after.threads);
     }
     std::printf("AmbiX 50 scene and format changes peak bank=%.4f MiB process bytes=%zu/%zu/%zu "
-                "live C++ bytes=%zu/%zu/%zu threads=%u/%u/%u warmed=%u\n",
+                "live C++ bytes=%zu/%zu/%zu threads=%u/%u/%u warmed=%u (unsettled peak=%u, longest settle wait=%.1f ms)\n",
                 peakBank, before.bytes, peak.bytes, after.bytes, liveBefore, livePeak,
                 testLiveHeapBytes.load(std::memory_order_relaxed),
-                before.threads, peak.threads, after.threads, warmedThreads);
+                before.threads, peak.threads, after.threads, warmedThreads, rawPeak, waitedPeak);
     check(ok && peakBank <= 256., "AmbiX format changes retain bounded, stable scene banks");
     check(livePeak <= liveBefore, "AmbiX releases all per-engine C++ heap allocations in every cycle");
     check(peak.threads <= warmedThreads, "AmbiX thread count stays within the warmed process limit after every change");

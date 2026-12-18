@@ -138,7 +138,13 @@ inline int run() {
         return readAll(root.getChildFile(dir));
     };
     auto echo = echoPortals;
-    for (auto& po : echo) { po.levelDb = 6.0; po.echo.feedback = 0.5; }
+    // R080-E1: Echo "Wind" off in these exports. The Wind LFO phase follows the engine's sample count
+    // (rt_engine.cpp, modAt(gcount)), and the offline export processor warms up for a wall-clock time (>= 650 ms of
+    // 10 ms sleeps, PluginProcessor.cpp runExport), so with Wind on two exports of the same setup start at a different
+    // LFO phase: "echo repeat" was 0 in most runs but up to 1.5e-3 in others (R070-C2 Windows, R080-CI1 macOS), and
+    // 10 x that exceeded the 0.008 effect of a module. Without Wind the exports are reproducible and the comparison
+    // below measures only the modules.
+    for (auto& po : echo) { po.levelDb = 6.0; po.echo.feedback = 0.5; po.echo.modDepth = 0.0; }
     auto withDisp = [&](bool echoOn, bool build, bool dispFirst, double len) {
         auto l = echo;
         l[0].echo.enabled = echoOn;
@@ -165,11 +171,14 @@ inline int run() {
     for (const auto* t : {&eE, &eZ, &eA, &eB, &eU, &eS, &eG, &eN}) fin &= t->finite && t->files == eE.files && t->files > 0;
     check(fin, "D4 every export is finite with the same files");
     check(dZ <= dEE * 1.5 + 1e-7, "D4 export: Dispersion Length 0 differs from Echo no more than an Echo repeat");
-    check(dA > 10.0 * dEE && dB > 10.0 * dEE && dU > 10.0 * dEE && dS > 10.0 * dEE && dG > 10.0 * dEE && dSG > 10.0 * dEE,
+    // Each module must stand out from the repeat noise (now 0) and be audible in absolute terms: the smallest effect
+    // measured on every platform is 0.0080 (build-up), the floor 0.001 sits 8x below it.
+    const double moduleFloor = std::max(10.0 * dEE, 1.0e-3);
+    check(dA > moduleFloor && dB > moduleFloor && dU > moduleFloor && dS > moduleFloor && dG > moduleFloor && dSG > moduleFloor,
           "D4 export: echo -> disp, disp -> echo, build-up, dispersion solo and geometry only are each in the IR (each differs from Echo, solo from geometry)");
     check(eG.energy > eN.energy * 1.0001 && eS.energy > eN.energy * 1.0001 && eU.longest >= eE.longest,
           "D4 export: Echo off still returns the portal (more energy than portals off; no Echo filtering, so it may exceed Echo); build-up tail not truncated");
-    check(dAB < 0.5 * dA, "D4 export: the two orders without Build-up sound alike (LTI; Wind makes them differ a little)");
+    check(dAB < 0.5 * dA, "D4 export: the two orders without Build-up sound alike (LTI with Wind off)");
     root.deleteRecursively();
     return fails ? 1 : 0;
 }

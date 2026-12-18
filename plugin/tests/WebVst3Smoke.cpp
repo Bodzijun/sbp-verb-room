@@ -924,6 +924,63 @@ static juce::String vstTitle(const Steinberg::Vst::ParameterInfo& info) {
     return juce::String(juce::CharPointer_UTF16(reinterpret_cast<const juce::CharPointer_UTF16::CharType*>(info.title)));
 }
 
+// R080-E1: wait until a hosted instance is settled instead of sleeping a fixed time. A new Verb Room builds its
+// first room on a background thread and, when that load finishes, writes the scene's default source and listener
+// positions into its parameters from that thread. JUCE's VST3 wrapper hands such changes to the host only as
+// output parameter changes of the NEXT process() call, and a setState in between does not clear them: the first
+// blocks after the state load return the stale defaults, the host syncs them into the edit controller and the
+// restored values are replaced (seen as "Source 1 X 0.5 -> 0.5075", about 1 run in 40; see runIdleRestoreTest).
+// Settled = the instance renders an impulse (its room is live, so the default write has happened) and every
+// host-visible parameter value stays the same over three consecutive processed rounds (so those changes have been
+// delivered). Returns false on timeout. The bound is generous: the room loads on a below-normal-priority worker,
+// which normal-priority CPU load on the same cores can starve for minutes.
+static bool settleHostedInstance(juce::AudioPluginInstance& p, int timeoutMs) {
+    const double deadline = juce::Time::getMillisecondCounterHiRes() + timeoutMs;
+    const int channels = std::max(2, std::max(p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()));
+    juce::AudioBuffer<float> b(channels, 256);
+    juce::MidiBuffer m;
+    const auto& prm = p.getParameters();
+    std::vector<float> previous, current((size_t)prm.size());
+    bool sounded = false;
+    int stableRounds = 0;
+    while (juce::Time::getMillisecondCounterHiRes() < deadline) {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+        double energy = 0.0;
+        for (int k = 0; k < 4; ++k) {
+            b.clear();
+            if (k == 0) b.setSample(0, 0, 1.0f);
+            p.processBlock(b, m);
+            for (int c = 0; c < b.getNumChannels(); ++c)
+                for (int i = 0; i < b.getNumSamples(); ++i) energy += (double)b.getSample(c, i) * b.getSample(c, i);
+        }
+        sounded |= energy > 1e-12;
+        if (!sounded) continue;
+        for (int i = 0; i < prm.size(); ++i) current[(size_t)i] = prm[i]->getValue();
+        stableRounds = current == previous ? stableRounds + 1 : 0;
+        previous = current;
+        if (stableRounds >= 3) {
+            for (int k = 0; k < 4; ++k) { b.clear(); p.processBlock(b, m); }
+            std::printf("  settled after %.0f ms\n", juce::Time::getMillisecondCounterHiRes() - (deadline - timeoutMs));
+            return true;
+        }
+    }
+    std::printf("  not settled within %d ms (room rendered: %s)\n", timeoutMs, sounded ? "yes" : "no");
+    return false;
+}
+
+// One APVTS value ("PARAM id") from a hosted Verb Room state (outer JUCE VST3 host XML, base64 IComponent inside).
+static juce::String stateParam(const juce::MemoryBlock& state, const char* id) {
+    if (auto outer = juce::AudioProcessor::getXmlFromBinary(state.getData(), (int)state.getSize()))
+        if (auto* ic = outer->getChildByName("IComponent")) {
+            juce::MemoryBlock inner;
+            if (inner.fromBase64Encoding(ic->getAllSubText()))
+                if (auto xml = juce::AudioProcessor::getXmlFromBinary(inner.getData(), (int)inner.getSize()))
+                    for (auto* el : xml->getChildWithTagNameIterator("PARAM"))
+                        if (el->getStringAttribute("id") == id) return el->getStringAttribute("value");
+        }
+    return "?";
+}
+
 static int runC3aParamProbe(juce::AudioPluginInstance& inst, const juce::String& vst3Path, const juce::String& old062Path) {
     int passes = 0, fails = 0;
     auto ck = [&](bool ok, const char* msg) {
@@ -989,6 +1046,19 @@ static int runC3aParamProbe(juce::AudioPluginInstance& inst, const juce::String&
            "JUCE AudioPluginInstance::getBypassParameter() points to index 303");
 
         if (old062Path.isNotEmpty()) {
+            // Both instances must have finished their first room load (and reported its defaults to the host)
+            // before values are snapshotted or a state is exchanged; see settleHostedInstance.
+            // Reproduction switches (not used by the release checks): VERB_C3A_HOLD_MS=<ms> idles the message loop
+            // that long without processing audio first (a host that restores a project later), VERB_C3A_NO_SETTLE=1
+            // skips the settling, as before R080-E1. Together they make the stale default echo deterministic.
+            const int holdMs = juce::SystemStats::getEnvironmentVariable("VERB_C3A_HOLD_MS", "0").getIntValue();
+            const bool settle = juce::SystemStats::getEnvironmentVariable("VERB_C3A_NO_SETTLE", "0") != "1";
+            if (holdMs > 0) {
+                std::printf("  repro: idling %d ms without processing; settling %s\n", holdMs, settle ? "on" : "OFF");
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(holdMs);
+            }
+            if (settle)
+                ck(settleHostedInstance(inst, 300000), "new VST3 finishes its first room load and its own parameter writes reach the host");
             std::vector<Steinberg::Vst::ParameterInfo> oldInfos;
             const bool oldRawOk = queryAllRawVst3Parameters(old062Path, oldInfos);
             constexpr int kOldHostCount = verbp::kApvtsParamCount + verbp::kModOutParamCount + 1;
@@ -1024,6 +1094,9 @@ static int runC3aParamProbe(juce::AudioPluginInstance& inst, const juce::String&
             ck(oldInst != nullptr, "0.6.2 reference VST3 instantiates cleanly via JUCE VST3PluginFormat");
             if (oldInst) {
                 oldInst->prepareToPlay(48000.0, 256);
+                if (holdMs > 0) juce::MessageManager::getInstance()->runDispatchLoopUntil(holdMs);
+                if (settle)
+                    ck(settleHostedInstance(*oldInst, 300000), "0.6.2 reference VST3 finishes its first room load and its own parameter writes reach the host");
                 const auto& oldParams = oldInst->getParameters();
                 // Set distinct APVTS values + non-zero Bypass on 0.6.2 (at old index 299)
                 auto findByName = [](const juce::Array<juce::AudioProcessorParameter*>& list, const char* nm) -> juce::AudioProcessorParameter* {
@@ -1056,8 +1129,25 @@ static int runC3aParamProbe(juce::AudioPluginInstance& inst, const juce::String&
                     params[verbp::kSceneStateParamFirstIndex + s]->setValueNotifyingHost(0.25f * (float)(s + 1));
                 if (hostBypass) hostBypass->setValueNotifyingHost(0.0f);
 
+                if (holdMs > 0) {
+                    juce::MemoryBlock pre;
+                    inst.getStateInformation(pre);
+                    std::printf("  trace: 0.6.2 state s1x=%s lx=%s (host %.5f); new before load s1x=%s (host %.5f)\n",
+                                stateParam(state062, "s1x").toRawUTF8(), stateParam(state062, "lx").toRawUTF8(), oldVals[0],
+                                stateParam(pre, "s1x").toRawUTF8(), params[0]->getValue());
+                }
                 inst.setStateInformation(state062.getData(), (int)state062.getSize());
+                if (holdMs > 0) {
+                    juce::MemoryBlock post;
+                    inst.getStateInformation(post);
+                    std::printf("  trace: right after setState plug-in s1x=%s host %.5f\n", stateParam(post, "s1x").toRawUTF8(), params[0]->getValue());
+                }
                 juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+                if (holdMs > 0) {
+                    juce::MemoryBlock post;
+                    inst.getStateInformation(post);
+                    std::printf("  trace: after 100 ms message loop plug-in s1x=%s host %.5f\n", stateParam(post, "s1x").toRawUTF8(), params[0]->getValue());
+                }
                 for (int i = 0; i < 4; ++i) { warm.clear(); inst.processBlock(warm, midi); }
 
                 bool apvtsMatch = true;
@@ -1069,6 +1159,13 @@ static int runC3aParamProbe(juce::AudioPluginInstance& inst, const juce::String&
                         apvtsMatch = false;
                         break;
                     }
+                }
+                if (!apvtsMatch || holdMs > 0) {
+                    // Diagnostic: what the plug-in itself holds (its state), not only the host's parameter cache.
+                    juce::MemoryBlock now;
+                    inst.getStateInformation(now);
+                    std::printf("  trace: after load+blocks plug-in s1x=%s lx=%s host s1x=%.5f\n", stateParam(now, "s1x").toRawUTF8(),
+                                stateParam(now, "lx").toRawUTF8(), params[0]->getValue());
                 }
                 ck(apvtsMatch, "0.6.2 state loaded into new VST3 preserves all 283 APVTS values identically");
 
@@ -1171,6 +1268,54 @@ static int runC3aParamProbe(juce::AudioPluginInstance& inst, const juce::String&
     return fails ? 1 : 0;
 }
 
+// R080-E1 reproduction, not one of the release smoke modes: a host restores a project some time after creating the
+// plug-in, without processing audio in between (VERB_C3A_HOLD_MS in c3a-probe shows the same). Verb Room's first room
+// load writes the scene's default source and listener positions into its parameters from its background thread;
+// JUCE's VST3 wrapper reports such writes to the host only as output parameter changes of the next process() call,
+// and a setState in between does not clear them. The first processed block after the state load then returns the old
+// defaults, the host syncs them into the edit controller as the VST3 protocol requires, and the restored position is
+// replaced by the room default. Exit 0 = the restored value survives; 1 = it is overwritten (the issue is present).
+static int runIdleRestoreTest(juce::AudioPluginInstance& inst, int idleMs) {
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(idleMs);  // first room load finishes, no processing
+    juce::MemoryBlock own;
+    inst.getStateInformation(own);
+    const juce::String atIdle = stateParam(own, "s1x");
+    juce::MemoryBlock saved = own;  // the same state with Source 1 X = 1.25 m, as a saved project would carry it
+    bool patched = false;
+    if (auto outer = juce::AudioProcessor::getXmlFromBinary(own.getData(), (int)own.getSize()))
+        if (auto* ic = outer->getChildByName("IComponent")) {
+            juce::MemoryBlock inner;
+            if (inner.fromBase64Encoding(ic->getAllSubText()))
+                if (auto xml = juce::AudioProcessor::getXmlFromBinary(inner.getData(), (int)inner.getSize())) {
+                    for (auto* el : xml->getChildWithTagNameIterator("PARAM"))
+                        if (el->getStringAttribute("id") == "s1x") { el->setAttribute("value", 1.25); patched = true; }
+                    juce::MemoryBlock innerOut;
+                    juce::AudioProcessor::copyXmlToBinary(*xml, innerOut);
+                    ic->deleteAllTextElements();
+                    ic->addTextElement(innerOut.toBase64Encoding());
+                    saved.reset();
+                    juce::AudioProcessor::copyXmlToBinary(*outer, saved);
+                }
+        }
+    inst.setStateInformation(saved.getData(), (int)saved.getSize());
+    juce::MemoryBlock check;
+    inst.getStateInformation(check);
+    const juce::String afterLoad = stateParam(check, "s1x");
+    juce::AudioBuffer<float> b(std::max(2, inst.getTotalNumOutputChannels()), 256);
+    juce::MidiBuffer m;
+    for (int i = 0; i < 8; ++i) { b.clear(); inst.processBlock(b, m); }
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+    for (int i = 0; i < 8; ++i) { b.clear(); inst.processBlock(b, m); }
+    inst.getStateInformation(check);
+    const juce::String afterBlocks = stateParam(check, "s1x");
+    const bool ok = patched && std::abs(afterBlocks.getDoubleValue() - 1.25) < 1e-3;
+    std::printf("idle-restore: idle %d ms, Source 1 X at idle=%s, saved=1.25, after setState=%s, after 16 blocks=%s (host %.5f)\n",
+                idleMs, atIdle.toRawUTF8(), afterLoad.toRawUTF8(), afterBlocks.toRawUTF8(), inst.getParameters()[0]->getValue());
+    std::printf("%s: a state restored after an idle period %s the first processed blocks\n",
+                ok ? "PASS" : "FAIL", ok ? "survives" : "is overwritten by the room defaults in");
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI init;
@@ -1203,6 +1348,11 @@ int main(int argc, char** argv) {
     }
     if (mode == "midi-bus") {
         const int rc = runMidiBusTest(*inst, argc > 3 ? juce::String(argv[3]) : juce::String(), !(argc > 4 && juce::String(argv[4]) == "expect-none"));
+        inst.reset();
+        return rc;
+    }
+    if (mode == "idle-restore") {
+        const int rc = runIdleRestoreTest(*inst, argc > 3 ? juce::String(argv[3]).getIntValue() : 1500);
         inst.reset();
         return rc;
     }
