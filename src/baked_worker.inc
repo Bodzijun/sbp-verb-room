@@ -1101,11 +1101,23 @@
             : kBakeWinCount;
         std::fill_n(out,(size_t)B,0.f);
         for(int w=0;w<windows;++w){
-            inverseRaw(&eqWinRe[(size_t)w*(size_t)bins],&eqWinIm[(size_t)w*(size_t)bins],eqWinTmp.data());
+            // R080-D3: the window spectra may be read in place (eqSrcRe/Im, Motion pre-accumulators) instead of copies.
+            const float* winRe=eqSrcRe[(size_t)w]?eqSrcRe[(size_t)w]:&eqWinRe[(size_t)w*(size_t)bins];
+            const float* winIm=eqSrcIm[(size_t)w]?eqSrcIm[(size_t)w]:&eqWinIm[(size_t)w*(size_t)bins];
             auto& lp=lpAll[(size_t)w];
-            if(resetLp)for(int b=0;b<NB-1;++b)lp[(size_t)b]=eqWinTmp[0];
             const auto& g0=eqOldWin[(size_t)w];
             const auto& g1=eqNewWin[(size_t)w];
+            // R080-D3, bit-exact: a window without any nonzero bin (a bank whose input has not reached the window yet or
+            // has already left it, typical of both banks of a Motion handover) inverts to signed zeros only. The filter
+            // below gives the same nonzero values for x = +0, so the IFFT is skipped. If its memories are zero too, it
+            // adds y = +0 to every sample (y starts at +0, the terms are zeros of either sign, gains are finite) and
+            // `out` (filled with +0, never -0) is unchanged, so the whole window is skipped; the memories stay zero.
+            if(eqSpectrumZero(winRe,winIm,bins)){
+                if(resetLp)for(int b=0;b<NB-1;++b)lp[(size_t)b]=0.f;
+                if(eqMemoriesZero(lp)&&eqGainsFinite(g0,g1))continue;
+                std::fill_n(eqWinTmp.data(),(size_t)B,0.f);
+            }else inverseRaw(winRe,winIm,eqWinTmp.data());
+            if(resetLp)for(int b=0;b<NB-1;++b)lp[(size_t)b]=eqWinTmp[0];
             for(int n=0;n<B;++n){
                 const float x=eqWinTmp[(size_t)n],wt=(float)(n+1)*invB;
                 float prev=0.f,y=0.f;
@@ -1119,6 +1131,20 @@
                 out[n]+=y;
             }
         }
+        eqSrcRe.fill(nullptr);eqSrcIm.fill(nullptr);
+    }
+    // R080-D3: exact tests for the zero-window shortcut of eqApplyBank (both signs of zero count as zero).
+    static bool eqSpectrumZero(const float* re,const float* im,int bins) noexcept {
+        for(int b=0;b<bins;++b)if(re[b]!=0.f||im[b]!=0.f)return false;
+        return true;
+    }
+    static bool eqMemoriesZero(const std::array<float,NB-1>& lp) noexcept {
+        for(float l:lp)if(l!=0.f)return false;
+        return true;
+    }
+    static bool eqGainsFinite(const std::array<float,NB>& g0,const std::array<float,NB>& g1) noexcept {
+        for(int b=0;b<NB;++b)if(!std::isfinite(g0[(size_t)b])||!std::isfinite(g1[(size_t)b]))return false;
+        return true;
     }
     // E9/E16/P6 per-source: compute 4-window equalized targets for the old bank; the fresh exact bank remains untouched.
     void bakeEqualize(const TailConv& t,const Slot& sl,int r,float* re,float* im) const {

@@ -234,7 +234,7 @@
                 if (q && v.slices != q) return;
                 const int head = (v.head + 1) % v.parts;
                 if (q == 0) {
-                    computeActiveSplits(v.slot.partitions, v.parts, head, v.nz, v.split);
+                    computeActiveSplits(v.slot.partitions, v.parts, head, v.nz, v.split, kKeyLaneShares);
                     std::fill(v.preRe.begin(), v.preRe.end(), 0.f);
                     std::fill(v.preIm.begin(), v.preIm.end(), 0.f);
                 }
@@ -291,12 +291,7 @@
         }
         motionAccumulateWindows(t, v.slot, r, v.slices == 3 ? v.split[3] : 1, v.slot.partitions, 3,
                                 v.re, v.im, v.nz, v.head, v.parts, v.preRe.data(), v.preIm.data());
-        for (int w = 0; w < kBakeWinCount; ++w) {
-            const size_t from = ((size_t)r * kBakeWinCount + w) * t.bins;
-            const size_t to = (size_t)w * (B + 1);
-            std::copy_n(v.preRe.data() + from, B + 1, eqWinRe.data() + to);
-            std::copy_n(v.preIm.data() + from, B + 1, eqWinIm.data() + to);
-        }
+        eqWindowsFrom(v.preRe, v.preIm, t, r);
         inverse(accRe.data(), accIm.data(), out);
     }
 

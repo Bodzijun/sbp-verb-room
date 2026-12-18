@@ -833,6 +833,9 @@ struct Engine::Impl {
     std::array<int, kBakeWinCount> eqWinEndK{};
     float eqA[NB] = {};
     mutable std::vector<float> eqWinRe, eqWinIm;
+    // R080-D3: when set, eqApplyBank reads window w from here (a Motion pre-accumulator, B + 1 bins) instead of
+    // eqWinRe/Im; set right before inverse() and cleared by it, so no copy of the four windows is made.
+    std::array<const float*, kBakeWinCount> eqSrcRe{}, eqSrcIm{};
     std::vector<float> eqWinTmp, eqFreshOut;
     std::vector<cf> fftBuf;
     FFTf fft;
@@ -6042,7 +6045,17 @@ struct Engine::Impl {
     void inverse(const float* ar, const float* ai, float* out) {
         if (eqPending) { eqPending = false; eqApplyBank(out); }
         else inverseRaw(ar, ai, out);
+        eqSrcRe.fill(nullptr); eqSrcIm.fill(nullptr);
         if (eqHasFresh) { eqHasFresh = false; for (int i = 0; i < B; ++i) out[i] += eqFreshOut[(size_t)i]; }
+    }
+    // R080-D3: the four EQ windows of channel r are read in place from a Motion pre-accumulator by the next inverse()
+    // (this replaced copying them into eqWinRe/Im; the values are the same).
+    void eqWindowsFrom(const std::vector<float>& preRe, const std::vector<float>& preIm, const TailConv& t, int r) {
+        for (int w = 0; w < kBakeWinCount; ++w) {
+            const size_t from = ((size_t)r * kBakeWinCount + w) * t.bins;
+            eqSrcRe[(size_t)w] = preRe.data() + from;
+            eqSrcIm[(size_t)w] = preIm.data() + from;
+        }
     }
     void inverseRaw(const float* ar, const float* ai, float* out) {
         for (int b = 0; b <= B; ++b) fftBuf[b] = {ar[b], ai[b]};
@@ -6148,7 +6161,13 @@ struct Engine::Impl {
     // Partition [1, partitions) into 4 contiguous ascending intervals carrying balanced active (non-zero)
     // FDL entries (3:3:3:2 ratio to leave headroom for FFT + k=0 + IFFT in slice q=3). Preserves exact
     // ascending accumulation order over k=1..partitions-1, so IEEE-754 output is bit-identical.
-    static void computeActiveSplits(int partitions, int P, int head, const uint8_t* nz, int outSplit[5]) noexcept {
+    // R080-D3: `shares` (cumulative, the last one is the denominator) moves the boundaries only; Motion key lanes use
+    // kKeyLaneShares (1:1:0:0) so that their MAC runs in the first callback half of a block when the host callback is
+    // B/2 (the second half completes the block with k=0, the EQ windows and the IFFTs).
+    static constexpr int kSliceShares[5] = {0, 3, 6, 9, 11};
+    static constexpr int kKeyLaneShares[5] = {0, 1, 2, 2, 2};
+    static void computeActiveSplits(int partitions, int P, int head, const uint8_t* nz, int outSplit[5],
+                                    const int* shares = kSliceShares) noexcept {
         outSplit[0] = 1;
         if (partitions <= 1) {
             outSplit[1] = outSplit[2] = outSplit[3] = outSplit[4] = 1;
@@ -6164,8 +6183,8 @@ struct Engine::Impl {
             outSplit[1] = outSplit[2] = outSplit[3] = outSplit[4] = partitions;
             return;
         }
-        static constexpr int num[5] = {0, 3, 6, 9, 11};
-        const int target[4] = {0, (totalNz * num[1]) / 11, (totalNz * num[2]) / 11, (totalNz * num[3]) / 11};
+        const int* num = shares;
+        const int target[4] = {0, (totalNz * num[1]) / num[4], (totalNz * num[2]) / num[4], (totalNz * num[3]) / num[4]};
         int seen = 0, q = 1;
         for (int k = 1; k < partitions && q < 4; ++k) {
             int e = head - k;
@@ -6582,23 +6601,13 @@ struct Engine::Impl {
                     const auto& fresh = t.slot[t.hoSlot];
                     motionEqualize(t, fresh, r, motionIncoming);
                     motionAccumulateSlice(t, r, 3, true);
-                    for (int w = 0; w < kBakeWinCount; ++w) {
-                        const size_t from = ((size_t)r * kBakeWinCount + w) * t.bins;
-                        const size_t to = (size_t)w * (B + 1);
-                        std::copy_n(t.motionFreshPreRe.data() + from, B + 1, eqWinRe.data() + to);
-                        std::copy_n(t.motionFreshPreIm.data() + from, B + 1, eqWinIm.data() + to);
-                    }
+                    eqWindowsFrom(t.motionFreshPreRe, t.motionFreshPreIm, t, r);
                     inverse(accRe.data(), accIm.data(), eqFreshOut.data());
                     const auto& active = t.slot[t.cur];
                     if (motionActive >= 0) {
                         motionEqualize(t, active, r, motionActive);
                         motionAccumulateSlice(t, r, 3, false);
-                        for (int w = 0; w < kBakeWinCount; ++w) {
-                            const size_t from = ((size_t)r * kBakeWinCount + w) * t.bins;
-                            const size_t to = (size_t)w * (B + 1);
-                            std::copy_n(t.motionPreRe.data() + from, B + 1, eqWinRe.data() + to);
-                            std::copy_n(t.motionPreIm.data() + from, B + 1, eqWinIm.data() + to);
-                        }
+                        eqWindowsFrom(t.motionPreRe, t.motionPreIm, t, r);
                         eqHasFresh = true;
                         inverse(accRe.data(), accIm.data(), blkA.data());
                     } else {
@@ -6625,12 +6634,7 @@ struct Engine::Impl {
                     const auto& slot = t.slot[t.cur];
                     motionEqualize(t, slot, r, motionActive);
                     motionAccumulateSlice(t, r, 3, false);
-                    for (int w = 0; w < kBakeWinCount; ++w) {
-                        const size_t from = ((size_t)r * kBakeWinCount + w) * t.bins;
-                        const size_t to = (size_t)w * (B + 1);
-                        std::copy_n(t.motionPreRe.data() + from, B + 1, eqWinRe.data() + to);
-                        std::copy_n(t.motionPreIm.data() + from, B + 1, eqWinIm.data() + to);
-                    }
+                    eqWindowsFrom(t.motionPreRe, t.motionPreIm, t, r);
                     inverse(accRe.data(), accIm.data(), blkA.data());
                 } else {
                     accumulate(t, active, r, accRe.data(), accIm.data());

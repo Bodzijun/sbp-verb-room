@@ -249,3 +249,11 @@ else()
 endif()
 add_test(NAME r080_freeze_fit_offthread COMMAND freeze_fit_offthread_test)
 set_tests_properties(r080_freeze_fit_offthread PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
+
+# R080-D3: deterministic output hash during a Motion keyed-generation handover (AmbiX1 door room of D6);
+# the reference hashes are those of the sources before D3 (the zero-window EQ shortcut must stay bit-exact).
+add_executable(motion_handover_hash_test src/motion_handover_hash_test.cpp)
+target_include_directories(motion_handover_hash_test PRIVATE "${CMAKE_SOURCE_DIR}/plugin")
+target_link_libraries(motion_handover_hash_test PRIVATE verbcore)
+add_test(NAME r080_motion_handover_hash COMMAND motion_handover_hash_test)
+set_tests_properties(r080_motion_handover_hash PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
