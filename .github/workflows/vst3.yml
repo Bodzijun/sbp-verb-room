@@ -197,9 +197,8 @@ jobs:
       # fx_portal_modules_plugin compares Per-Stem IR exports with each other. Until R080-E1 its exports kept the Echo
       # "Wind" LFO on, whose phase depends on the wall-clock warm-up of the export, so a repeat export could differ by
       # up to 1.5e-3 and the 10x-noise check failed now and then (macOS R080-CI1, Windows R070-C2). The test now exports
-      # without Wind; it stays informational until CI runs confirm it.
-      - name: FX portal plug-in suite (informational)
-        continue-on-error: true
+      # without Wind; green on Linux and macOS in R080-CI4 (3555fd7), blocking since then.
+      - name: FX portal plug-in suite
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
@@ -224,10 +223,10 @@ jobs:
       # still printed; VERB_D6_TIMING=wall restores the wall-time check). In the R080 CI runs only the hand-over
       # phase missed (wall p99.9 5.1-7.7 ms vs the 4.8 ms bound). On Linux that was mostly denormals: outside Windows
       # the test ran without the plug-in's FTZ/DAZ (4.0-4.7 ms per transition block vs at most 1.5 ms with it); since
-      # R080-E1 it runs in the plug-in's FP mode on every platform. Reported, but does not fail the job until CI runs
-      # confirm both changes on Linux and macOS (arm64).
-      - name: 0.7 AmbiX rotation timing (informational)
-        continue-on-error: true
+      # R080-E1 it runs in the plug-in's FP mode on every platform.
+      # Green on Linux and macOS in R080-CI4 (3555fd7); blocking since then. If it turns flaky again, put
+      # continue-on-error back rather than loosening the deadline.
+      - name: 0.7 AmbiX rotation timing
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
