@@ -1275,29 +1275,44 @@ static int runC3aParamProbe(juce::AudioPluginInstance& inst, const juce::String&
 // and a setState in between does not clear them. The first processed block after the state load then returns the old
 // defaults, the host syncs them into the edit controller as the VST3 protocol requires, and the restored position is
 // replaced by the room default. Exit 0 = the restored value survives; 1 = it is overwritten (the issue is present).
-static int runIdleRestoreTest(juce::AudioPluginInstance& inst, int idleMs) {
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(idleMs);  // first room load finishes, no processing
+// R080-D4 options: pumpIdle = false sleeps instead of dispatching messages while idle (a host busy loading a project: the
+// plug-in's posted writes wait in the message queue until after the restore); states > 1 restores that many states in a row
+// (Source 1 X = 1.25, 1.75, 2.25 ...), the last one must survive.
+static int runIdleRestoreTest(juce::AudioPluginInstance& inst, int idleMs, bool pumpIdle = true, int states = 1) {
+    if (pumpIdle) juce::MessageManager::getInstance()->runDispatchLoopUntil(idleMs);  // first room load finishes, no processing
+    else juce::Thread::sleep(idleMs);
     juce::MemoryBlock own;
     inst.getStateInformation(own);
     const juce::String atIdle = stateParam(own, "s1x");
-    juce::MemoryBlock saved = own;  // the same state with Source 1 X = 1.25 m, as a saved project would carry it
     bool patched = false;
-    if (auto outer = juce::AudioProcessor::getXmlFromBinary(own.getData(), (int)own.getSize()))
-        if (auto* ic = outer->getChildByName("IComponent")) {
-            juce::MemoryBlock inner;
-            if (inner.fromBase64Encoding(ic->getAllSubText()))
-                if (auto xml = juce::AudioProcessor::getXmlFromBinary(inner.getData(), (int)inner.getSize())) {
-                    for (auto* el : xml->getChildWithTagNameIterator("PARAM"))
-                        if (el->getStringAttribute("id") == "s1x") { el->setAttribute("value", 1.25); patched = true; }
-                    juce::MemoryBlock innerOut;
-                    juce::AudioProcessor::copyXmlToBinary(*xml, innerOut);
-                    ic->deleteAllTextElements();
-                    ic->addTextElement(innerOut.toBase64Encoding());
-                    saved.reset();
-                    juce::AudioProcessor::copyXmlToBinary(*outer, saved);
-                }
-        }
-    inst.setStateInformation(saved.getData(), (int)saved.getSize());
+    auto withS1x = [&](double x) {  // the same state with Source 1 X = x m, as a saved project would carry it
+        juce::MemoryBlock saved = own;
+        bool found = false;
+        if (auto outer = juce::AudioProcessor::getXmlFromBinary(own.getData(), (int)own.getSize()))
+            if (auto* ic = outer->getChildByName("IComponent")) {
+                juce::MemoryBlock inner;
+                if (inner.fromBase64Encoding(ic->getAllSubText()))
+                    if (auto xml = juce::AudioProcessor::getXmlFromBinary(inner.getData(), (int)inner.getSize())) {
+                        for (auto* el : xml->getChildWithTagNameIterator("PARAM"))
+                            if (el->getStringAttribute("id") == "s1x") { el->setAttribute("value", x); found = true; }
+                        juce::MemoryBlock innerOut;
+                        juce::AudioProcessor::copyXmlToBinary(*xml, innerOut);
+                        ic->deleteAllTextElements();
+                        ic->addTextElement(innerOut.toBase64Encoding());
+                        saved.reset();
+                        juce::AudioProcessor::copyXmlToBinary(*outer, saved);
+                    }
+            }
+        patched = found;
+        return saved;
+    };
+    states = std::max(1, states);
+    double expected = 1.25;
+    for (int i = 0; i < states; ++i) {
+        expected = 1.25 + 0.5 * i;
+        const auto saved = withS1x(expected);
+        inst.setStateInformation(saved.getData(), (int)saved.getSize());
+    }
     juce::MemoryBlock check;
     inst.getStateInformation(check);
     const juce::String afterLoad = stateParam(check, "s1x");
@@ -1308,9 +1323,10 @@ static int runIdleRestoreTest(juce::AudioPluginInstance& inst, int idleMs) {
     for (int i = 0; i < 8; ++i) { b.clear(); inst.processBlock(b, m); }
     inst.getStateInformation(check);
     const juce::String afterBlocks = stateParam(check, "s1x");
-    const bool ok = patched && std::abs(afterBlocks.getDoubleValue() - 1.25) < 1e-3;
-    std::printf("idle-restore: idle %d ms, Source 1 X at idle=%s, saved=1.25, after setState=%s, after 16 blocks=%s (host %.5f)\n",
-                idleMs, atIdle.toRawUTF8(), afterLoad.toRawUTF8(), afterBlocks.toRawUTF8(), inst.getParameters()[0]->getValue());
+    const bool ok = patched && std::abs(afterBlocks.getDoubleValue() - expected) < 1e-3;
+    std::printf("idle-restore: idle %d ms (%s), %d state(s), Source 1 X at idle=%s, saved=%.2f, after setState=%s, after 16 blocks=%s (host %.5f)\n",
+                idleMs, pumpIdle ? "messages dispatched" : "sleeping", states, atIdle.toRawUTF8(), expected, afterLoad.toRawUTF8(),
+                afterBlocks.toRawUTF8(), inst.getParameters()[0]->getValue());
     std::printf("%s: a state restored after an idle period %s the first processed blocks\n",
                 ok ? "PASS" : "FAIL", ok ? "survives" : "is overwritten by the room defaults in");
     return ok ? 0 : 1;
@@ -1352,7 +1368,14 @@ int main(int argc, char** argv) {
         return rc;
     }
     if (mode == "idle-restore") {
-        const int rc = runIdleRestoreTest(*inst, argc > 3 ? juce::String(argv[3]).getIntValue() : 1500);
+        bool pumpIdle = true;
+        int states = 1;
+        for (int a = 4; a < argc; ++a) {  // idle-restore [idleMs] [sleep] [states=N]
+            const juce::String opt(argv[a]);
+            if (opt == "sleep") pumpIdle = false;
+            else if (opt.startsWith("states=")) states = opt.fromFirstOccurrenceOf("=", false, false).getIntValue();
+        }
+        const int rc = runIdleRestoreTest(*inst, argc > 3 ? juce::String(argv[3]).getIntValue() : 1500, pumpIdle, states);
         inst.reset();
         return rc;
     }

@@ -430,11 +430,13 @@ VerbProcessor::VerbProcessor()
     session = std::make_unique<verbp::EditorSession>(*this);
     sceneText = kDefaultScene;
     sceneName = "Built-in demo room";
+    messageGuard->owner = this;
     startThread();
     loadSceneText(sceneText, sceneName, true); // geometry retains the Physical parameter default
 }
 
 VerbProcessor::~VerbProcessor() {
+    { std::lock_guard<std::mutex> l(messageGuard->lock); messageGuard->owner = nullptr; }  // waits for a running posted write; later ones are dropped
     targetCancel = true; if (targetThread.joinable()) targetThread.join();
     exportCancel = true;
     if (exportThread.joinable()) exportThread.join();
@@ -2334,7 +2336,7 @@ void VerbProcessor::applyStateInformation(const void* data, int size, bool prese
         }
     }
     // Cancel pending constructor/default loads before restoring source data.
-    { juce::ScopedLock l(reqLock); hasReq=false; defaultsOwed=false; reqSerial.fetch_add(1); }
+    { juce::ScopedLock l(reqLock); hasReq=false; defaultsOwed=false; reqSerial.fetch_add(1); defaultsEpoch.fetch_add(1); }
     {
         juce::ScopedLock l(dispLock);
         savedRecordedPass = std::move(loadedPass);
@@ -2657,6 +2659,7 @@ void VerbProcessor::queueScene(const juce::String& text, const juce::String& nam
         req.sr = hostSr;
         if (applyDefaults) defaultsOwed = true;
         else if (!keepPendingDefaults) defaultsOwed = false;  // an explicit restore cancels pending defaults
+        if (applyDefaults || !keepPendingDefaults) defaultsEpoch.fetch_add(1);  // ... and drops defaults already posted
         reqSerial.fetch_add(1);
         hasReq = true;
     }
@@ -2731,15 +2734,43 @@ void VerbProcessor::setParamValue(const juce::String& id, double v) {
     if (auto* p = apvts.getParameter(id)) p->setValueNotifyingHost(p->convertTo0to1((float)v));
 }
 
-void VerbProcessor::applyDefaultsFrom(const verb::Scene& sc, const double* home) {
+// Runs fn on the message thread while this processor is alive (never after the destructor has started). Returns false, without
+// running fn, when there is no message manager or the message could not be posted: the caller then writes on its own thread.
+bool VerbProcessor::postToMessageThread(std::function<void(VerbProcessor&)> fn) {
+    if (juce::MessageManager::getInstanceWithoutCreating() == nullptr) return false;
+    auto guard = messageGuard;
+    return juce::MessageManager::callAsync([guard, fn = std::move(fn)] {
+        std::lock_guard<std::mutex> l(guard->lock);
+        if (guard->owner != nullptr) fn(*guard->owner);
+    });
+}
+
+// Room defaults claimed by the loader thread (writes in the order of the former direct calls). They are written on the message
+// thread unless a newer room or a state / preset restore changed defaultsEpoch in the meantime.
+void VerbProcessor::postRoomDefaults(std::vector<std::pair<juce::String, double>> writes, uint64_t epoch) {
+    defaultsInFlight.fetch_add(1);
+    auto apply = [epoch](VerbProcessor& self, const std::vector<std::pair<juce::String, double>>& w) {
+        bool current;
+        { juce::ScopedLock l(self.reqLock); current = self.defaultsEpoch.load() == epoch; }
+        if (current)
+            for (const auto& [id, v] : w) self.setParamValue(id, v);
+        self.defaultsInFlight.fetch_sub(1);
+    };
+    auto shared = std::make_shared<std::vector<std::pair<juce::String, double>>>(std::move(writes));
+    // No message loop (a private offline instance, a headless tool): write here, as before. No VST3 wrapper listens then.
+    if (offlineRender.load() || !postToMessageThread([apply, shared](VerbProcessor& self) { apply(self, *shared); }))
+        apply(*this, *shared);
+}
+
+void VerbProcessor::appendRoomDefaults(std::vector<std::pair<juce::String, double>>& writes, const verb::Scene& sc, const double* home) {
     for (int s = 0; s < verbp::kMaxSources && s < (int)sc.sources.size(); ++s) {
-        setParamValue(verbp::paramId(s, 0), sc.sources[(size_t)s].pos.x);
-        setParamValue(verbp::paramId(s, 1), sc.sources[(size_t)s].pos.y);
-        setParamValue(verbp::paramId(s, 2), sc.sources[(size_t)s].pos.z);
-        setParamValue(verbp::paramId(s, 3), sc.sources[(size_t)s].azimuthDeg);
-        setParamValue(verbp::paramId(s, 4), 0.0);
+        writes.emplace_back(verbp::paramId(s, 0), sc.sources[(size_t)s].pos.x);
+        writes.emplace_back(verbp::paramId(s, 1), sc.sources[(size_t)s].pos.y);
+        writes.emplace_back(verbp::paramId(s, 2), sc.sources[(size_t)s].pos.z);
+        writes.emplace_back(verbp::paramId(s, 3), sc.sources[(size_t)s].azimuthDeg);
+        writes.emplace_back(verbp::paramId(s, 4), 0.0);
     }
-    for (int k = 0; k < 4; ++k) setParamValue(verbp::paramId(verbp::kListener, k), home[k]);
+    for (int k = 0; k < 4; ++k) writes.emplace_back(verbp::paramId(verbp::kListener, k), home[k]);
 }
 
 namespace {
@@ -3409,6 +3440,7 @@ double VerbProcessor::solveTargetRT60(double seconds, verb::Scene scene, uint64_
     if(!std::isfinite(seconds) || seconds<=0){targetState=5;return -1.;}
     targetState = 1;
     const auto requestAtStart = reqSerial.load();
+    const auto gen = targetGen.load();
     auto cancelled = [&] { return targetCancel.load() || sceneSerial.load() != serial || reqSerial.load() != requestAtStart; };
     auto mid = [](const auto& bands) { return (bands[2]+bands[3]+bands[4])/3.; };
     try {
@@ -3446,8 +3478,22 @@ double VerbProcessor::solveTargetRT60(double seconds, verb::Scene scene, uint64_
             x = std::clamp(x*achieved/seconds,lo+.08*(hi-lo),hi-.08*(hi-lo));
         }
         if (cancelled()) throw std::runtime_error("Cancelled");
+        const int reached = reachable && std::abs(best/seconds-1.) <= .07 ? 2 : 3;
+        // The editor's solve runs on its own thread: write Absorption on the message thread (see postRoomDefaults) and
+        // publish the result there, unless the solve was cancelled, superseded, or a room / state load came in between.
+        if (!juce::MessageManager::existsAndIsCurrentThread()
+            && postToMessageThread([gen, serial, requestAtStart, bestScale, best, reached](VerbProcessor& self) {
+                   if (self.targetGen.load() != gen) return;  // a newer solve owns targetState
+                   if (self.targetCancel.load() || self.sceneSerial.load() != serial || self.reqSerial.load() != requestAtStart) {
+                       self.targetState = 4;
+                       return;
+                   }
+                   self.setParamValue("absorption", bestScale);
+                   self.targetAchieved = best; self.targetState = reached;
+               }))
+            return best;
         setParamValue("absorption",bestScale);
-        targetAchieved = best; targetState = reachable && std::abs(best/seconds-1.) <= .07 ? 2 : 3;
+        targetAchieved = best; targetState = reached;
         return best;
     } catch (...) { targetState = 4; return -1.; }
 }
@@ -3455,6 +3501,7 @@ double VerbProcessor::solveTargetRT60(double seconds, verb::Scene scene, uint64_
 double VerbProcessor::setTargetRT60(double seconds) {
     targetCancel = true; if (targetThread.joinable()) targetThread.join();
     targetCancel = false;
+    targetGen.fetch_add(1);
     return solveTargetRT60(seconds,targetScene(),sceneSerial.load());
 }
 
@@ -3462,6 +3509,7 @@ void VerbProcessor::startTargetRT60(double seconds) {
     targetCancel = true; if (targetThread.joinable()) targetThread.join();
     auto scene = targetScene(); const auto serial = sceneSerial.load();
     targetCancel = false; targetState = 1;
+    targetGen.fetch_add(1);
     targetThread = std::thread([this, seconds, scene=std::move(scene), serial]() mutable {
         solveTargetRT60(seconds,std::move(scene),serial);
     });
@@ -4484,12 +4532,24 @@ void VerbProcessor::run() {
                 livePoints = points;
             }
 
-            if (useDefaults && reqSerial.load() == myRequest && defaultsOwed.exchange(false)) {
-                if (!r.keepRouting) for (int s = 0; s < verbp::kMaxSources; ++s) {
-                    setParamValue(verbp::sourceSwitchId(s, false), 0.0);
-                    setParamValue(verbp::sourceSwitchId(s, true), 0.0);
+            if (useDefaults) {
+                bool claimed = false;
+                uint64_t epoch = 0;
+                {
+                    juce::ScopedLock l(reqLock);  // the same lock under which setStateInformation / queueScene cancel defaults
+                    claimed = reqSerial.load() == myRequest && defaultsOwed.exchange(false);
+                    epoch = defaultsEpoch.load();
                 }
-                applyDefaultsFrom(sc, home);
+                if (claimed) {
+                    // Same values and order as the former direct writes: switches, then sources and listener.
+                    std::vector<std::pair<juce::String, double>> writes;
+                    if (!r.keepRouting) for (int s = 0; s < verbp::kMaxSources; ++s) {
+                        writes.emplace_back(verbp::sourceSwitchId(s, false), 0.0);
+                        writes.emplace_back(verbp::sourceSwitchId(s, true), 0.0);
+                    }
+                    appendRoomDefaults(writes, sc, home);
+                    postRoomDefaults(std::move(writes), epoch);
+                }
             }
             {
                 verb::Engine::RecordedPassData pendingPass;

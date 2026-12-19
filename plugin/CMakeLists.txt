@@ -108,6 +108,10 @@ add_test(NAME r080_eco_plumbing COMMAND VerbPluginTest)
 set_tests_properties(r080_eco_plumbing PROPERTIES
     ENVIRONMENT "VERB_ONLY_R080_C2=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
 
+add_test(NAME r080_defaults_message_thread COMMAND VerbPluginTest)
+set_tests_properties(r080_defaults_message_thread PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R080_D4=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
+
 add_test(NAME source_stems COMMAND VerbPluginTest)
 set_tests_properties(source_stems PROPERTIES
     ENVIRONMENT "VERB_ONLY_ST_S1=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
@@ -240,7 +244,7 @@ if(VERB_WEB_UI_WIN)
   add_test(NAME web_shell COMMAND VerbWebShellTest)
   set_tests_properties(web_shell PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
 
-  # Optional smoke test of the BUILT VST3 as a host (not in "all", not in CTest):
+  # Optional smoke test of the BUILT VST3 as a host (not in "all"; only the idle-restore mode is in CTest, below):
   #   cmake --build build-msvc --config Release --target VerbWebVst3Smoke
   #   build-msvc/plugin/VerbWebVst3Smoke_artefacts/Release/VerbWebVst3Smoke.exe "<path to Verb Room.vst3>" web
   juce_add_console_app(VerbWebVst3Smoke PRODUCT_NAME "VerbWebVst3Smoke")
@@ -249,6 +253,16 @@ if(VERB_WEB_UI_WIN)
   target_include_directories(VerbWebVst3Smoke PRIVATE "${CMAKE_SOURCE_DIR}/third_party/JUCE/modules/juce_audio_processors_headless/format_types/VST3_SDK")
   target_compile_definitions(VerbWebVst3Smoke PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1)
   target_link_libraries(VerbWebVst3Smoke PRIVATE juce::juce_audio_utils juce::juce_recommended_config_flags)
+  # R080-D4: a state restored after the host idled (no process()) must survive the first blocks. Local only: build
+  # VerbWebVst3Smoke (outside "all" and the CI target list) and VerbPlugin_VST3 first. The first test dispatches messages
+  # while idle (as the R080-E1 reproduction), the second sleeps (a host busy loading) and restores three states in a row.
+  if(TARGET VerbPlugin_VST3)
+    add_test(NAME r080_idle_restore
+             COMMAND VerbWebVst3Smoke "$<TARGET_GENEX_EVAL:VerbPlugin_VST3,$<TARGET_PROPERTY:VerbPlugin_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>" idle-restore 1500)
+    add_test(NAME r080_idle_restore_nopump
+             COMMAND VerbWebVst3Smoke "$<TARGET_GENEX_EVAL:VerbPlugin_VST3,$<TARGET_PROPERTY:VerbPlugin_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>" idle-restore 1500 sleep states=3)
+    set_tests_properties(r080_idle_restore r080_idle_restore_nopump PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
+  endif()
 endif()
 
 # T4 JS-less bridge harness: same JSON entrypoint as the live WebView.

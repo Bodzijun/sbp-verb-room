@@ -204,6 +204,7 @@ static int testVslHallSuite();
 #include "R070C2StateEarlyTest.h"
 #include "R070D1ListenerTest.h"
 #include "R070C5bDemoRoomTest.h"
+#include "R080D4DefaultsTest.h"
 #include "tests/EngineTestAccess.h"
 
 static int testR080EcoPlumbing() {
@@ -687,6 +688,7 @@ int main() {
         }},
         {"VERB_ONLY_ST_S5", testDryFoldDown},
         {"VERB_ONLY_R080_C2", testR080EcoPlumbing},
+        {"VERB_ONLY_R080_D4", r080d4test::run},
         {"VERB_ONLY_R040", testR040Stems},
         {"VERB_ONLY_W2_052", testWave2_052},
         {"VERB_ONLY_R061_FX", r061test::run},

@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -231,7 +232,10 @@ public:
     // Loads a room together with the sources of the plugin (one per `source` line of the text, in that order: the text gives
     // their places) and, if >= 0, the listener's microphone pattern.
     void loadRoomWithSetup(const juce::String& text, const juce::String& name, const std::vector<verbp::SourceCfg>& setup, int micPattern);
-    int getLoadState() const { return state.load(); }  // 0 idle, 1 loading, 2 ready, 3 error
+    // 0 idle, 1 loading, 2 ready, 3 error. A room whose default source / listener positions are still on their way to the
+    // parameters (they are written on the message thread, see postToMessageThread) reports 1 until they are written or dropped.
+    int getLoadState() const { const int s = state.load(); return s == 2 && defaultsInFlight.load() > 0 ? 1 : s; }
+    bool roomDefaultsPending() const { return defaultsInFlight.load() > 0; }  // posted to the message thread, not yet run
     juce::String getStatus() const;
     juce::String getSceneName() const;
     verb::Scene getDisplayScene(double* home /*[4]: x y z yaw of the listener anchor*/ = nullptr) const;
@@ -572,7 +576,7 @@ private:
     std::atomic<int> exportState{0};
     std::atomic<bool> exportCancel{false};
     juce::String exportMsg;  // guarded by dispLock
-    void applyDefaultsFrom(const verb::Scene&, const double* home);
+    static void appendRoomDefaults(std::vector<std::pair<juce::String, double>>& writes, const verb::Scene&, const double* home);
     void updateBounds(const verb::Scene&);
     void setParamValue(const juce::String& id, double v);
     void rebuild();
@@ -670,6 +674,17 @@ private:
     bool roomLoadPendingLocked() const { return roomGen != displayGen && state.load() != 3; }  // dispLock must be held
     std::unique_ptr<verbp::EditorSession> session;
     std::atomic<bool> defaultsOwed{false};
+    // R080-D4: parameter writes made by the loader / RT60 threads run on the message thread. JUCE's VST3 wrapper reports a
+    // write from any other thread only at the end of the next process() call, so a setStateInformation() in between would be
+    // overwritten by the stale value. defaultsEpoch changes whenever a request sets or cancels pending room defaults (a new
+    // room, a state / preset restore), never for a rebuild of the same room; posted defaults are dropped if it changed.
+    std::atomic<uint64_t> defaultsEpoch{0};
+    std::atomic<int> defaultsInFlight{0};
+    std::atomic<uint64_t> targetGen{0};  // one per RT60 target solve; a posted result of an older solve is dropped
+    struct MessageThreadGuard { std::mutex lock; VerbProcessor* owner = nullptr; };  // owner is cleared first in the destructor
+    std::shared_ptr<MessageThreadGuard> messageGuard = std::make_shared<MessageThreadGuard>();
+    bool postToMessageThread(std::function<void(VerbProcessor&)> fn);
+    void postRoomDefaults(std::vector<std::pair<juce::String, double>> writes, uint64_t epoch);
     uint64_t serialSeen = ~0ull;
 
     std::atomic<float>* pv[verbp::kMaxSources + 1][5] = {};
