@@ -226,11 +226,12 @@ jobs:
       # R080-E1 it runs in the plug-in's FP mode on every platform.
       # Green on Linux and macOS in R080-CI4 (3555fd7); blocking since then. If it turns flaky again, put
       # continue-on-error back rather than loosening the deadline.
+      # -V prints the per-phase wall and thread-CPU timings in the log even when the test passes.
       - name: 0.7 AmbiX rotation timing
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
-          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^r070_d6_ambix_rotation$'
+          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -V -R '^r070_d6_ambix_rotation$'
 
       - name: Upload test report
         if: always()
