@@ -227,7 +227,10 @@ jobs:
       # Green on Linux and macOS in R080-CI4 (3555fd7); blocking since then. If it turns flaky again, put
       # continue-on-error back rather than loosening the deadline.
       # -V prints the per-phase wall and thread-CPU timings in the log even when the test passes.
+      # R080-CI5 (d540386): Linux handover p99.9 2.5 ms thread CPU; macOS arm64 had one block at 5.68 ms (budget 5.33 ms)
+      # when the keyed generation was swapped, and 5.09 ms in R080-CI2. Informational on macOS until that block is explained.
       - name: 0.7 AmbiX rotation timing
+        continue-on-error: ${{ runner.os == 'macOS' }}
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
