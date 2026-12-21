@@ -2,6 +2,7 @@
 #include "SourceModel.h"
 #include "bake_pool.hpp"
 #include "motion_anchors.hpp"
+#include "motion_aperture_fixture.hpp"
 #include "motion_house_fixture.hpp"
 #define VERB_TEST_TRACK_LIVE_HEAP 1
 #include "state_test_support.hpp"
@@ -483,6 +484,7 @@ void replacements(Scene scene) {
 #include "motion_ambix_test.inc"
 #include "motion_house_test.inc"
 #include "motion_street_test.inc"
+#include "motion_aperture_test.inc"
 
 } // namespace
 
@@ -521,6 +523,10 @@ int main(int argc, char** argv) {
     else if (mode == "--ambix-stress") ambixDoorStress(room);
     else if (mode == "--ambix-lifetime") ambixDoorLifetime(room);
     else if (mode == "--street") streetMotion();
+    else if (mode == "--apertures") {
+        apertureLayouts(room);
+        apertureMotion();
+    }
     else if (mode == "--street-cpu" && argc > 2) streetCpu(std::atoi(argv[2]));
     else if (mode == "--house") {
         std::istringstream input(verb::test::motionHouse);

@@ -215,7 +215,7 @@ jobs:
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
-          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^r070_(d1_(state_listener|listener_preset)|d3_motion_(states|preset)|d5_motion_(multiroom|lifetime|preset)|d6_ambix_(keys|lifetime)|d7_house_(motion|preset)|d8_street_(motion|preset))$'
+          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^r070_(d1_(state_listener|listener_preset)|d3_motion_(states|preset)|d5_motion_(multiroom|lifetime|preset)|d6_ambix_(keys|lifetime)|d7_house_(motion|preset)|d8_street_(motion|preset))$|^r080_f2_motion_apertures$'
 
       # Deadline timing under listener rotation during a scene hand-over. Shared 2-3 core hosted runners run the
       # background photo worker and the audio thread on the same cores, so the wall time of a block includes time the

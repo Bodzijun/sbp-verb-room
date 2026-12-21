@@ -233,19 +233,80 @@ inline std::optional<MotionAnchorLayout> findMotionAnchors(const Scene& scene, V
 
     std::optional<MotionAnchorLayout> result;
     const char* zonedReason = roofSolid ? "motion-door-unsealed-room" : "motion-door-missing-room-roof";
-    int switching = 0;
+
+    // Switching segments that touch form one opening: collinear pieces whose spans along the line
+    // touch or overlap while their heights touch or overlap (a double-leaf door, a leaf with its
+    // transom). Separate openings, even in the same partition, still need a graph.
+    constexpr double touching = .002;
+    std::vector<size_t> segments;
     for (size_t i = 0; i < scene.walls.size(); ++i) {
         const auto& wall = scene.walls[i];
         const double bottom = std::max(0., wall.z0), top = std::min(scene.height, wall.z1);
         if (!opens[i] || scene.mats[(size_t)wall.mat].tau[3] >= .98 || top - bottom < .20) continue;
-        const double dx = wall.bx - wall.ax, dy = wall.by - wall.ay;
+        if (std::hypot(wall.bx - wall.ax, wall.by - wall.ay) < .15) continue;
+        segments.push_back(i);
+    }
+    std::vector<size_t> parent(segments.size());
+    for (size_t i = 0; i < parent.size(); ++i) parent[i] = i;
+    const auto root = [&](size_t i) {
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
+        return i;
+    };
+    for (size_t i = 0; i < segments.size(); ++i)
+        for (size_t j = i + 1; j < segments.size(); ++j) {
+            const auto& p = scene.walls[segments[i]];
+            const auto& q = scene.walls[segments[j]];
+            const Vec3 a{p.ax, p.ay, 0.}, b{p.bx, p.by, 0.}, c{q.ax, q.ay, 0.}, e{q.bx, q.by, 0.};
+            const Vec3 along = unit(b - a), across{-along.y, along.x, 0.};
+            if (std::abs(dot(c - a, across)) > touching || std::abs(dot(e - a, across)) > touching) continue;
+            const double from = std::min(dot(c - a, along), dot(e - a, along));
+            const double to = std::max(dot(c - a, along), dot(e - a, along));
+            if (from > dot(b - a, along) + touching || to < -touching) continue;
+            if (q.z0 > p.z1 + touching || p.z0 > q.z1 + touching) continue;
+            parent[root(j)] = root(i);
+        }
+    std::vector<std::vector<size_t>> apertures;
+    std::vector<size_t> aperture(segments.size(), segments.size());
+    for (size_t i = 0; i < segments.size(); ++i) {
+        size_t& index = aperture[root(i)];
+        if (index == segments.size()) {
+            index = apertures.size();
+            apertures.emplace_back();
+        }
+        apertures[index].push_back(segments[i]);
+    }
+
+    int switching = 0;
+    for (const auto& members : apertures) {
+        // One segment is used as drawn. Several give the span along the first one and the union of heights.
+        const auto& first = scene.walls[members.front()];
+        double ax = first.ax, ay = first.ay, bx = first.bx, by = first.by, z0 = first.z0, z1 = first.z1;
+        if (members.size() > 1) {
+            const Vec3 a{ax, ay, 0.}, along = unit(Vec3{bx - ax, by - ay, 0.});
+            double from = 1.e30, to = -1.e30;
+            for (size_t m : members) {
+                const auto& piece = scene.walls[m];
+                for (const Vec3 end : {Vec3{piece.ax, piece.ay, 0.}, Vec3{piece.bx, piece.by, 0.}}) {
+                    from = std::min(from, dot(end - a, along));
+                    to = std::max(to, dot(end - a, along));
+                }
+                z0 = std::min(z0, piece.z0);
+                z1 = std::max(z1, piece.z1);
+            }
+            const Vec3 start = a + along * from, end = a + along * to;
+            ax = start.x;
+            ay = start.y;
+            bx = end.x;
+            by = end.y;
+        }
+        const double bottom = std::max(0., z0), top = std::min(scene.height, z1);
+        const double dx = bx - ax, dy = by - ay;
         const double width = std::hypot(dx, dy);
-        if (width < .15) continue;
         ++switching;
         if (!supported && !(roofSolid && validHeight)) continue;
 
         MotionAnchorLayout layout;
-        layout.opening = {(wall.ax + wall.bx) * .5, (wall.ay + wall.by) * .5,
+        layout.opening = {(ax + bx) * .5, (ay + by) * .5,
                           std::clamp(listener.z, bottom + .10, top - .10)};
         layout.normal = {-dy / width, dx / width, 0.};
         layout.tangent = {dx / width, dy / width, 0.};
