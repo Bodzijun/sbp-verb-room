@@ -700,6 +700,7 @@
         }
         for (int bank : {motionActive, motionIncoming}) {
             if (bank < 0) continue;
+            VERB_PHASE_PICK(bank == motionIncoming, StartMotionOld, StartMotionNew);
             auto* set = motionState(bank);
             auto* basePower = set && !set->basePower.empty() ? set->basePower.data() : nullptr;
             auto* anchors = set ? set->anchors.get() : nullptr;

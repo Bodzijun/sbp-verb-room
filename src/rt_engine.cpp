@@ -32,6 +32,32 @@
 #include "motion_grid.hpp"
 #include "bake_pool.hpp"
 #include "dispersion.hpp"
+#if VERB_PHASE_TIMERS
+#include "phase_timers.hpp"
+#endif
+
+// R080-D5: phase-timer hooks of the audio thread (see phase_timers.hpp). Without VERB_PHASE_TIMERS (verbcore, the
+// plug-in) every hook expands to ((void)0) and the engine contains no timer code.
+#if VERB_PHASE_TIMERS
+#define VERB_PHASE_CAT2(a, b) a##b
+#define VERB_PHASE_CAT(a, b) VERB_PHASE_CAT2(a, b)
+#define VERB_PHASE_BEGIN() phaseBegin()
+#define VERB_PHASE_END() phaseEnd()
+#define VERB_PHASE(id) phaseSwitch(::verb::phase::id)
+#define VERB_PHASE_PICK(fresh, oldId, newId) phaseSwitch((fresh) ? ::verb::phase::newId : ::verb::phase::oldId)
+#define VERB_PHASE_SCOPE(fresh, oldId, newId) const PhaseScope VERB_PHASE_CAT(verbPhaseScope, __LINE__)( \
+    *this, (fresh) ? ::verb::phase::newId : ::verb::phase::oldId)
+#define VERB_PHASE_FRESH(fresh) (phaseFresh = (fresh))
+#define VERB_PHASE_COUNT(event) phaseCount(::verb::phase::event)
+#else
+#define VERB_PHASE_BEGIN() ((void)0)
+#define VERB_PHASE_END() ((void)0)
+#define VERB_PHASE(id) ((void)0)
+#define VERB_PHASE_PICK(fresh, oldId, newId) ((void)0)
+#define VERB_PHASE_SCOPE(fresh, oldId, newId) ((void)0)
+#define VERB_PHASE_FRESH(fresh) ((void)0)
+#define VERB_PHASE_COUNT(event) ((void)0)
+#endif
 
 namespace verb {
 namespace {
@@ -843,6 +869,57 @@ struct Engine::Impl {
     std::atomic<int> refreshCount{0};
     mutable uint64_t tailWorkCur = 0;
     uint64_t tailWorkCalls = 0, tailWorkLast = 0, tailWorkMax = 0, tailWorkTotal = 0;
+
+#if VERB_PHASE_TIMERS
+    // R080-D5: exclusive thread-CPU accounting of one process() call by phase (test builds only).
+    struct PhaseState {
+        bool on = false;
+        int current = 0;
+        std::uint64_t last = 0;
+        ::verb::phase::Block block{};
+    } phaseState;
+    bool phaseFresh = false;  // the key being rendered belongs to the incoming bank
+    int phaseSwitch(int id, bool entered = true) noexcept {
+        if (!phaseState.on) return id;
+        const std::uint64_t now = ::verb::phase::now();
+        auto& block = phaseState.block;
+        block.ticks[phaseState.current] += now - phaseState.last;
+        ++block.reads;
+        phaseState.last = now;
+        const int previous = phaseState.current;
+        phaseState.current = id;
+        if (entered) ++block.calls[id];
+        return previous;
+    }
+    void phaseCount(int event) noexcept {
+        if (phaseState.on) ++phaseState.block.events[event];
+    }
+    struct PhaseScope {
+        Impl& engine;
+        int previous;
+        PhaseScope(Impl& e, int id) noexcept : engine(e), previous(e.phaseSwitch(id)) {}
+        ~PhaseScope() { engine.phaseSwitch(previous, false); }
+    };
+    void phaseBegin() noexcept {
+        phaseState.on = ::verb::phase::enabled();
+        if (!phaseState.on) return;
+        phaseState.block = {};
+        phaseState.block.fpControl = ::verb::phase::fpControl();
+        phaseState.block.reads = 1;
+        phaseState.block.calls[::verb::phase::Other] = 1;
+        phaseState.current = ::verb::phase::Other;
+        phaseState.last = ::verb::phase::now();
+    }
+    void phaseEnd() noexcept {
+        if (!phaseState.on) return;
+        phaseSwitch(::verb::phase::Other, false);
+        auto& block = phaseState.block;
+        block.total = 0;
+        for (auto ticks : block.ticks) block.total += ticks;
+        ::verb::phase::publish(block);
+        phaseState.on = false;
+    }
+#endif
 
     bool p7Enabled = false;
     struct P7Prof {
@@ -4618,6 +4695,7 @@ struct Engine::Impl {
 
     void startPeriod(double portalAllDb, const PortalLevelDelta* portalLevels, int portalLevelCount,
                      const DirectivityAmountOverlay* directivityAmounts) {
+        VERB_PHASE(StartAccept);
         const bool ecoCfgChanged = syncEcoParams();
         const bool resetDirectivity = std::exchange(directivityResetPending, false);
         const auto directivityPoints = directivityAmounts ? directivityAmounts->points : std::uint64_t{0};
@@ -4646,9 +4724,12 @@ struct Engine::Impl {
             if (const auto* fit = freezeDecay.current()) tailFreeze.installRoomDecay(*fit);
             worldChanged = true;
         }
+        VERB_PHASE(StartMotionBegin);
         motionBeginPeriod(motionRequest.load(std::memory_order_acquire));
+        VERB_PHASE(StartStateControl);
         if (audioStateBank || !wd->sc.stateAxes.empty()) updateStateTailControl();
         if (motionAudio) motionStateControl();
+        VERB_PHASE(StartPose);
         auto* earlyBank = currentStateEarly();
         const bool reprojectEarly = motionAudio && earlyBank && ambisonicReceivers && (shared || wd->exteriorMotionDoor());
         const bool projectionModeChanged = std::exchange(projectCachedEarly, reprojectEarly) != reprojectEarly;
@@ -5026,6 +5107,7 @@ struct Engine::Impl {
             }
             motionPeriod({lst[0], lst[1], lst[2]});
         }
+        VERB_PHASE(StartEarlySolve);
         const int rrStride = (S <= 4) ? 1 : (S <= 20 ? 4 : 6);
         rrStrideLast = rrStride;
         const bool forceAll = firstSolve || worldChanged || audioJumped || (rrStride == 1);
@@ -6361,6 +6443,7 @@ struct Engine::Impl {
     void convBlock(TailConv& t, int firstRow, int p, const Slot* stateOld, const Slot* stateNew, int voice) {
         const bool stateMotion = motionStateDsp();
         if (stateMotion) p = -1;
+        VERB_PHASE(BlockFft);
         bool fade = false, fromSplit = false;
         const int oldCur = t.cur;
         if (p >= 0 && (!t.longFromPending || p!=t.hoSlot)) {
@@ -6451,6 +6534,7 @@ struct Engine::Impl {
                 }
             }
         }
+        VERB_PHASE(BlockMix);
         const bool statesWithBaseSwap = (stateOld || stateNew) && (fade || t.hoSlot >= 0 || t.longN > 0);
         const bool preBaseOk = (!statesWithBaseSwap && t.longN == 0 && t.preDoneQ == 3
                                 && !bakeForAudio()
@@ -6727,6 +6811,7 @@ struct Engine::Impl {
     }
 
     void tailBlock() {
+        VERB_PHASE(BlockFinish);
         std::fill(tailTmp.begin(), tailTmp.end(), 0.f);
         const bool stateSlots = stateFrom || stateTo;
         const bool deferBase = audioStateReplacement || (stateSlots && !stateMixAllowed);
@@ -6782,6 +6867,7 @@ struct Engine::Impl {
                 convBlock(t, sourceGroupIndex[(size_t)s] * R, deferBase ? -1 : t.pending.load(), old, next, s);
             }
         }
+        VERB_PHASE(BlockFinish);
         if (audioStateBank) finishStateTailBlock();
         motionFinishBlock();
         if (motionAudio && motionActive >= 0 && stateAxisPresent.load(std::memory_order_relaxed)) finishMotionStateBlock();
@@ -6794,6 +6880,7 @@ struct Engine::Impl {
     void process(const float* const* in, float* const* out, int n, const float* dryDetector,
                  double portalAllDb, const PortalLevelDelta* portalLevels, int portalLevelCount,
                  bool resetOverlays, const DirectivityAmountOverlay* directivityAmounts) {
+        VERB_PHASE_BEGIN();
         tailWorkCur = 0;
         portalLevelResetPending |= resetOverlays;
         directivityResetPending |= resetOverlays;
@@ -6805,6 +6892,7 @@ struct Engine::Impl {
             int ph = (int)(gcount % ctrl);
             int m = std::min(n - done, ctrl - ph);
             if (ph == 0) startPeriod(portalAllDb, portalLevels, portalLevelCount, directivityAmounts);
+            VERB_PHASE(Input);
             const auto tbs0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             for (int s = 0; s < S; ++s) {
                 Src& sp = *srcs[s];
@@ -6963,6 +7051,7 @@ struct Engine::Impl {
                 }
                 if (p7Enabled) p7.lateFeedNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tlf0).count();
             }
+            VERB_PHASE(Early);
             if (portalsActive) renderPortals(ph, m);  // never runs (and never touches the output) without enabled portals
             for (int j = 0; j < m; ++j)
                 for (int k = 0; k < 3; ++k) {
@@ -7143,6 +7232,7 @@ struct Engine::Impl {
             gcount += m;
             done += m;
             if (ph + m == ctrl) {
+                VERB_PHASE(EndPeriod);
                 const auto tep0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 endPeriod();
                 if (p7Enabled) p7.endPeriodNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tep0).count();
@@ -7152,11 +7242,13 @@ struct Engine::Impl {
                 tailBlock();
                 if (p7Enabled) p7.tailBlockNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ttb0).count();
             } else if (B == 4 * ctrl && (gcount % ctrl) == 0) {
+                VERB_PHASE(SliceOld);
                 const auto ttb0 = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 tailSlice((int)((gcount % B) / ctrl) - 1);
                 if (p7Enabled) p7.tailBlockNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ttb0).count();
             }
         }
+        VERB_PHASE(Other);
         publishedDiffractionMisses.store(baseEarlySolve.scratch.capacityMisses + quickScratch.capacityMisses,std::memory_order_relaxed);
         streamPos.store(gcount, std::memory_order_release);
         ++tailWorkCalls;
@@ -7164,6 +7256,7 @@ struct Engine::Impl {
         tailWorkTotal += tailWorkCur;
         if (tailWorkCur > tailWorkMax) tailWorkMax = tailWorkCur;
         if (p7Enabled) p7.processTotalNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tp0).count();
+        VERB_PHASE_END();
     }
 };
 

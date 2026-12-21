@@ -158,17 +158,21 @@
             }
         };
         forMotionStateKeys(active, [&](MotionStateKey& key) { feed(key, false); });
+        VERB_PHASE_SCOPE(true, Input, InputNew);
         forMotionStateKeys(incoming, [&](MotionStateKey& key) { feed(key, true); });
     }
 
     void appendMotionStateHistory(int row) {
+        VERB_PHASE_SCOPE(false, BlockFft, BlockFftNew);
         const auto append = [&](MotionStateKey& key) {
             auto& lane = key.lanes[(size_t)row];
             if (lane.nonzero.empty()) return;
             const size_t bins = (size_t)((B + 16) & ~15);
             lane.head = (lane.head + 1) % (int)lane.nonzero.size();
             lane.nonzero[(size_t)lane.head] = blockHasSignal(lane.prev.data(), lane.input.data(), B);
+            if (!lane.nonzero[(size_t)lane.head]) VERB_PHASE_COUNT(LaneFftSkipped);
             if (lane.nonzero[(size_t)lane.head]) {
+                VERB_PHASE_COUNT(LaneFft);
                 for (int i = 0; i < B; ++i) {
                     fftBuf[i] = {lane.prev[(size_t)i], 0.f};
                     fftBuf[B + i] = {lane.input[(size_t)i], 0.f};
@@ -183,6 +187,7 @@
             std::copy(lane.input.begin(), lane.input.end(), lane.prev.begin());
         };
         forMotionStateKeys(motionActive, append);
+        VERB_PHASE_SCOPE(true, BlockFft, BlockFftNew);
         forMotionStateKeys(motionIncoming, append);
     }
 
@@ -274,10 +279,14 @@
                 t.motionSlices = q + 1;
             }
         }
-        if (motionIncoming >= 0) slice(motionIncoming, true);
+        if (motionIncoming >= 0) {
+            VERB_PHASE_SCOPE(true, SliceOld, SliceNew);
+            slice(motionIncoming, true);
+        }
     }
 
     void renderMotionStateKey(TailConv& t, int r, MotionRenderView v, float* out) {
+        VERB_PHASE_SCOPE(phaseFresh, KeyMacOld, KeyMacNew);
         motionEqualize(t, v.slot, r, v.gains);
         if (!eqPending) {
             std::fill_n(out, B, 0.f);
@@ -291,6 +300,7 @@
         }
         motionAccumulateWindows(t, v.slot, r, v.slices == 3 ? v.split[3] : 1, v.slot.partitions, 3,
                                 v.re, v.im, v.nz, v.head, v.parts, v.preRe.data(), v.preIm.data());
+        VERB_PHASE_PICK(phaseFresh, KeyEqOld, KeyEqNew);
         eqWindowsFrom(v.preRe, v.preIm, t, r);
         inverse(accRe.data(), accIm.data(), out);
     }
@@ -314,6 +324,7 @@
     }
 
     void motionStateAdd(TailConv& t, int row, int r, int bank, bool fresh, float* dst) {
+        VERB_PHASE_FRESH(fresh);
         if (bank >= 0 && (shared ? t.bakeSource : r) >= motionPhotos[bank].tailChannels(R)) return;
         if (bank < 0) {
             const auto& slot = t.slot[t.cur];

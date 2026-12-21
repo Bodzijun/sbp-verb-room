@@ -18,6 +18,12 @@
 #if !defined(_WIN32) && (defined(__x86_64__) || defined(__i386__))
 #include <xmmintrin.h>
 #endif
+#if VERB_PHASE_TIMERS
+#include "phase_timers.hpp"
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
+#endif
 
 namespace {
 

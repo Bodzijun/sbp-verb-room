@@ -1114,9 +1114,10 @@
             // `out` (filled with +0, never -0) is unchanged, so the whole window is skipped; the memories stay zero.
             if(eqSpectrumZero(winRe,winIm,bins)){
                 if(resetLp)for(int b=0;b<NB-1;++b)lp[(size_t)b]=0.f;
-                if(eqMemoriesZero(lp)&&eqGainsFinite(g0,g1))continue;
+                if(eqMemoriesZero(lp)&&eqGainsFinite(g0,g1)){VERB_PHASE_COUNT(EqWindowSkipped);continue;}
+                VERB_PHASE_COUNT(EqWindowZeroInput);
                 std::fill_n(eqWinTmp.data(),(size_t)B,0.f);
-            }else inverseRaw(winRe,winIm,eqWinTmp.data());
+            }else{VERB_PHASE_COUNT(EqWindowIfft);inverseRaw(winRe,winIm,eqWinTmp.data());}
             if(resetLp)for(int b=0;b<NB-1;++b)lp[(size_t)b]=eqWinTmp[0];
             for(int n=0;n<B;++n){
                 const float x=eqWinTmp[(size_t)n],wt=(float)(n+1)*invB;

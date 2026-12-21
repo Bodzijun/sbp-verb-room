@@ -231,6 +231,9 @@ jobs:
       # when the keyed generation was swapped, and 5.09 ms in R080-CI2. Informational on macOS until that block is explained.
       - name: 0.7 AmbiX rotation timing
         continue-on-error: ${{ runner.os == 'macOS' }}
+        env:
+          # Phase timers of the handover blocks (R080-D5): printed by -V when the engine of the test is built with them.
+          VERB_PHASE_TIMERS: "1"
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi

@@ -44,6 +44,16 @@ if(NOT MSVC)
 elseif(VERB_AVX2)
   target_compile_options(verbcore PRIVATE /arch:AVX2)
 endif()
+# R080-D5: the same engine with the audio-thread phase timers compiled in (src/phase_timers.hpp). Only
+# motion_multiroom_test links it; the timers stay idle unless the environment variable VERB_PHASE_TIMERS is set.
+# verbcore and the plug-in contain no timer code.
+get_target_property(VERB_CORE_SOURCES verbcore SOURCES)
+add_library(verbcore_phase STATIC ${VERB_CORE_SOURCES} src/phase_timers.cpp src/phase_timers.hpp)
+set_target_properties(verbcore_phase PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(verbcore_phase PUBLIC Threads::Threads)
+target_include_directories(verbcore_phase PUBLIC src)
+target_compile_definitions(verbcore_phase PUBLIC $<TARGET_PROPERTY:verbcore,INTERFACE_COMPILE_DEFINITIONS> VERB_PHASE_TIMERS=1)
+target_compile_options(verbcore_phase PRIVATE $<TARGET_PROPERTY:verbcore,COMPILE_OPTIONS>)
 
 add_executable(verb src/main.cpp)
 target_link_libraries(verb PRIVATE verbcore)
@@ -197,7 +207,7 @@ set_tests_properties(r070_d3_motion_states PROPERTIES WORKING_DIRECTORY "${CMAKE
 
 add_executable(motion_multiroom_test src/motion_multiroom_test.cpp)
 target_include_directories(motion_multiroom_test PRIVATE "${CMAKE_SOURCE_DIR}/plugin")
-target_link_libraries(motion_multiroom_test PRIVATE verbcore)
+target_link_libraries(motion_multiroom_test PRIVATE verbcore_phase)
 if(WIN32)
   target_link_libraries(motion_multiroom_test PRIVATE psapi)
 endif()
