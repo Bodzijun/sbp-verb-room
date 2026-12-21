@@ -1333,7 +1333,10 @@ static int testSpatialEditorSuite() {
                 le->chooseBuiltinRoom(0);
                 check(waitReady(q, 90) && q.getLayerModes() == std::array<int, 4>{0, 0, 0, 0}, "loading a library room resets the layers to shown");
                 le->setSize(1160, 760);
-                juce::MessageManager::getInstance()->runDispatchLoopUntil(120);
+                // The editor adopts the processor's layer masks on its own timer; a loaded macOS runner needs more than one
+                // fixed 120 ms slice (R080-CI6), so wait for it for up to 4 s.
+                for (int i = 0; i < 80 && le->testLayerModes() != std::array<int, 4>{0, 0, 0, 0}; ++i)
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
                 check(le->testLayerModes() == std::array<int, 4>{0, 0, 0, 0}, "an open editor follows the processor after a room load");
             } else check(false, "editor for the library-room check");
         }
