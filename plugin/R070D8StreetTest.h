@@ -117,6 +117,8 @@ static int run() {
     const double restoredCar = kept && local.size() == sources.size() ?
         r070c2test::energy(impulse(restored, local.back(), 1.f)) : 0.;
     const double originalCar = r070c2test::energy(impulse(original, sources.back(), 1.f));
+    std::printf("street-keep-io,kept=%d,routes=%zu/%zu,restored=%.9g,original=%.9g\n",
+                (int)kept, local.size(), sources.size(), restoredCar, originalCar);
     check(kept && local.size() == sources.size() && local.back().firstIn == sources.back().firstIn &&
           restoredCar > 0. && std::abs(r070d5test::ratio(restoredCar, originalCar)) < .25,
           "Keep I/O preserves the car route and its open-door impulse level");

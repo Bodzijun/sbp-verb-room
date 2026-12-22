@@ -72,6 +72,10 @@ struct EngineConfig {
     double ecoPruneEps = 0.01;        // E1: discarded early reflection energy share epsilon
     int ecoKeepFirstN = 8;            // E1: earliest reflections protected per link
     double ecoLinearDelayMs = 12.0;   // E3: delay threshold T (ms) above which early reflections use linear interp
+    // R080-F5, internal/test only (not a parameter, preset field or UI control): build the Motion pose-graph bank
+    // (node x key photos) for scenes with two or more switching openings. Off: no graph is built and every scene
+    // behaves, allocates and reports exactly as before. Nothing on the audio thread reads the bank yet (R080-F6).
+    bool motionGraphBank = false;
     static constexpr int maxGroups = 4;
     int groups = 1;
     std::vector<int> sourceGroups; // empty = all in group 0; otherwise one group index per source
@@ -334,6 +338,38 @@ public:
         double refListener[4] = {0, 0, 0, 0};    // listener pose of the newest late-field build
     };
     MotionStats motionStats() const;
+    // R080-F5 (tests, EngineConfig::manualWorker): the pose-graph bank of the published Motion generation. Control
+    // thread, never while process() or runWorkerStep() runs. Node 0 is the root room: its photos are the base set.
+    struct MotionGraphBankInfo {
+        bool graph = false;      // the world has a pose graph with two or more openings (EngineConfig::motionGraphBank)
+        bool planned = false;    // the published generation waits for or holds a bank
+        bool built = false;      // a complete bank is published
+        bool limited = false;    // the bank did not fit (or failed); the status falls back as for anchors
+        const char* reason = ""; // motionGraphReasonCode of a refused graph, "" otherwise
+        int profile = 0;         // 0 none, 1 full, 2 short tail (2 s, Stereo shared), 3 room poses (keepRoomPoses)
+        bool shortTail = false;  // the plan bounded the photos to 2 s (Stereo shared); also with room poses
+        int nodes = 0, edges = 0, apertures = 0, keys = 0, keysBuilt = 0, snapshotCount = 0, exteriorFields = 0;
+        size_t bytes = 0;        // graph bank alone (photos of nodes 1.., correlations, fields, gains)
+        size_t estimate = 0;     // its estimate before the build
+        size_t snapshotEstimate = 0; // estimated bytes of one node photo (all keys) used by the plan
+        size_t baseBytes = 0;    // node 0: the base photo and its keys
+        double seconds = 0., baseSeconds = 0.; // worker build time of the bank and of node 0
+        struct Snapshot {
+            int node = 0, key = 0;
+            double x = 0., y = 0., z = 0.; // pose of the photo (resolved listener)
+            double length = 0.;
+            size_t bytes = 0;
+            std::vector<double> energy;    // spectrum energy per voice (source, or receiver when shared)
+            uint64_t hash = 0;             // FNV-1a of the spectra
+        };
+        std::vector<Snapshot> snapshots;
+        std::vector<std::array<int, 3>> edgeList;  // a, b, aperture
+        std::vector<float> edgeCorrelation;        // [edge][key]
+        std::vector<float> keyCorrelation;         // [node][key - 1]
+        std::vector<float> switchCorrelation;      // [a][b][key]
+        std::vector<int> next;                     // [a][b]: first node on the way from a to b
+    };
+    MotionGraphBankInfo motionGraphBankInfo() const;
     // Late energy actually applied per receiver/source/band: (applied gain)^2 x (band energy of the IR it feeds),
     // [(r*S + s)*7 + b]. Control thread, only while process() is not running.
     std::vector<double> lateAppliedEnergy() const;

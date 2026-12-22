@@ -347,7 +347,7 @@
     }
 
     bool motionSceneStatesCpuLimited(const World& world) const noexcept {
-        if ((!shared && !world.exteriorMotionDoor()) || !world.pauseBake || sr < 88200. || cfg.motionCallbackFrames <= 0) return false;
+        if ((!shared && !world.exteriorMotionDoor() && !world.exteriorMotionGraph()) || !world.pauseBake || sr < 88200. || cfg.motionCallbackFrames <= 0) return false;
         if (R == 4 && ambisonicReceivers) return cfg.motionCallbackFrames <= 128;
         return cfg.motionCallbackFrames < 512 && (R == 2 || ambisonicReceivers);
     }
@@ -548,6 +548,435 @@
         set.anchors = std::move(bank);
     }
 
+    // ---- R080-F5: pose-graph bank (EngineConfig::motionGraphBank; B-lite step 2) ----
+
+    static int motionGraphExteriorCount(const MotionPoseGraph& graph) noexcept {
+        int count = 0;
+        for (int i = 0; i < graph.apertureCount; ++i) count += graph.apertures[(size_t)i].farRoom < 0;
+        return count;
+    }
+
+    static size_t motionKeyMaskCount(unsigned mask) noexcept {
+        size_t count = 0;
+        for (; mask; mask &= mask - 1) ++count;
+        return count;
+    }
+
+    // The bank of a plan before it is traced: every node but 0 holds one photo per built key at the length of the
+    // base photo, charged as buildMotionStateKey charges a key; exterior fields as buildMotionAnchorBank reserves
+    // them. *node receives the estimate of one node (all built keys).
+    size_t motionGraphEstimate(const World& world, const MotionPhoto& photo, const MotionPoseGraph& graph,
+                               unsigned keyMask, size_t* node) const noexcept {
+        const size_t rows = shared ? (size_t)photo.tailChannels(R) * (1u + EngineConfig::maxGroups) : (size_t)S * R;
+        const size_t snapshot = motionKeyOverhead(world) + stateSpectrumBytes((size_t)std::ceil(photo.length * sr), rows);
+        const size_t perNode = motionKeyMaskCount(keyMask) * snapshot;
+        if (node) *node = perNode;
+        const size_t keyCount = world.sc.stateAxes.front().keys.size();
+        const size_t fields = (size_t)motionGraphExteriorCount(graph) * keyCount *
+            (sizeof(MotionExteriorField) + (size_t)S * MotionExteriorField::cells * sizeof(MotionEnvelope));
+        return sizeof(MotionGraphBank) + (size_t)(graph.nodeCount + 1) * (size_t)B * sizeof(std::array<float, 2>)
+            + (size_t)std::max(0, graph.nodeCount - 1) * perNode + fields;
+    }
+
+    // Chooses the profile of the bank before the base photo is traced. Order: the whole graph; a 2 s photo for
+    // Stereo shared (as the street); the room poses (keepRoomPoses); else no bank (null, the photo unchanged).
+    // Node 0 is the base set, counted twice: after an edit the next generation's base must fit beside a live bank.
+    std::unique_ptr<MotionGraphPlan> planMotionGraph(const World& world, MotionPhoto& photo, MotionPoseGraph graph,
+                                                     MotionGraphBank::Profile profile, unsigned keyMask, size_t early,
+                                                     size_t overhead, const double* lst,
+                                                     const std::vector<Transducer>& receivers,
+                                                     const std::vector<std::array<double, 4>>& poses,
+                                                     const std::function<bool()>& cancelled) {
+        using Profile = MotionGraphBank::Profile;
+        auto plan = std::make_unique<MotionGraphPlan>();
+        plan->keyMask = keyMask;
+        const size_t sampleLimit = photo.sampleLimit;
+        const double length = photo.length;
+        const auto fits = [&] {
+            plan->estimate = motionGraphEstimate(world, photo, graph, keyMask, &plan->snapshot);
+            const size_t need = early + 2 * (overhead + plan->snapshot) + plan->estimate;
+            return need <= kStateBankMemoryBudget;
+        };
+        bool ok = fits();
+        if (!ok && profile == Profile::Full && shared && R == 2 && !photo.sampleLimit) {
+            photo.sampleLimit = (size_t)(2. * sr);
+            photo.length = motionPhotoLength(world, photo, lst, receivers, cancelled, poses);
+            plan->shortTail = true;
+            profile = Profile::ShortTail;
+            ok = fits();
+        }
+        if (!ok && profile != Profile::RoomPoses) {
+            graph.keepRoomPoses();
+            profile = Profile::RoomPoses;
+            ok = fits();
+        }
+        if (!ok) {
+            photo.sampleLimit = sampleLimit;
+            photo.length = length;
+            return nullptr;
+        }
+        plan->graph = std::move(graph);
+        plan->profile = profile;
+        return plan;
+    }
+
+    // Breadth first over the edges (parallel edges included), neighbours in edge order: first hop from a to b.
+    static void motionGraphNext(MotionGraphBank& bank) noexcept {
+        const auto& graph = bank.graph;
+        for (auto& row : bank.next) row.fill(-1);
+        for (int from = 0; from < graph.nodeCount; ++from) {
+            std::array<int, kMaxMotionPoses> queue{}, first{};
+            first.fill(-1);
+            first[(size_t)from] = from;
+            int head = 0, tail = 0;
+            queue[(size_t)tail++] = from;
+            while (head < tail) {
+                const int at = queue[(size_t)head++];
+                for (int e = 0; e < graph.edgeCount; ++e) {
+                    const auto& edge = graph.edges[(size_t)e];
+                    const int to = edge.a == at ? edge.b : edge.b == at ? edge.a : -1;
+                    if (to < 0 || first[(size_t)to] >= 0) continue;
+                    first[(size_t)to] = at == from ? to : first[(size_t)at];
+                    queue[(size_t)tail++] = to;
+                }
+            }
+            for (int to = 0; to < graph.nodeCount; ++to) bank.next[(size_t)from][(size_t)to] = (signed char)first[(size_t)to];
+        }
+    }
+
+    // A bank being built for the published set, one node per worker step so the status, the bake and a new
+    // generation are served between nodes. Worker only and never published: an incomplete bank is discarded.
+    struct MotionGraphStaging {
+        const MotionStateSet* set = nullptr;
+        std::array<uint64_t, 3> generation{};
+        std::unique_ptr<MotionGraphBank> bank;
+        int node = 1;              // next node to trace
+        size_t bytes = 0, remaining = 0;
+        int partitions = 0;
+        std::chrono::steady_clock::time_point start{};
+    };
+    MotionGraphStaging motionGraphStaging; // worker only
+
+    void discardMotionGraphStaging() noexcept { motionGraphStaging = MotionGraphStaging{}; }
+
+    // The bank's fixed storage, its budget and the reservation of the exterior fields.
+    void beginMotionGraph(const MotionStateSet& set, const MotionGraphPlan& plan, const std::array<uint64_t, 3>& generation) {
+        auto& staging = motionGraphStaging;
+        discardMotionGraphStaging();
+        const auto& world = *set.world;
+        const size_t keyCount = world.lengthProbe.stateAxes.front().keys.size();
+        // The previous generation is reclaimed: keep room for the next generation's base set beside the live bank.
+        const size_t used = (stateBankOwner ? stateBankBytes(*stateBankOwner) : 0u) + 2 * motionStateBytes();
+        if (used >= kStateBankMemoryBudget) throw StateMemoryBudgetExceeded{};
+        size_t remaining = kStateBankMemoryBudget - used;
+        auto bank = std::make_unique<MotionGraphBank>();
+        bank->graph = plan.graph;
+        bank->profile = plan.profile;
+        bank->keyMask = plan.keyMask;
+        bank->shortTail = plan.shortTail;
+        bank->estimate = plan.estimate;
+        const int nodes = bank->graph.nodeCount;
+        if (bank->graph.root != 0 || nodes < 2) throw StateMemoryBudgetExceeded{};
+        if (sizeof(MotionGraphBank) + (size_t)(nodes + 1) * (size_t)B * sizeof(std::array<float, 2>) > remaining)
+            throw StateMemoryBudgetExceeded{};
+        bank->gains.resize((size_t)B);
+        size_t bytes = sizeof(MotionGraphBank) + memoryFor(bank->gains);
+        for (int n = 0; n < nodes; ++n) {
+            bank->keyGains[(size_t)n].resize((size_t)B);
+            bytes += memoryFor(bank->keyGains[(size_t)n]);
+        }
+        if (const int exterior = motionGraphExteriorCount(bank->graph)) {
+            const size_t fieldBytes = (size_t)exterior * keyCount *
+                (sizeof(MotionExteriorField) + (size_t)S * MotionExteriorField::cells * sizeof(MotionEnvelope));
+            if (bytes > remaining || fieldBytes > remaining - bytes) throw StateMemoryBudgetExceeded{};
+            remaining -= fieldBytes;
+        }
+        staging.set = &set;
+        staging.generation = generation;
+        staging.bank = std::move(bank);
+        staging.node = 1;
+        staging.bytes = bytes;
+        staging.remaining = remaining;
+        staging.start = std::chrono::steady_clock::now();
+    }
+
+    // The photos of one node, every key with its own photo (the others alias key 0, as in the base set).
+    void traceMotionGraphNode(const MotionStateSet& set, const MotionPhoto& base, const std::function<bool()>& cancelled) {
+        auto& staging = motionGraphStaging;
+        auto& bank = *staging.bank;
+        const int n = staging.node;
+        const size_t keyCount = set.world->lengthProbe.stateAxes.front().keys.size();
+        for (size_t k = 0; k < keyCount; ++k) {
+            if (k && !set.keys[k]) continue;
+            if (cancelled()) throw std::runtime_error("Motion graph superseded");
+            if (staging.bytes >= staging.remaining) throw StateMemoryBudgetExceeded{};
+            auto& key = bank.keys[(size_t)n][k];
+            key = buildMotionStateKey(*set.world, (int)k, staging.remaining - staging.bytes, cancelled, base,
+                                      &bank.graph.nodes[(size_t)n].pose);
+            staging.bytes += motionKeyBytes(*key);
+            for (const auto& slot : key->tail.slots) staging.partitions = std::max(staging.partitions, slot.partitions);
+        }
+        if (staging.bytes > staging.remaining) throw StateMemoryBudgetExceeded{};
+        ++staging.node;
+    }
+
+    // Correlations, the next-hop table and the exterior fields; then the complete bank joins the live set.
+    void finishMotionGraph(MotionStateSet& set, const MotionPhoto& base, const std::function<bool()>& cancelled) {
+        auto& staging = motionGraphStaging;
+        auto& bank = *staging.bank;
+        const auto& world = *set.world;
+        const auto& axis = world.lengthProbe.stateAxes.front();
+        const size_t keyCount = axis.keys.size();
+        const auto& graph = bank.graph;
+        const int nodes = graph.nodeCount;
+        size_t bytes = staging.bytes;
+        const auto spectrum = [&](int node, size_t key, int voice) -> const Slot& {
+            if (node == 0) {
+                if (const auto& state = set.keys[key]) return state->tail.slots[(size_t)voice];
+                return motionConv(voice).slot[base.slots[(size_t)voice]];
+            }
+            const auto& keys = bank.keys[(size_t)node];
+            return (keys[key] ? keys[key] : keys[0])->tail.slots[(size_t)voice];
+        };
+        const auto correlate = [&](int a, size_t k, int b, size_t l) {
+            return tailSpectrumCorrelation([&](int voice) {
+                return std::tie(spectrum(a, k, voice), spectrum(b, l, voice));
+            });
+        };
+        for (int e = 0; e < graph.edgeCount; ++e)
+            for (size_t k = 0; k < keyCount; ++k)
+                bank.edgeCorrelation[(size_t)e][k] = correlate(graph.edges[(size_t)e].a, k, graph.edges[(size_t)e].b, k);
+        for (int n = 0; n < nodes; ++n)
+            for (size_t k = 1; k < keyCount; ++k) bank.keyCorrelation[(size_t)n][k - 1] = correlate(n, k - 1, n, k);
+        for (int a = 0; a < nodes; ++a) {
+            bank.switchCorrelation[(size_t)a][(size_t)a].fill(1.f);
+            for (int b = a + 1; b < nodes; ++b)
+                for (size_t k = 0; k < keyCount; ++k)
+                    bank.switchCorrelation[(size_t)a][(size_t)b][k] = bank.switchCorrelation[(size_t)b][(size_t)a][k] =
+                        correlate(a, k, b, k);
+        }
+        motionGraphNext(bank);
+        const auto photoOf = [&](int node, size_t key) -> const MotionPhoto& {
+            if (node == 0) return key && set.keys[key] ? set.keys[key]->photo : base;
+            const auto& keys = bank.keys[(size_t)node];
+            return (keys[key] ? keys[key] : keys[0])->photo;
+        };
+        for (int i = 0; i < graph.apertureCount; ++i) {
+            const auto& aperture = graph.apertures[(size_t)i];
+            if (aperture.farRoom >= 0) continue;
+            auto& fields = bank.exteriorFields[(size_t)i];
+            fields.reserve(keyCount);
+            for (size_t k = 0; k < keyCount; ++k) {
+                if (k && !set.keys[k]) {
+                    fields.emplace_back();
+                    continue;
+                }
+                if (k) {
+                    const auto authored = buildStateKeyScene(world.lengthProbe, axis.id, axis.keys[k].index);
+                    World keyWorld(authored, maxWalls, world.tailAbsorption);
+                    fields.push_back(buildMotionExteriorField(keyWorld, set.keys[k]->photo, aperture.layout, cancelled));
+                } else {
+                    fields.push_back(buildMotionExteriorField(world, base, aperture.layout, cancelled));
+                }
+            }
+            bytes += memoryFor(fields);
+            for (const auto& field : fields) bytes += memoryFor(field.amplitudes);
+            for (int n = 0; n < nodes; ++n)
+                for (size_t k = 0; k < keyCount; ++k) {
+                    const auto& field = fields[k].amplitudes.empty() ? fields[0] : fields[k];
+                    bank.exteriorReference[(size_t)n][k][(size_t)i] = field.locate(aperture.layout, photoOf(n, k).listener);
+                }
+        }
+        if (cancelled()) throw std::runtime_error("Motion graph superseded");
+        bank.bytes = bytes;
+        bank.partitions = staging.partitions;
+        bank.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - staging.start).count();
+        auto complete = std::move(staging.bank);
+        discardMotionGraphStaging();
+        std::lock_guard<std::mutex> lock(irSnapshotMx);
+        set.bytes += complete->bytes;
+        set.graph = std::move(complete);
+        set.graphLive.store(set.graph.get(), std::memory_order_release);
+    }
+
+    // One bank step of the published generation (the previous generation is already reclaimed). A budget
+    // overrun restarts once with the room poses, then marks the set limited (reported as for anchors).
+    void motionGraphStep(MotionStateSet& set, const MotionPhoto& base, const std::array<uint64_t, 3>& generation,
+                         const std::function<bool()>& cancelled) {
+        auto& plan = *set.graphPlan;
+        auto& staging = motionGraphStaging;
+        try {
+            if (staging.set != &set || staging.generation != generation || !staging.bank)
+                beginMotionGraph(set, plan, generation);
+            if (staging.node < staging.bank->graph.nodeCount) traceMotionGraphNode(set, base, cancelled);
+            else finishMotionGraph(set, base, cancelled);
+        } catch (const StateMemoryBudgetExceeded&) {
+            discardMotionGraphStaging();
+            if (plan.profile == MotionGraphBank::Profile::RoomPoses) {
+                set.graphLimited = true;
+            } else {
+                plan.graph.keepRoomPoses();
+                plan.profile = MotionGraphBank::Profile::RoomPoses;
+                plan.estimate = motionGraphEstimate(*set.world, base, plan.graph, plan.keyMask, &plan.snapshot);
+            }
+        } catch (const std::bad_alloc&) {
+            discardMotionGraphStaging();
+            set.graphLimited = true;
+        } catch (const std::runtime_error&) {
+            discardMotionGraphStaging();
+            if (!cancelled()) set.graphLimited = true; // a failed trace; a superseded one belongs to an old generation
+        }
+    }
+
+    void cloneMotionGraph(MotionStateSet& set, const MotionGraphBank& graph) {
+        auto copy = std::make_unique<MotionGraphBank>();
+        copy->graph = graph.graph;
+        copy->profile = graph.profile;
+        copy->keyMask = graph.keyMask;
+        copy->shortTail = graph.shortTail;
+        copy->partitions = graph.partitions;
+        copy->edgeCorrelation = graph.edgeCorrelation;
+        copy->keyCorrelation = graph.keyCorrelation;
+        copy->switchCorrelation = graph.switchCorrelation;
+        copy->next = graph.next;
+        copy->exteriorFields = graph.exteriorFields;
+        copy->exteriorReference = graph.exteriorReference;
+        copy->estimate = graph.estimate;
+        copy->seconds = graph.seconds;
+        copy->gains.resize((size_t)B);
+        size_t bytes = sizeof(MotionGraphBank) + memoryFor(copy->gains);
+        for (const auto& fields : copy->exteriorFields) {
+            bytes += memoryFor(fields);
+            for (const auto& field : fields) bytes += memoryFor(field.amplitudes);
+        }
+        for (int n = 0; n < copy->graph.nodeCount; ++n) {
+            copy->keyGains[(size_t)n].resize((size_t)B);
+            bytes += memoryFor(copy->keyGains[(size_t)n]);
+            for (size_t k = 0; k < kMaxStateKeys; ++k)
+                if (const auto& key = graph.keys[(size_t)n][k]) {
+                    copy->keys[(size_t)n][k] = cloneMotionStateKey(*key);
+                    bytes += motionKeyBytes(*copy->keys[(size_t)n][k]);
+                }
+        }
+        copy->bytes = bytes;
+        set.bytes += bytes;
+        set.graph = std::move(copy);
+        set.graphLive.store(set.graph.get(), std::memory_order_release);
+    }
+
+    // Tests (manual worker, nothing running): the bank of the published generation.
+    Engine::MotionGraphBankInfo motionGraphInfo() const {
+        Engine::MotionGraphBankInfo info;
+        std::shared_ptr<World> world;
+        {
+            std::lock_guard<std::mutex> lock(worldMx);
+            world = latest;
+        }
+        if (world && world->motionGraph && world->motionGraph->apertureTotal >= 2) {
+            info.graph = world->motionGraph->ok();
+            if (const char* code = motionGraphReasonCode(world->motionGraph->reason)) info.reason = code;
+        }
+        const int active = motionPublished.load(std::memory_order_acquire);
+        const auto* set = active >= 0 ? motionStateSets[active].get() : nullptr;
+        if (!set || set->world->sc.stateAxes.empty()) return info;
+        const auto& photo = motionPhotos[active];
+        const size_t keyCount = set->world->sc.stateAxes.front().keys.size();
+        info.keys = (int)keyCount;
+        info.limited = set->graphLimited;
+        info.planned = set->graphPlan != nullptr;
+        info.baseBytes = set->alternate ? motionBaseBytes(photo) : 0u;
+        for (size_t k = 1; k < keyCount; ++k) info.baseBytes += set->keyBytes[k];
+        if (const auto* plan = set->graphPlan.get()) {
+            info.profile = (int)plan->profile;
+            info.shortTail = plan->shortTail;
+            info.estimate = plan->estimate;
+            info.snapshotEstimate = plan->snapshot;
+            info.baseSeconds = plan->baseSeconds;
+        }
+        const auto* bank = set->graph.get();
+        const auto describe = [&](int node, int key, const MotionPhoto& p, size_t bytes, auto spectrum) {
+            Engine::MotionGraphBankInfo::Snapshot shot;
+            shot.node = node;
+            shot.key = key;
+            shot.x = p.listener.x;
+            shot.y = p.listener.y;
+            shot.z = p.listener.z;
+            shot.length = p.length;
+            shot.bytes = bytes;
+            uint64_t hash = 14695981039346656037ull;
+            const auto mix = [&](const std::vector<float>& values, size_t count) {
+                const auto* data = reinterpret_cast<const unsigned char*>(values.data());
+                for (size_t i = 0; i < count * sizeof(float); ++i) {
+                    hash ^= data[i];
+                    hash *= 1099511628211ull;
+                }
+            };
+            for (int voice = 0; voice < (shared ? R : S); ++voice) {
+                const Slot& slot = spectrum(voice).spectrum();
+                const auto& conv = motionConv(voice);
+                const size_t count = (size_t)conv.R * (size_t)slot.partitions * (size_t)conv.bins;
+                double energy = 0.;
+                for (int r = 0; r < conv.R; ++r)
+                    for (int k = 0; k < slot.partitions; ++k) {
+                        const size_t offset = ((size_t)r * slot.partitions + k) * conv.bins;
+                        for (int bin = 0; bin <= B; ++bin) {
+                            const double edge = bin == 0 || bin == B ? 1. : 2.;
+                            const double re = slot.re[offset + bin], im = slot.im[offset + bin];
+                            energy += edge * (re * re + im * im);
+                        }
+                    }
+                shot.energy.push_back(energy);
+                if (slot.re.size() >= count && slot.im.size() >= count) {
+                    mix(slot.re, count);
+                    mix(slot.im, count);
+                }
+            }
+            shot.hash = hash;
+            info.snapshots.push_back(std::move(shot));
+        };
+        const unsigned mask = bank ? bank->keyMask : set->graphPlan ? set->graphPlan->keyMask : 0u;
+        for (size_t k = 0; k < keyCount; ++k) {
+            if (k && !set->keys[k]) continue;
+            if (k) describe(0, (int)k, set->keys[k]->photo, set->keyBytes[k],
+                            [&](int voice) -> const Slot& { return set->keys[k]->tail.slots[(size_t)voice]; });
+            else describe(0, 0, photo, motionBaseBytes(photo),
+                          [&](int voice) -> const Slot& { return motionConv(voice).slot[photo.slots[(size_t)voice]]; });
+        }
+        info.keysBuilt = (int)motionKeyMaskCount(mask);
+        if (!bank) return info;
+        const auto& graph = bank->graph;
+        info.built = true;
+        info.profile = (int)bank->profile;
+        info.shortTail = bank->shortTail;
+        info.estimate = bank->estimate;
+        info.nodes = graph.nodeCount;
+        info.edges = graph.edgeCount;
+        info.apertures = graph.apertureCount;
+        info.bytes = bank->bytes;
+        info.seconds = bank->seconds;
+        for (const auto& fields : bank->exteriorFields)
+            for (const auto& field : fields) info.exteriorFields += !field.amplitudes.empty();
+        for (int n = 1; n < graph.nodeCount; ++n)
+            for (size_t k = 0; k < keyCount; ++k)
+                if (const auto& key = bank->keys[(size_t)n][k])
+                    describe(n, (int)k, key->photo, motionKeyBytes(*key),
+                             [&](int voice) -> const Slot& { return key->tail.slots[(size_t)voice]; });
+        info.snapshotCount = (int)info.snapshots.size();
+        for (int e = 0; e < graph.edgeCount; ++e) {
+            const auto& edge = graph.edges[(size_t)e];
+            info.edgeList.push_back({{edge.a, edge.b, edge.aperture}});
+            for (size_t k = 0; k < keyCount; ++k) info.edgeCorrelation.push_back(bank->edgeCorrelation[(size_t)e][k]);
+        }
+        for (int n = 0; n < graph.nodeCount; ++n) {
+            for (size_t k = 1; k < keyCount; ++k) info.keyCorrelation.push_back(bank->keyCorrelation[(size_t)n][k - 1]);
+            for (int b = 0; b < graph.nodeCount; ++b) {
+                info.next.push_back(bank->next[(size_t)n][(size_t)b]);
+                for (size_t k = 0; k < keyCount; ++k) info.switchCorrelation.push_back(bank->switchCorrelation[(size_t)n][(size_t)b][k]);
+            }
+        }
+        return info;
+    }
+
     void reclaimMotionState(int bank) {
         if (!motionStateSets[bank]) return;
         std::lock_guard<std::mutex> lock(irSnapshotMx);
@@ -562,6 +991,7 @@
                 slot.partitions = 0;
             }
         }
+        if (motionGraphStaging.set == motionStateSets[bank].get()) discardMotionGraphStaging();
         motionStateSets[bank].reset();
     }
 
@@ -697,6 +1127,15 @@
                     try { updateZonedMotionFeed(*set, photo, cancelled); }
                     catch (const std::exception&) {} // Keep the last complete feed if a trace cannot finish.
                 }
+                // R080-F5: the pose-graph bank of the published generation, built after its base set plays.
+                if (auto* set = motionStateSets[current].get(); set && set->graphPlan && !set->graph && !set->graphLimited) {
+                    const auto cancelled = [&] {
+                        return !running || motionRequest.load(std::memory_order_acquire) != request ||
+                            geomSerial.load(std::memory_order_acquire) != world->serial ||
+                            qualitySerial.load(std::memory_order_acquire) != workerQuality;
+                    };
+                    motionGraphStep(*set, photo, {{world->serial, workerQuality, request}}, cancelled);
+                }
                 return true;
             }
         }
@@ -728,15 +1167,25 @@
             std::vector<Transducer> receivers;
             std::vector<std::array<double, 4>> poses;
             auto layout = hasAxis && !cpuLimited ? world->motionDoor : std::nullopt;
+            // R080-F5: a pose graph with two or more openings (only with EngineConfig::motionGraphBank).
+            std::optional<MotionPoseGraph> graph;
+            if (hasAxis && !cpuLimited && !layout)
+                if (const auto* usable = world->motionPoseGraph(); usable && usable->root == 0) graph = *usable;
+            auto graphProfile = MotionGraphBank::Profile::Full;
+            const bool exteriorMotion = world->exteriorMotionDoor() || (graph && world->exteriorMotionGraph());
             photo.zonedFeed = layout && layout->zonedRoof && shared && R == 2;
-            const bool highRateStereo = (shared || world->exteriorMotionDoor()) && R == 2 && sr >= 88200.;
-            const bool ambisonicMotionReceivers = ambisonicReceivers && (shared || world->exteriorMotionDoor());
-            if (cpuLimited || (layout && (ambisonicMotionReceivers || highRateStereo))) {
+            const bool highRateStereo = (shared || exteriorMotion) && R == 2 && sr >= 88200.;
+            const bool ambisonicMotionReceivers = ambisonicReceivers && (shared || exteriorMotion);
+            if (cpuLimited || ((layout || graph) && (ambisonicMotionReceivers || highRateStereo))) {
                 // Bound spectrum traffic in both steady playback and a two-generation handover.
                 // Reserve the two room photos first on higher orders.
                 if (R > 4) photo.channelLimit = 4;
                 const bool highRate = sr >= 88200.;
                 if (layout) layout->keepRoomPoses();
+                if (graph) {
+                    graph->keepRoomPoses();
+                    graphProfile = MotionGraphBank::Profile::RoomPoses;
+                }
                 const size_t channelSamples = (cpuLimited ? 64u : photo.channelLimit ? (highRate ? 80u : 112u)
                     : (highRate ? 96u : 144u)) * 1024u;
                 // Independent stems each own a full spectrum. Budget their
@@ -747,7 +1196,8 @@
                 // Keep the four poses within the stereo bank budget at ordinary rates.
                 photo.sampleLimit = (size_t)(2. * sr);
             }
-            motionPreparePose(*world, photo, lst, poses, receivers, layout ? &layout->poses[0] : nullptr);
+            motionPreparePose(*world, photo, lst, poses, receivers, layout ? &layout->poses[0]
+                              : graph ? &graph->nodes[0].pose : nullptr);
             photo.length = motionPhotoLength(*world, photo, lst, receivers, cancelled, poses);
             bool baseBuilt = false;
             const auto buildBase = [&](size_t* budget) {
@@ -780,6 +1230,13 @@
                     const size_t overhead = sizeof(MotionStateSet) + sizeof(MotionPhoto) + motionPhotoBound(*world)
                         + (size_t)B * sizeof(std::array<float, 2>) + motionPowerCacheSize() * sizeof(MotionSourcePower);
                     const size_t rows = shared ? (size_t)photo.tailChannels(R) : (size_t)S * R;
+                    // R080-F5: the profile of the graph bank is chosen before the base photo (node 0) is traced.
+                    std::unique_ptr<MotionGraphPlan> graphPlan;
+                    const bool graphPlanned = graph && todo != 1;
+                    if (graphPlanned)
+                        graphPlan = planMotionGraph(*world, photo, std::move(*graph), graphProfile, todo, early, overhead,
+                                                    lst, receivers, poses, cancelled);
+                    const auto graphStart = graphPlanned ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     const size_t predictedBase = stateSpectrumBytes((size_t)std::ceil(photo.length * sr), rows);
                     if (todo != 1 && live + early + overhead + predictedBase > kStateBankMemoryBudget)
                         throw StateMemoryBudgetExceeded{};
@@ -817,6 +1274,11 @@
                     if (keyed && resident > kStateBankMemoryBudget)
                         throw StateMemoryBudgetExceeded{};
                     correlateMotionKeys(*set, photo);
+                    if (graphPlan) {
+                        graphPlan->baseSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - graphStart).count();
+                        set->graphPlan = std::move(graphPlan);
+                    }
+                    set->graphLimited = graphPlanned && !set->graphPlan;
                     if (keyed && layout) {
                         const auto start = p7Enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                         try {

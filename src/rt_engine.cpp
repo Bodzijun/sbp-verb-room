@@ -342,6 +342,9 @@ struct World {
     Scene lengthProbe;  // authored geometry/minimum, before generated furniture/absorption
     std::optional<MotionAnchorLayout> motionDoor;
     const char* motionDoorTopologyReason = nullptr;
+    // R080-F5: pose graph of the same lengthProbe and listener, attached by the engine only under
+    // EngineConfig::motionGraphBank. A graph with one opening is not used: motionDoor keeps that path.
+    std::shared_ptr<const MotionPoseGraph> motionGraph;
     double tailAbsorption=1.;
     std::vector<std::array<float, NB>> refl;  // [surface][band] specular reflection amplitude
     uint64_t serial = 0;
@@ -381,11 +384,21 @@ struct World {
     struct AlreadyModeled {};
     World(AlreadyModeled, Scene modeled, const World& from)
         : sc(std::move(modeled)), geo(sc), lengthProbe(from.lengthProbe), motionDoor(from.motionDoor),
-          motionDoorTopologyReason(from.motionDoorTopologyReason), tailAbsorption(from.tailAbsorption),
+          motionDoorTopologyReason(from.motionDoorTopologyReason), motionGraph(from.motionGraph), tailAbsorption(from.tailAbsorption),
           refl(from.refl), serial(from.serial), constructionPoseScale(from.constructionPoseScale),
           c(from.c), airAmp(from.airAmp), floorZoneRefl(from.floorZoneRefl), ceilZoneRefl(from.ceilZoneRefl) {}
     // Specular reflection amplitude of surface `surf` at the hit point (x, y); floor and ceiling zones are looked up.
     bool exteriorMotionDoor() const noexcept { return motionDoor && motionDoor->exterior; }
+    // R080-F5: a usable pose graph (two or more openings); null when the bank is off or the graph was refused.
+    const MotionPoseGraph* motionPoseGraph() const noexcept {
+        return motionGraph && motionGraph->ok() && motionGraph->apertureCount >= 2 ? motionGraph.get() : nullptr;
+    }
+    bool exteriorMotionGraph() const noexcept {
+        if (const auto* graph = motionPoseGraph())
+            for (int i = 0; i < graph->apertureCount; ++i)
+                if (graph->apertures[(size_t)i].farRoom < 0) return true;
+        return false;
+    }
     const float* reflAt(int surf, double x, double y) const {
         if (surf == geo.floorId()) {
             const int z = zoneAt(sc.floorZones, x, y);
@@ -1045,12 +1058,53 @@ struct Engine::Impl {
         float position = -1.f;
         float handoverPose = -1.f; // a bounded handover holds one listener photo per generation
     };
+    // R080-F5: photos of a pose graph with two or more openings, node x key (B-lite step 2). Node 0 is the root
+    // room and its photos are the base set itself (MotionStateSet::keys and the base photo), built first and
+    // published before the bank. Later worker steps trace the bank node by node (unpublished staging) and attach
+    // the complete bank to the live set under irSnapshotMx; it is released with the set (the D3 reclamation path,
+    // never on the audio thread). Built only under EngineConfig::motionGraphBank; nothing on the audio thread reads it yet (F6).
+    struct MotionGraphBank {
+        enum class Profile : unsigned char { None, Full, ShortTail, RoomPoses };
+        MotionPoseGraph graph;    // keepRoomPoses() applied for the two-pose profiles
+        Profile profile = Profile::Full;
+        unsigned keyMask = 1;     // keys with their own photo; the others alias key 0 as in MotionAnchorBank
+        bool shortTail = false;   // the plan bounded the generation's photos to 2 s
+        int partitions = 0;       // longest photo of the bank (the live set keeps its own value until F6)
+        std::array<std::array<std::unique_ptr<MotionStateKey>, kMaxStateKeys>, kMaxMotionPoses> keys; // [node][key], node 0 empty
+        std::array<std::array<float, kMaxStateKeys>, kMaxMotionPoseEdges> edgeCorrelation{};   // rho(a, b) per key
+        std::array<std::array<float, kMaxStateKeys - 1>, kMaxMotionPoses> keyCorrelation{};    // rho(k - 1, k) per node
+        // rho of every node pair per key: a direct two-node slide where locate() switches without a shared edge.
+        std::array<std::array<std::array<float, kMaxStateKeys>, kMaxMotionPoses>, kMaxMotionPoses> switchCorrelation{};
+        std::array<std::array<signed char, kMaxMotionPoses>, kMaxMotionPoses> next{}; // first hop a -> b (BFS), -1 none
+        std::array<std::vector<MotionExteriorField>, kMaxMotionApertures> exteriorFields;     // [aperture][key], exterior only
+        std::array<std::array<std::array<MotionExteriorField::Sample, kMaxMotionApertures>, kMaxStateKeys>,
+                   kMaxMotionPoses> exteriorReference{}; // field cell of every node photo, per exterior aperture
+        std::array<std::vector<std::array<float, 2>>, kMaxMotionPoses> keyGains; // audio scratch, sized on the worker
+        std::vector<std::array<float, 2>> gains;
+        size_t bytes = 0, estimate = 0;
+        double seconds = 0.;
+    };
+    // What the base-set step decided for the bank of a generation (worker only).
+    struct MotionGraphPlan {
+        MotionPoseGraph graph;
+        MotionGraphBank::Profile profile = MotionGraphBank::Profile::Full;
+        unsigned keyMask = 1;
+        bool shortTail = false;
+        size_t snapshot = 0, estimate = 0; // one node (all built keys), whole bank
+        double baseSeconds = 0.;
+    };
     struct MotionStateSet {
         std::shared_ptr<const World> world;
         std::array<std::unique_ptr<MotionStateKey>, kMaxStateKeys> keys;
         std::array<size_t, kMaxStateKeys> keyBytes{};
         std::unique_ptr<MotionAnchorBank> anchors;
         bool anchorsLimited = false;
+        // R080-F5 (EngineConfig::motionGraphBank): the pose-graph bank. `graph` is set once, complete, by the worker
+        // under irSnapshotMx; graphLive publishes it to the audio thread (read from F6 on).
+        std::unique_ptr<MotionGraphPlan> graphPlan;
+        std::unique_ptr<MotionGraphBank> graph;
+        std::atomic<const MotionGraphBank*> graphLive{nullptr};
+        bool graphLimited = false;
         std::array<float, kMaxStateKeys - 1> correlation{{1.f, 1.f}};
         std::vector<MotionSourcePower> basePower;
         unsigned ready = 1;
@@ -1144,6 +1198,7 @@ struct Engine::Impl {
         stateBlockGains.resize((size_t)B);
         stateLegacyOutput.resize((size_t)B);
         latest = std::make_shared<World>(sc, maxWalls, cfg.absorptionScale,scene.length);
+        attachMotionGraph(*latest);
         stateAxisPresent.store(sceneHasStates(sc), std::memory_order_relaxed);
         stateBakePaused.store(latest->pauseBake, std::memory_order_relaxed);
         analysisScene = std::shared_ptr<const Scene>(latest, &latest->sc);
@@ -1767,6 +1822,13 @@ struct Engine::Impl {
     }
     double settledTailLength(const World& world,const double* listener,const std::vector<Transducer>& receivers,const std::function<bool()>& cancel,const std::vector<std::array<double, 4>>* effSrcs = nullptr) {
         return cachedTailSeconds(buildLengthProbe(world,listener,receivers,effSrcs),cfg.erOrder,world.tailAbsorption,cancel,tailExecution(cancel));
+    }
+    // R080-F5: the pose graph of a new world, built from the same lengthProbe and listener as motionDoor. Only
+    // under EngineConfig::motionGraphBank (F6 drops the switch); before the world is published.
+    void attachMotionGraph(World& world) const {
+        if (cfg.motionGraphBank && world.pauseBake && world.sc.hasListener)
+            world.motionGraph = std::make_shared<const MotionPoseGraph>(
+                buildMotionPoseGraph(world.lengthProbe, world.sc.listenerPos));
     }
     double jumpTailLength(const World& world,const double* listener,const std::vector<Transducer>& receivers,bool& cacheHit,const std::vector<std::array<double, 4>>* effSrcs = nullptr) {
         const auto cached = cachedEffectiveTailSeconds(buildLengthProbe(world, listener, receivers, effSrcs),
@@ -2497,6 +2559,7 @@ struct Engine::Impl {
         status.motionAnchorCount = motionAnchorCount;
         status.motionAnchorsLimited = motionAnchorsLimited;
         if (motionSet && motionSet->anchors) status.motionAnchorMemoryMB = motionSet->anchors->bytes / mib;
+        else if (motionSet && motionSet->graph) status.motionAnchorMemoryMB = motionSet->graph->bytes / mib;
         const auto& keys = world.sc.stateAxes.front().keys;
         status.keyCount = (int)keys.size();
         for (size_t i = 0; i < keys.size(); ++i) {
@@ -2590,10 +2653,17 @@ struct Engine::Impl {
                 for (size_t j = 1; j < previous.size(); ++j)
                     if (current[k].index == previous[j].index && (set->ready & (1u << j))) ready |= 1u << k;
         }
-        const bool anchorLimited = (set && havePhoto && set->anchorsLimited) || (rejected && motionAnchorBudgetRejected);
+        const bool anchorLimited = (set && havePhoto && (set->anchorsLimited || set->graphLimited))
+            || (rejected && motionAnchorBudgetRejected);
         const bool boundedPhoto = set && havePhoto && motionPhotos[active].sampleLimit;
         const bool budgetLimited = earlyLimited || (baseReady && anchorLimited && (!boundedPhoto || world.exteriorMotionDoor()));
-        const bool topologyLimited = baseReady && world.motionDoorTopologyReason;
+        // R080-F5: with the graph bank on, one code for every refused graph (limit, cycle, outside the plan) of a
+        // scene with several openings; a usable graph replaces the single-anchor code; other codes stay.
+        const auto graphReason = world.motionGraph && world.motionGraph->apertureTotal >= 2
+            ? world.motionGraph->reason : MotionGraphReason::None;
+        const bool graphRefused = graphReason == MotionGraphReason::GraphLimit || graphReason == MotionGraphReason::Cycle
+            || graphReason == MotionGraphReason::RoomOutsidePlan;
+        const bool topologyLimited = baseReady && (graphRefused || (world.motionDoorTopologyReason && !world.motionPoseGraph()));
         const auto phase = rejected || budgetLimited || topologyLimited ? StateTailPhase::Unavailable : baseReady ? StateTailPhase::Ready
             : havePhoto || motionReadyRequest.load(std::memory_order_acquire) != 0 ? StateTailPhase::Stale : StateTailPhase::Preparing;
         const bool firstOrderTail = boundedPhoto && motionPhotos[active].channelLimit != 0;
@@ -2602,9 +2672,10 @@ struct Engine::Impl {
             : ambisonicReceivers ? (anchorLimited ? "motion-ambix-short-tail-single-anchor" : "motion-ambix-short-tail")
             : (anchorLimited ? "motion-stereo-short-tail-single-anchor" : "motion-stereo-short-tail");
         const char* reason = rejected ? motionStateFailure : budgetLimited ? "state-memory-budget"
-            : topologyLimited ? world.motionDoorTopologyReason
+            : topologyLimited ? (graphRefused ? "motion-door-topology-graph-limit" : world.motionDoorTopologyReason)
             : phase == StateTailPhase::Stale ? "state-rebuilding" : phase == StateTailPhase::Ready && boundedPhoto ? profileReason : "";
-        const int anchors = !havePhoto ? 0 : set && set->anchors ? set->anchors->layout.poseCount : 1;
+        const int anchors = !havePhoto ? 0 : set && set->anchors ? set->anchors->layout.poseCount
+            : set && set->graph ? set->graph->graph.nodeCount : 1;
         publishStateStatus(world, phase, reason, ready,
                            motionStateBytes() + (stateBankOwner ? stateBankBytes(*stateBankOwner) : 0u),
                            true, anchors, anchorLimited || topologyLimited, havePhoto ? set : nullptr,
@@ -3919,6 +3990,7 @@ struct Engine::Impl {
         }
         roomTailLength.store(n.length, std::memory_order_relaxed);
         auto w = std::make_shared<World>(n, maxWalls, absorption,ns.length);
+        attachMotionGraph(*w);
         w->constructionPoseScale=constructionPoseScale;
         {
             std::lock_guard<std::mutex> lk(worldMx);
@@ -7937,6 +8009,7 @@ void Engine::runWorkerStep() {
     p_->runBakeWorker();
     p_->stateWorkerStep();
 }
+Engine::MotionGraphBankInfo Engine::motionGraphBankInfo() const { return p_->motionGraphInfo(); }
 Engine::MotionStats Engine::motionStats() const {
     MotionStats m;
     const auto& q = *p_;
@@ -8154,6 +8227,7 @@ bool Engine::copyTailForOffline(const Engine& reference) {
                 target->ready = motionState->ready;
                 target->alternate = motionState->alternate;
                 target->anchorsLimited = motionState->anchorsLimited;
+                target->graphLimited = motionState->graphLimited;
                 target->correlation = motionState->correlation;
                 target->partitions = motionState->partitions;
                 target->weights = mixStateWeights(audibleWorld->sc.stateAxes.front(),
@@ -8171,6 +8245,7 @@ bool Engine::copyTailForOffline(const Engine& reference) {
                     target->keys[k] = std::move(copy);
                 }
                 if (motionState->anchors) dst.cloneMotionAnchors(*target, *motionState->anchors);
+                if (motionState->graph) dst.cloneMotionGraph(*target, *motionState->graph);
                 dst.audioMotionStates[0] = target.get();
                 dst.motionStateSets[0] = std::move(target);
             } else if (hasStates) {
