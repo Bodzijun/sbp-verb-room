@@ -692,6 +692,9 @@ private:
     std::atomic<float>* gainParam = nullptr;
     friend struct P1Access;
     friend struct E9bAccess;
+    friend struct R080F7Access;
+    // R080-F7: EngineConfig::motionGraphBank for the plugin tests only (R080F7Access). Not a parameter, not saved, no UI.
+    std::atomic<bool> motionGraphBankForTest{false};
     mutable juce::CriticalSection pathLock;
     std::array<verbp::MovementPath, verbp::kMaxSources+1> movementPaths;
     std::array<verbp::PathMailbox, verbp::kMaxSources+1> pathMailboxes;

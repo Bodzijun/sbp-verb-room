@@ -488,6 +488,7 @@ void replacements(Scene scene) {
 #include "motion_pose_graph_test.inc"
 #include "motion_graph_bank_test.inc"
 #include "motion_graph_audio_test.inc"
+#include "motion_graph_accuracy_test.inc"
 
 } // namespace
 
@@ -534,6 +535,7 @@ int main(int argc, char** argv) {
     else if (mode == "--graph-bank") graphbank::quick();
     else if (mode == "--graph-bank-full") graphbank::full();
     else if (mode == "--graph-audio") graphaudio::run(argc > 2 ? argv[2] : "");
+    else if (mode == "--graph-accuracy") graphaccuracy::run();
     else if (mode == "--street-cpu" && argc > 2) streetCpu(std::atoi(argv[2]));
     else if (mode == "--house") {
         std::istringstream input(verb::test::motionHouse);

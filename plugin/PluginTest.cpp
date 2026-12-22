@@ -331,6 +331,7 @@ static int testR080EcoPlumbing() {
 #include "R070D6AmbixTest.h"
 #include "R070D7HouseTest.h"
 #include "R070D8StreetTest.h"
+#include "R080F7GraphPresetTest.h"
 
 static int testMotionTailPlugin() {
     using State = verb::Engine::MotionTailState;
@@ -705,6 +706,7 @@ int main() {
         {"VERB_ONLY_R070_D6", r070d6test::run},
         {"VERB_ONLY_R070_D7", r070d7test::run},
         {"VERB_ONLY_R070_D8", r070d8test::run},
+        {"VERB_ONLY_R080_F7", r080f7test::run},
         {"VERB_ONLY_V04B", testV04bPathWander},
         {"VERB_ONLY_V04C", testV04cZones},
         {"VERB_ONLY_V04E", testV04eMidiOut},
