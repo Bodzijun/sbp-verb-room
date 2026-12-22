@@ -226,6 +226,9 @@ set_tests_properties(r070_d7_house_motion PROPERTIES WORKING_DIRECTORY "${CMAKE_
 # R080-F2: touching switching segments are one Motion opening (layouts bit for bit, double-leaf door vs Physics).
 add_test(NAME r080_f2_motion_apertures COMMAND motion_multiroom_test --apertures)
 set_tests_properties(r080_f2_motion_apertures PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
+# R080-F4: listener pose graph for several openings (geometry only; one opening = findMotionAnchors bit for bit).
+add_test(NAME r080_f4_pose_graph COMMAND motion_multiroom_test --pose-graph)
+set_tests_properties(r080_f4_pose_graph PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
 add_test(NAME r070_d8_street_motion COMMAND motion_multiroom_test --street)
 set_tests_properties(r070_d8_street_motion PROPERTIES
   ENVIRONMENT "VERB_P7_PROFILE=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)

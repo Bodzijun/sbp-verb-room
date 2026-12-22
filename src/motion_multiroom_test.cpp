@@ -485,6 +485,7 @@ void replacements(Scene scene) {
 #include "motion_house_test.inc"
 #include "motion_street_test.inc"
 #include "motion_aperture_test.inc"
+#include "motion_pose_graph_test.inc"
 
 } // namespace
 
@@ -527,6 +528,7 @@ int main(int argc, char** argv) {
         apertureLayouts(room);
         apertureMotion();
     }
+    else if (mode == "--pose-graph") poseGraph(room);
     else if (mode == "--street-cpu" && argc > 2) streetCpu(std::atoi(argv[2]));
     else if (mode == "--house") {
         std::istringstream input(verb::test::motionHouse);
