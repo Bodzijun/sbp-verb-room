@@ -32,7 +32,7 @@
         auto* active = motionState(motionActive);
         leaveMotionState = !(request & 1) && active && active->alternate
             && (motionIncoming >= 0 || active->weights.w[0] != 1.f || gcount % B != 0
-                || (active->anchors && active->anchors->position > 0.f));
+                || (active->anchors && active->anchors->position > 0.f) || motionGraphAway(*active));
         const bool enabled = (request & 1) || motionIncoming >= 0 || leaveMotionState;
         if (motionAudio != enabled) {
             motionNeutralUntil = gcount + B;
@@ -51,14 +51,17 @@
         if (motionIncoming >= 0 || stateFrom || stateTo) return;
         const int bank = motionPending.load(std::memory_order_acquire);
         auto* outgoingAnchors = active ? active->anchors.get() : nullptr;
+        auto* outgoingGraph = active && active->graphControl.active ? &active->graphControl : nullptr;
         if (bank < 0) {
             if (outgoingAnchors) outgoingAnchors->handoverPose = -1.f;
+            if (outgoingGraph) outgoingGraph->handoverNode = -1;
             return;
         }
         const auto& photo = motionPhotos[bank];
         if (photo.request != request || photo.scene != geomSerial.load(std::memory_order_acquire) ||
             photo.quality != qualitySerial.load(std::memory_order_acquire)) {
             if (outgoingAnchors) outgoingAnchors->handoverPose = -1.f;
+            if (outgoingGraph) outgoingGraph->handoverNode = -1;
             motionPending.store(-1, std::memory_order_release);
             return;
         }
@@ -77,15 +80,26 @@
             const Vec3 listener{lastListener[0], lastListener[1], lastListener[2]};
             state->anchors->handoverPose = std::round(state->anchors->layout.sample(listener).position);
         }
+        if (outgoingGraph && active->alternate && state && photo.sampleLimit) {
+            // R080-F6: a bounded handover holds one node of the outgoing graph (its nearer node of the pair), as
+            // the anchors above; the incoming generation starts at its node 0 (its bank follows it, F5).
+            auto& control = *outgoingGraph;
+            if (control.handoverNode < 0)
+                control.handoverNode = control.position < .5f ? control.pair[0] : control.pair[1];
+            if (control.pair[0] != control.handoverNode || control.pair[1] != control.handoverNode) return;
+        }
         motionIncoming = bank;
         audioMotionStates[bank] = state;
+        if (state && active && active->graphControl.bank &&
+            motionGraphSameOpenings(active->graphControl.bank->graph, state->world->motionPoseGraph()))
+            state->graphControl.aperture = active->graphControl.aperture; // R080-F6: the committed opening carries over
         if (state) {
             state->weights = mixStateWeights(state->world->sc.stateAxes.front(),
                                              statePosition.load(std::memory_order_relaxed), state->ready);
         }
         motionFields[bank].listenerValid = motionFields[bank].photoValid = motionFields[bank].exteriorValid = false;
         resetMotionGains(motionGains[bank], &photo);
-        motionStateDrain = motionStateDsp() ? (active ? active->partitions : 0) : -1;
+        motionStateDrain = motionStateDsp() ? (active ? motionSetPartitions(*active) : 0) : -1;
         for (int i = 0; i < (shared ? groupRows : S); ++i) {
             auto& t = motionConv(i);
             if (motionStateDrain >= 0) motionStateDrain = std::max(motionStateDrain, t.slot[t.cur].partitions);
@@ -115,6 +129,7 @@
         motionStateDrain = -1;
         if (auto* state = motionState(motionActive); state && state->anchors)
             state->anchors->handoverPose = -1.f;
+        if (auto* state = motionState(motionActive)) state->graphControl.handoverNode = -1;
         if (shared) motionStoreSharedFeed(motionActive);
         motionPublished.store(motionActive, std::memory_order_release);
         motionPending.store(-1, std::memory_order_release);
@@ -239,7 +254,7 @@
 
     void motionUpdateGains(const MotionPhoto& photo, MotionGains& gains, MotionFieldCache& fields,
                            Vec3 listener, MotionSourcePower* powerCache, bool retainedState, bool audible = true,
-                           const MotionAnchorBank* anchors = nullptr, int anchorIndex = 0) noexcept {
+                           const MotionSpatialView* view = nullptr) noexcept {
         if (shared) {
             std::copy(gains.feed.begin(), gains.feed.end(), gains.feedStart.begin());
             for (auto& step : gains.feedStep) step.fill(0.f);
@@ -248,24 +263,29 @@
         if (photo.scene != wd->serial && !retainedState) return;
         if (photo.envelopes.size() < (size_t)S || (shared && photo.feed.size() < (size_t)R * S * 8)) return;
 
-        const auto* exterior = anchors && photo.exteriorKey >= 0
-            ? &anchors->exteriorFields[(size_t)photo.exteriorKey] : nullptr;
-        const Vec3 position = exterior ? anchors->lastListener : listener;
+        const auto* exterior = view ? view->exterior : nullptr;
+        if (exterior != fields.exteriorField) {
+            // R080-F6: a pose graph changes the opening (and its field) under a listener that may not move.
+            fields.exteriorField = exterior;
+            fields.exteriorValid = false;
+            for (auto& source : fields.source) source.valid = false;
+        }
+        const Vec3 position = exterior ? view->position : listener;
         const bool exteriorMoved = exterior && (!fields.exteriorValid || position.x != fields.exteriorListener.x ||
             position.y != fields.exteriorListener.y || position.z != fields.exteriorListener.z);
         MotionExteriorField::Sample exteriorSample;
         if (exterior) {
-            exteriorSample = exterior->locate(anchors->layout, position);
+            exteriorSample = exterior->locate(*view->layout, position);
             fields.exteriorListener = position;
             fields.exteriorValid = true;
         }
 
-        const float shadow = anchors ? anchors->target.shadow : 0.f;
+        const float shadow = view ? view->shadow : 0.f;
         if (shadow != fields.shadow) {
             fields.shadow = shadow;
             for (auto& source : fields.source) source.valid = false;
         }
-        const double shadowSide = shadow > 0.f && anchors->layout.depth(photo.listener) > 0. ? -1. : 1.;
+        const double shadowSide = shadow > 0.f && view->layout->depth(photo.listener) > 0. ? -1. : 1.;
 
         const int activeChannels = photo.tailChannels(R);
         const int nCh = std::clamp(activeChannels, 1, kMaxMotionChannels);
@@ -364,9 +384,9 @@
             source.aimRollDeg = spAimRollCache[index];
 
             auto& cached = fields.source[index];
-            if (gains.absoluteFeed && anchors && anchors->liveFeed && photo.exteriorKey >= 0 &&
+            if (gains.absoluteFeed && view && view->anchors && view->anchors->liveFeed && photo.exteriorKey >= 0 &&
                 norm(source.pos - anchor.pos) >= .002) {
-                const auto& frame = anchors->liveFeed[index].frames[(size_t)anchorIndex][(size_t)photo.exteriorKey];
+                const auto& frame = view->anchors->liveFeed[index].frames[(size_t)view->anchorIndex][(size_t)photo.exteriorKey];
                 const auto traced = frame.read();
                 if (traced && norm(traced->source - source.pos) <= 2.) {
                     cached.valid = false;
@@ -396,7 +416,7 @@
             if (exterior && !shared && norm(source.pos - anchor.pos) < .001 && source.pattern == anchor.pattern &&
                 std::abs(std::remainder(source.azimuthDeg - anchor.azimuthDeg, 360.)) < .001 && source.profile() == anchor.profile()) {
                 if (exteriorMoved || !cached.exteriorStatic) {
-                    cached.exteriorRatio = motionExteriorRatios(*exterior, index, exteriorSample, photo.exteriorReference);
+                    cached.exteriorRatio = motionExteriorRatios(*exterior, index, exteriorSample, view->reference);
                     cached.exteriorSettled = false;
                     cached.exteriorStatic = true;
                     cached.valid = false;
@@ -499,18 +519,18 @@
             const float alpha = static_cast<float>(std::clamp(totalDisp / 0.35, 0.0, 1.0));
             const float minShare = 1e-4f / static_cast<float>(std::max(1, nCh));
             const float crossRoomGain = shadow > 0.f ? 1.f - shadow * (float)std::clamp(
-                shadowSide * anchors->layout.depth(source.pos) / .3, 0., 1.) : 1.f;
+                shadowSide * view->layout->depth(source.pos) / .3, 0., 1.) : 1.f;
             float lower = .126f, upper = 3.98f;
-            if (shared && anchors) {
+            if (shared && view && view->layout) {
                 // The shared IR already contains the local room. Let a point
                 // crossing the partition reach that room's reciprocal field.
-                const auto side = [&](Vec3 pos) { return std::clamp(.5 + anchors->layout.depth(pos) / .6, 0., 1.); };
+                const auto side = [&](Vec3 pos) { return std::clamp(.5 + view->layout->depth(pos) / .6, 0., 1.); };
                 const float moved = (float)std::abs(side(source.pos) - side(anchor.pos));
                 lower -= .118f * moved;
                 upper += (64.f - upper) * moved;
             }
             if (exterior && sourceChanged)
-                cached.exteriorRatio = motionExteriorRatios(*exterior, index, exteriorSample, photo.exteriorReference);
+                cached.exteriorRatio = motionExteriorRatios(*exterior, index, exteriorSample, view->reference);
 
             for (int b = 0; b < NB; ++b) {
                 const float radiation = static_cast<float>(std::sqrt(power(source, b) / std::max(1e-20, power(anchor, b))));
@@ -702,17 +722,37 @@
             if (bank < 0) continue;
             VERB_PHASE_PICK(bank == motionIncoming, StartMotionOld, StartMotionNew);
             auto* set = motionState(bank);
+            if (set) set->graphControl.started = true; // R080-F6: a bank latched from now on joins a playing set
             auto* basePower = set && !set->basePower.empty() ? set->basePower.data() : nullptr;
             auto* anchors = set ? set->anchors.get() : nullptr;
+            // The spatial view of a photo of the anchors (one opening), as before R080-F6.
+            const auto anchorView = [&](const MotionPhoto& photo, int anchor) {
+                MotionSpatialView view;
+                view.layout = &anchors->layout;
+                view.exterior = photo.exteriorKey >= 0 ? &anchors->exteriorFields[(size_t)photo.exteriorKey] : nullptr;
+                view.reference = photo.exteriorReference;
+                view.position = anchors->lastListener;
+                view.shadow = anchors->target.shadow;
+                view.anchors = anchors;
+                view.anchorIndex = anchor;
+                return view;
+            };
             const auto update = [&](MotionStateKey& key, Vec3 at, bool audible, int anchor) {
+                const auto view = anchors ? anchorView(key.photo, anchor) : MotionSpatialView{};
                 motionUpdateGains(key.photo, key.gains, key.fields, at,
-                                  key.sourcePower.empty() ? nullptr : key.sourcePower.data(), true, audible, anchors, anchor);
+                                  key.sourcePower.empty() ? nullptr : key.sourcePower.data(), true, audible,
+                                  anchors ? &view : nullptr);
             };
             if (anchors) motionAnchorControl(*set, listener);
+            else if (set && set->graphControl.bank) {
+                motionGraphPeriod(*set, bank, listener, basePower);
+                continue;
+            }
             const bool useBase = !anchors || anchors->pair[0] == 0;
             const Vec3 baseListener = anchors ? motionPhotos[bank].listener : listener;
+            const auto baseView = anchors ? anchorView(motionPhotos[bank], 0) : MotionSpatialView{};
             motionUpdateGains(motionPhotos[bank], motionGains[bank], motionFields[bank], baseListener, basePower,
-                              set && set->alternate, useBase, anchors);
+                              set && set->alternate, useBase, anchors ? &baseView : nullptr);
             if (set)
                 for (auto& key : set->keys)
                     if (key) update(*key, baseListener, useBase, 0);
@@ -726,11 +766,105 @@
         }
     }
 
+    // R080-F6: one control period of a set that holds a pose-graph bank. Until the graph renders (a bank that
+    // joined a playing set fills its shared lanes first) node 0 and the keys play as before the bank, at the
+    // listener; the node photos are only fed. Rendering, each node photo keeps its own pose (as the anchors).
+    void motionGraphPeriod(MotionStateSet& set, int bank, Vec3 listener, MotionSourcePower* basePower) noexcept {
+        auto& control = set.graphControl;
+        const auto& graph = *control.bank;
+        const auto& poses = graph.graph;
+        motionGraphControl(set, listener);
+        const bool active = control.active;
+        const auto audibleNode = [&](int node) {
+            return active && (control.pair[0] == node || control.pair[1] == node);
+        };
+        const auto opens = [&](int i, int room) {
+            return room >= 0 && (poses.apertures[(size_t)i].nearRoom == room || poses.apertures[(size_t)i].farRoom == room);
+        };
+        // The opening of a node photo: a threshold or outside node has its own; a room node takes the opening of the
+        // edge it plays on, else the committed opening of its room. One field and one layout per photo, so a change
+        // of the located opening only moves the pair (slewed), never the gains of a photo already playing.
+        const auto apertureOf = [&](int node) {
+            const auto& pose = poses.nodes[(size_t)node];
+            if (pose.aperture >= 0) return pose.aperture;
+            if (control.edge >= 0 && (control.pair[0] == node || control.pair[1] == node))
+                return poses.edges[(size_t)control.edge].aperture;
+            if (control.aperture >= 0 && control.aperture < poses.apertureCount && opens(control.aperture, pose.room))
+                return control.aperture;
+            for (int i = 0; i < poses.apertureCount; ++i)
+                if (opens(i, pose.room)) return i;
+            return control.aperture;
+        };
+        const auto view = [&](int node, int key) {
+            MotionSpatialView spatial;
+            const int i = apertureOf(node);
+            if (!active || i < 0 || i >= poses.apertureCount) return spatial;
+            const auto& aperture = poses.apertures[(size_t)i];
+            spatial.layout = &aperture.layout;
+            spatial.position = control.lastListener;
+            spatial.shadow = control.shadows[(size_t)i];
+            if (poses.nodes[(size_t)node].kind == MotionPoseKind::Room) {
+                // A room photo: the listener hears the far side through whichever opening of the room it faces.
+                for (int j = 0; j < poses.apertureCount; ++j)
+                    if (opens(j, poses.nodes[(size_t)node].room))
+                        spatial.shadow = std::min(spatial.shadow, control.shadows[(size_t)j]);
+            }
+            if (aperture.farRoom < 0) {
+                const auto& fields = graph.exteriorFields[(size_t)i];
+                if ((size_t)key < fields.size()) {
+                    const auto& field = fields[(size_t)key].amplitudes.empty() ? fields[0] : fields[(size_t)key];
+                    if (!field.amplitudes.empty()) {
+                        spatial.exterior = &field;
+                        spatial.reference = graph.exteriorReference[(size_t)node][(size_t)key][(size_t)i];
+                    }
+                }
+            }
+            return spatial;
+        };
+        // A photo that joins the pair enters with no weight: its gains take their target at once instead of slewing
+        // from the values of its last turn (or from unity), which the growing weight would otherwise play.
+        const float maxStep = motionMaxStep;
+        const auto entering = [&](int node, bool audible) {
+            motionMaxStep = audible && active && !control.heard[(size_t)node] ? std::numeric_limits<float>::max() : maxStep;
+        };
+        const bool useBase = !active || audibleNode(0);
+        const Vec3 baseListener = active ? motionPhotos[bank].listener : listener;
+        const auto baseView = view(0, 0);
+        entering(0, useBase);
+        motionUpdateGains(motionPhotos[bank], motionGains[bank], motionFields[bank], baseListener, basePower,
+                          set.alternate != 0, useBase, active ? &baseView : nullptr);
+        for (size_t k = 0; k < set.keys.size(); ++k) {
+            auto& key = set.keys[k];
+            if (!key) continue;
+            const auto keyView = view(0, (int)k);
+            motionUpdateGains(key->photo, key->gains, key->fields, baseListener,
+                              key->sourcePower.empty() ? nullptr : key->sourcePower.data(), true, useBase,
+                              active ? &keyView : nullptr);
+        }
+        control.heard[0] = useBase;
+        for (int node = 1; node < poses.nodeCount; ++node) {
+            const bool audible = audibleNode(node);
+            entering(node, audible);
+            for (size_t k = 0; k < graph.keys[(size_t)node].size(); ++k) {
+                const auto& key = graph.keys[(size_t)node][k];
+                if (!key) continue;
+                const auto keyView = view(node, (int)k);
+                motionUpdateGains(key->photo, key->gains, key->fields, key->photo.listener,
+                                  key->sourcePower.empty() ? nullptr : key->sourcePower.data(), true, audible,
+                                  audible ? &keyView : nullptr);
+            }
+            control.heard[(size_t)node] = audible;
+        }
+        motionMaxStep = maxStep;
+    }
+
     void motionEqualize(const TailConv& t, const Slot& slot, int r, int bank) const noexcept {
         if (bank >= 0) motionEqualize(t, slot, r, motionGains[bank]);
     }
 
-    void motionEqualize(const TailConv& t, const Slot& slot, int r, const MotionGains& gains) const noexcept {
+    // snap (R080-F6): a graph node photo that joins the pair this block starts at its target equalizer instead of
+    // ramping from the values of its last turn.
+    void motionEqualize(const TailConv& t, const Slot& slot, int r, const MotionGains& gains, bool snap = false) const noexcept {
         if (!slot.partitions) return;
         const auto& wins = gains.windows;
         size_t winIdx = 0;
@@ -743,6 +877,7 @@
         }
         const auto& target = wins[winIdx];
         auto& previous = slot.bakeEqGain[(size_t)r];
+        if (snap) previous = target;
         eqOldWin = previous;
         eqNewWin = previous = target;
         eqSlot = &slot;

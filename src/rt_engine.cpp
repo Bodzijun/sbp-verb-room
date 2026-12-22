@@ -976,6 +976,7 @@ struct Engine::Impl {
         bool listenerValid = false, photoValid = false;
         bool exteriorValid = false;
         Vec3 exteriorListener{};
+        const void* exteriorField = nullptr; // R080-F6: the field the cache holds (a graph changes the opening)
         double listenerDisp = 0.;
         float shadow = 0.f;
         MotionEnvelope listenerRatio{}, photoPower{};
@@ -1062,7 +1063,8 @@ struct Engine::Impl {
     // room and its photos are the base set itself (MotionStateSet::keys and the base photo), built first and
     // published before the bank. Later worker steps trace the bank node by node (unpublished staging) and attach
     // the complete bank to the live set under irSnapshotMx; it is released with the set (the D3 reclamation path,
-    // never on the audio thread). Built only under EngineConfig::motionGraphBank; nothing on the audio thread reads it yet (F6).
+    // never on the audio thread). Built only under EngineConfig::motionGraphBank. R080-F6: the audio thread
+    // reads it through MotionStateSet::graphLive (MotionGraphControl); the gain vectors are its audio scratch.
     struct MotionGraphBank {
         enum class Profile : unsigned char { None, Full, ShortTail, RoomPoses };
         MotionPoseGraph graph;    // keepRoomPoses() applied for the two-pose profiles
@@ -1079,10 +1081,47 @@ struct Engine::Impl {
         std::array<std::vector<MotionExteriorField>, kMaxMotionApertures> exteriorFields;     // [aperture][key], exterior only
         std::array<std::array<std::array<MotionExteriorField::Sample, kMaxMotionApertures>, kMaxStateKeys>,
                    kMaxMotionPoses> exteriorReference{}; // field cell of every node photo, per exterior aperture
-        std::array<std::vector<std::array<float, 2>>, kMaxMotionPoses> keyGains; // audio scratch, sized on the worker
-        std::vector<std::array<float, 2>> gains;
+        // Audio scratch, sized on the worker; written by the audio thread through the published (const) bank.
+        mutable std::array<std::vector<std::array<float, 2>>, kMaxMotionPoses> keyGains; // key pair of each node
+        mutable std::vector<std::array<float, 2>> gains;                                 // the node pair
         size_t bytes = 0, estimate = 0;
         double seconds = 0.;
+    };
+    // R080-F6: the audio controller of a pose-graph bank (audio thread only, B-lite step 3). It mixes two nodes x
+    // two keys: the pair (a, b) is latched for an FFT block, as the anchors of one opening, and `position` (the
+    // weight of b) slews at 0.05 s per pose unit. A different target edge is reached along next[][] through the
+    // shared node; two outside nodes of different exterior openings slide directly (switchCorrelation).
+    struct MotionGraphControl {
+        const MotionGraphBank* bank = nullptr; // graphLive latched at the start of an FFT block (then fed)
+        bool active = false;      // the graph renders this FFT block; else node 0 and the keys as before the bank
+        bool started = false;     // the set has played a control period
+        bool fresh = false;       // the bank came with the set (offline copy): start where the listener is
+        uint64_t warmUntil = 0;   // a bank that joins a playing set: its shared lanes fill first
+        std::array<int, 2> pair{{0, 0}};
+        float position = 0.f;     // weight of pair[1]
+        float aim = 0.f;          // where position heads within the pair (decided at the block start)
+        bool direct = false;      // pair is a direct two-node slide, not a graph edge
+        int edge = -1;            // graph edge of the pair (-1: one node or a direct slide)
+        int aperture = -1;        // committed aperture (hysteresis of locate())
+        uint64_t switches = 0;    // committed aperture changes (diagnostics)
+        MotionPoseLocation target;
+        Vec3 lastListener{};
+        bool located = false;
+        int handoverNode = -1;    // a bounded handover holds one node per generation
+        std::array<float, kMaxMotionApertures> shadows{}; // listener shadow of each opening (layout.sample)
+        std::array<bool, kMaxMotionPoses> heard{};        // node photos rendered last period (else their gains snap)
+        uint32_t entered = 0;     // nodes that joined the pair at this block's start (bit per node)
+    };
+    // R080-F6: what motionUpdateGains takes from the spatial bank of a photo: the anchors of one opening, or the
+    // photo's own opening in the pose graph. Shadow and side of the partition, the exterior field and the photo's cell.
+    struct MotionSpatialView {
+        const MotionAnchorLayout* layout = nullptr;
+        const MotionExteriorField* exterior = nullptr;
+        MotionExteriorField::Sample reference{};
+        Vec3 position{};          // listener of the exterior field
+        float shadow = 0.f;
+        const MotionAnchorBank* anchors = nullptr; // live feeds of a zoned roof (one opening only)
+        int anchorIndex = 0;
     };
     // What the base-set step decided for the bank of a generation (worker only).
     struct MotionGraphPlan {
@@ -1105,6 +1144,7 @@ struct Engine::Impl {
         std::unique_ptr<MotionGraphBank> graph;
         std::atomic<const MotionGraphBank*> graphLive{nullptr};
         bool graphLimited = false;
+        MotionGraphControl graphControl; // R080-F6, audio thread only
         std::array<float, kMaxStateKeys - 1> correlation{{1.f, 1.f}};
         std::vector<MotionSourcePower> basePower;
         unsigned ready = 1;
@@ -4803,7 +4843,8 @@ struct Engine::Impl {
         if (motionAudio) motionStateControl();
         VERB_PHASE(StartPose);
         auto* earlyBank = currentStateEarly();
-        const bool reprojectEarly = motionAudio && earlyBank && ambisonicReceivers && (shared || wd->exteriorMotionDoor());
+        const bool reprojectEarly = motionAudio && earlyBank && ambisonicReceivers
+            && (shared || wd->exteriorMotionDoor() || wd->exteriorMotionGraph()); // R080-F6: exterior openings of a graph too
         const bool projectionModeChanged = std::exchange(projectCachedEarly, reprojectEarly) != reprojectEarly;
         const unsigned earlyReady = earlyBank ? audioStateBank->ready.load(std::memory_order_acquire) : 1u;
         const unsigned earlyWorlds = earlyBank ? earlyReady & earlyBank->worldMask : 1u;
@@ -8010,6 +8051,7 @@ void Engine::runWorkerStep() {
     p_->stateWorkerStep();
 }
 Engine::MotionGraphBankInfo Engine::motionGraphBankInfo() const { return p_->motionGraphInfo(); }
+Engine::MotionGraphPlay Engine::motionGraphPlay() const { return p_->motionGraphPlayInfo(); }
 Engine::MotionStats Engine::motionStats() const {
     MotionStats m;
     const auto& q = *p_;

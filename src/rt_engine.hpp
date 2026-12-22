@@ -370,6 +370,26 @@ public:
         std::vector<int> next;                     // [a][b]: first node on the way from a to b
     };
     MotionGraphBankInfo motionGraphBankInfo() const;
+    // R080-F6 (tests): what the audio controller of the pose graph plays in the active Motion generation. Read
+    // between process() calls on the thread that runs them (the controller state is audio-thread only).
+    struct MotionGraphPlay {
+        bool live = false;       // the generation's bank is published to the audio thread (graphLive)
+        bool latched = false;    // the audio thread holds the bank (its photos are fed)
+        bool active = false;     // the graph renders (else node 0 and the keys as before the bank)
+        int bank = -1;           // the playing generation slot (changes at a handover)
+        int nodes = 0;
+        int a = 0, b = 0;        // nodes mixed in this FFT block
+        float position = 0.f;    // weight of b
+        bool direct = false;     // a direct two-node slide (no graph edge)
+        int edge = -1;           // graph edge of the pair, -1 for a single node or a direct slide
+        int aperture = -1;       // committed aperture (hysteresis)
+        int targetA = -1, targetB = -1;
+        float targetT = 0.f;
+        uint64_t warmUntil = 0;  // sample count when a bank that joined a playing set starts to render
+        int handoverNode = -1;
+        uint64_t switches = 0;   // committed aperture changes since the bank was latched
+    };
+    MotionGraphPlay motionGraphPlay() const;
     // Late energy actually applied per receiver/source/band: (applied gain)^2 x (band energy of the IR it feeds),
     // [(r*S + s)*7 + b]. Control thread, only while process() is not running.
     std::vector<double> lateAppliedEnergy() const;

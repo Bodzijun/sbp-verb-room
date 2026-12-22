@@ -1096,7 +1096,7 @@
         seen=gcount;
         const float invB=1.f/(float)B;
         const int bins=B+1;
-        const int windows = !shared && motionAudio && wd->exteriorMotionDoor()
+        const int windows = !shared && motionAudio && (wd->exteriorMotionDoor() || wd->exteriorMotionGraph()) // R080-F6
             ? 1 + (int)(std::lower_bound(eqWinEndK.begin(), eqWinEndK.end(), sl.partitions) - eqWinEndK.begin())
             : kBakeWinCount;
         std::fill_n(out,(size_t)B,0.f);

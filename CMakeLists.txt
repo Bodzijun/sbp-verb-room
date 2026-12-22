@@ -232,6 +232,8 @@ set_tests_properties(r080_f4_pose_graph PROPERTIES WORKING_DIRECTORY "${CMAKE_SO
 # R080-F5: Motion pose-graph bank under the internal switch EngineConfig::motionGraphBank (the long table: --graph-bank-full).
 add_test(NAME r080_f5_graph_bank COMMAND motion_multiroom_test --graph-bank)
 set_tests_properties(r080_f5_graph_bank PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 900)
+add_test(NAME r080_f6_graph_audio COMMAND motion_multiroom_test --graph-audio)
+set_tests_properties(r080_f6_graph_audio PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 900)
 add_test(NAME r070_d8_street_motion COMMAND motion_multiroom_test --street)
 set_tests_properties(r070_d8_street_motion PROPERTIES
   ENVIRONMENT "VERB_P7_PROFILE=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
