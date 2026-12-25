@@ -1,9 +1,10 @@
 {
-  "version": "0.7.5",
+  "version": "0.8.0",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "Link to path now follows the Listener (first person): a source follows the Listener's path with its own Forward / Left / Up offset.",
-    "Faster tail tracing: up to 1.7x on one core in our measurements; tail energy changes by at most 8.4e-11 dB per band.",
-    "New Manual section on performance on slower CPUs. No new host parameters; Bypass stays at index 303."
+    "CPU Mode: Eco 1 and Eco 2 drop the weakest early reflections for slower computers; Full is the default.",
+    "Lighter processing in Full mode with identical output on our regression scenes.",
+    "Motion: door segments that touch now count as one opening.",
+    "Fixed: a restored state could be overwritten by default source and listener positions."
   ]
 }
