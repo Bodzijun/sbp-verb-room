@@ -978,6 +978,9 @@ struct Engine::Impl {
         Vec3 exteriorListener{};
         const void* exteriorField = nullptr; // R080-F6: the field the cache holds (a graph changes the opening)
         double listenerDisp = 0.;
+        float listenerLower = 0.f; // the bound of listenerRatio it was computed with (R080-F8)
+        bool referenceValid = false; // listenerRatio relative to `reference`, not the photo's pose (R080-F8)
+        Vec3 reference{};
         float shadow = 0.f;
         MotionEnvelope listenerRatio{}, photoPower{};
         std::array<MotionEnvelope, kMaxMotionChannels> listenerChRatio{};

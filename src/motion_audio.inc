@@ -152,6 +152,9 @@
         lateGtarget = lateGlocal.data();
     }
 
+    // R080-F8: bounds of the listener field step of a rendering graph photo (about -9 / +9 dB of amplitude).
+    static constexpr float kMotionGraphFieldLower = .35f, kMotionGraphFieldUpper = 2.83f;
+
     static float motionRatio(float now, float ref, float floor, float lower = .126f, float upper = 3.98f) noexcept {
         if (now == ref) return 1.f;
         return std::clamp((now + floor) / std::max(1e-20f, ref + floor), lower, upper);
@@ -252,9 +255,12 @@
         }
     }
 
+    // fieldLower/fieldUpper bound the listener field ratio; fieldReference (R080-F8, graph photos) replaces the
+    // photo's own pose as the point that ratio is taken from. The defaults are the behaviour before R080-F8.
     void motionUpdateGains(const MotionPhoto& photo, MotionGains& gains, MotionFieldCache& fields,
                            Vec3 listener, MotionSourcePower* powerCache, bool retainedState, bool audible = true,
-                           const MotionSpatialView* view = nullptr) noexcept {
+                           const MotionSpatialView* view = nullptr, float fieldLower = .126f,
+                           float fieldUpper = 3.98f, const Vec3* fieldReference = nullptr) noexcept {
         if (shared) {
             std::copy(gains.feed.begin(), gains.feed.end(), gains.feedStart.begin());
             for (auto& step : gains.feedStep) step.fill(0.f);
@@ -296,22 +302,30 @@
         auto& listenerChRatio = fields.listenerChRatio;
         auto& listenerDisp = fields.listenerDisp;
         const std::array<double, 3> listenerKey{listener.x, listener.y, listener.z};
-        if (!fields.listenerValid ||
+        const bool referenceMoved = fieldReference ? !fields.referenceValid || fields.reference.x != fieldReference->x ||
+            fields.reference.y != fieldReference->y || fields.reference.z != fieldReference->z : fields.referenceValid;
+        if (!fields.listenerValid || fields.listenerLower != fieldLower || referenceMoved ||
             std::memcmp(fields.listener.data(), listenerKey.data(), listenerKey.size() * sizeof(double)) != 0) {
             fields.listener = listenerKey;
             fields.listenerValid = true;
+            fields.listenerLower = fieldLower;
+            fields.referenceValid = fieldReference != nullptr;
+            if (fieldReference) fields.reference = *fieldReference;
             for (auto& source : fields.source) source.valid = false;
-            std::array<MotionEnvelope, kMaxMotionChannels> listenerNowCh{};
+            std::array<MotionEnvelope, kMaxMotionChannels> listenerNowCh{}, referenceCh{};
             const auto listenerField = photo.grid->listenerFieldAndChannels(listener, listenerNowCh.data(), nCh);
+            const auto referenceField = fieldReference
+                ? photo.grid->listenerFieldAndChannels(*fieldReference, referenceCh.data(), nCh) : photo.listenerEnvelope;
             for (int b = 0; b < NB; ++b) {
                 const float floor = motionBandFloor(photo.listenerEnvelope, b);
                 for (int w = 0; w < kBakeWinCount; ++w)
-                    listenerRatio[w][b] = motionRatio(listenerField[w][b], photo.listenerEnvelope[w][b], floor);
+                    listenerRatio[w][b] = motionRatio(listenerField[w][b], referenceField[w][b], floor,
+                                                      fieldLower, fieldUpper);
             }
-            listenerDisp = norm(listener - photo.listener);
+            listenerDisp = norm(listener - (fieldReference ? *fieldReference : photo.listener));
             if (hasChGrid) {
                 for (int r = 0; r < nCh; ++r) {
-                    const auto& lRef = photo.listenerChannelEnvelopes[(size_t)r];
+                    const auto& lRef = fieldReference ? referenceCh[(size_t)r] : photo.listenerChannelEnvelopes[(size_t)r];
                     for (int b = 0; b < NB; ++b) {
                         const float floor = std::max(motionBandFloor(lRef, b), 0.1f * motionBandFloor(photo.listenerEnvelope, b));
                         for (int w = 0; w < kBakeWinCount; ++w) {
@@ -768,7 +782,8 @@
 
     // R080-F6: one control period of a set that holds a pose-graph bank. Until the graph renders (a bank that
     // joined a playing set fills its shared lanes first) node 0 and the keys play as before the bank, at the
-    // listener; the node photos are only fed. Rendering, each node photo keeps its own pose (as the anchors).
+    // listener; the node photos are only fed. Rendering, the two node photos of the pair play at the listener
+    // (R080-F8, below).
     void motionGraphPeriod(MotionStateSet& set, int bank, Vec3 listener, MotionSourcePower* basePower) noexcept {
         auto& control = set.graphControl;
         const auto& graph = *control.bank;
@@ -827,19 +842,34 @@
         const auto entering = [&](int node, bool audible) {
             motionMaxStep = audible && active && !control.heard[(size_t)node] ? std::numeric_limits<float>::max() : maxStep;
         };
+        // R080-F8: a rendering photo without an exterior field is heard at the listener, not at its pose. The pair
+        // interpolates along its chain (the line between the two node poses at the pair's weight), so the late field of
+        // each photo's own grid moves it from that chain point to the listener: across the room beside an opening,
+        // where the chain does not reach (one node plays there), it takes the whole step; on the chain, none. Bounded
+        // (kMotionGraphFieldLower/Upper): the coarse grid of a closed key is sparse. An exterior field already places
+        // its photo at the listener (as the anchors). Before the graph renders node 0 plays at the listener as before.
+        const Vec3 from = poses.nodes[(size_t)control.pair[0]].pose, to = poses.nodes[(size_t)control.pair[1]].pose;
+        const Vec3 chain = from + (to - from) * (double)control.position;
+        struct Heard { Vec3 at; float lower = .126f, upper = 3.98f; const Vec3* reference = nullptr; };
+        const auto heard = [&](const MotionPhoto& photo, const MotionSpatialView& spatial) {
+            if (!active) return Heard{listener};
+            if (spatial.exterior) return Heard{photo.listener};
+            return Heard{listener, kMotionGraphFieldLower, kMotionGraphFieldUpper, &chain};
+        };
         const bool useBase = !active || audibleNode(0);
-        const Vec3 baseListener = active ? motionPhotos[bank].listener : listener;
         const auto baseView = view(0, 0);
+        const auto base = heard(motionPhotos[bank], baseView);
         entering(0, useBase);
-        motionUpdateGains(motionPhotos[bank], motionGains[bank], motionFields[bank], baseListener, basePower,
-                          set.alternate != 0, useBase, active ? &baseView : nullptr);
+        motionUpdateGains(motionPhotos[bank], motionGains[bank], motionFields[bank], base.at, basePower,
+                          set.alternate != 0, useBase, active ? &baseView : nullptr, base.lower, base.upper, base.reference);
         for (size_t k = 0; k < set.keys.size(); ++k) {
             auto& key = set.keys[k];
             if (!key) continue;
             const auto keyView = view(0, (int)k);
-            motionUpdateGains(key->photo, key->gains, key->fields, baseListener,
+            const auto at = heard(key->photo, keyView);
+            motionUpdateGains(key->photo, key->gains, key->fields, at.at,
                               key->sourcePower.empty() ? nullptr : key->sourcePower.data(), true, useBase,
-                              active ? &keyView : nullptr);
+                              active ? &keyView : nullptr, at.lower, at.upper, at.reference);
         }
         control.heard[0] = useBase;
         for (int node = 1; node < poses.nodeCount; ++node) {
@@ -849,9 +879,11 @@
                 const auto& key = graph.keys[(size_t)node][k];
                 if (!key) continue;
                 const auto keyView = view(node, (int)k);
-                motionUpdateGains(key->photo, key->gains, key->fields, key->photo.listener,
+                // A silent photo keeps its pose (motionUpdateGains returns before its fields).
+                const auto at = audible ? heard(key->photo, keyView) : Heard{key->photo.listener};
+                motionUpdateGains(key->photo, key->gains, key->fields, at.at,
                                   key->sourcePower.empty() ? nullptr : key->sourcePower.data(), true, audible,
-                                  audible ? &keyView : nullptr);
+                                  audible ? &keyView : nullptr, at.lower, at.upper, at.reference);
             }
             control.heard[(size_t)node] = audible;
         }
