@@ -1439,8 +1439,15 @@ int main() {
               && isNewerVersion("0.7.10", "0.7.5")
               && isNewerVersion("0.7.5", "0.7.5-rc.1")
               && !isNewerVersion("0.7.5", "0.7.5")
-              && !isNewerVersion("0.7.0", "0.7.5"),
-              "Update: SemVer precedence rules match release vs prerelease, 0.7.0/0.7.5 three-part comparisons, and equal/older versions");
+              && !isNewerVersion("0.7.0", "0.7.5")
+              && parseSemVer("0.8.0").has_value()
+              && isNewerVersion("0.8.0", "0.7.5")
+              && isNewerVersion("v0.8.0", "0.7.5")
+              && isNewerVersion("0.8.1", "0.8.0")
+              && isNewerVersion("0.8.0", "0.8.0-rc.1")
+              && !isNewerVersion("0.8.0", "0.8.0")
+              && !isNewerVersion("0.7.5", "0.8.0"),
+              "Update: SemVer precedence rules match release vs prerelease, 0.7.0/0.7.5/0.8.0 three-part comparisons, and equal/older versions");
 
         UpdateManifest badMan;
         juce::String manErr;

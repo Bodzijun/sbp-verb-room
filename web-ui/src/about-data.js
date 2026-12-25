@@ -12,13 +12,13 @@ export const PLUGIN_INFO = {
   license: 'AGPLv3 \u00b7 Built with JUCE',
 };
 
-export const WHATS_NEW_VERSION = '0.7.5';
+export const WHATS_NEW_VERSION = '0.8.0';
 
 export const WHATS_NEW = [
-  'Link to path can now follow the Listener: pick Listener as the target and a source (footsteps, breathing) walks along the Listener\u2019s path with its own Forward / Left / Up offset.',
-  'New Listener view option: Forward follows where the Listener looks (its Yaw), not only the direction of travel; the default is still the path direction.',
-  'Faster late-tail tracing, up to 1.7\u00d7 on the trace in our tests, so rebuilds after edits finish sooner. The sound is unchanged.',
-  'The Manual has a new section, Performance on slower CPUs, on avoiding crackle with large scenes.',
+  'New CPU Mode in Settings \u2192 Tail: Eco 1 and Eco 2 drop the weakest early reflections for slower computers. Full is the default; in our tests Eco 1 used about 15\u201320% less CPU.',
+  'Full mode got lighter too: cheaper early reflections and lighter audio blocks on room changes and Motion tail hand-overs, with identical output on our regression scenes.',
+  'Motion now treats touching door segments, such as two leaves or a transom, as one opening.',
+  'Fixed: a project or preset state restored while the host was not processing audio could lose the saved source and listener positions to room defaults.',
 ];
 
 export const TIPS = [

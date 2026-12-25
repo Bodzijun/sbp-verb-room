@@ -239,6 +239,21 @@ jobs:
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
           "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -V -R '^r070_d6_ambix_rotation$'
 
+      # 0.8 suites outside the sets above. They stay informational: r080_eco_core compares hashes recorded with MSVC on
+      # every compiler, so it can differ on GCC or Clang (the log prints both values), and r080_motion_handover_hash
+      # checks its reference hashes only with MSVC (elsewhere it checks determinism and audio-thread allocations).
+      # r080_idle_restore* need the Windows web editor and are not registered here.
+      - name: Build the 0.8 CPU Mode and hand-over hash tests
+        continue-on-error: true
+        run: cmake --build build --target eco_core_test motion_handover_hash_test --parallel 2
+
+      - name: 0.8 CPU Mode, state-restore and hand-over suites (informational)
+        continue-on-error: true
+        run: |
+          runner=()
+          if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
+          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^r080_(eco_core|eco_plumbing|defaults_message_thread|motion_handover_hash)$'
+
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v7

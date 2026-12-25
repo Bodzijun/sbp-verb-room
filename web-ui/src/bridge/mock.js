@@ -227,7 +227,7 @@ export async function createMockBridge(options = {}) {
   let mockUpdate = null;
   let slotA = null, slotB = null, activeSlot = 'A';
   function buildMockUpdateEvent(override) {
-    const currentVersion = String(state?.capabilities?.pluginVersion || '0.7.5');
+    const currentVersion = String(state?.capabilities?.pluginVersion || '0.8.0');
     if (!override) {
       return {
         event: 'status.update',

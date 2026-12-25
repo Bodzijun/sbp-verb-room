@@ -36,7 +36,7 @@ test('C3b schemas validate snapshot.scene-states, contract 1.6 commands/events a
   const snapMsg = fixture.messages.find(m => m.kind === 'snapshot');
   const snap = snapMsg.payload;
   assert.equal(snap.capabilities.contractMinor, 6);
-  assert.equal(snap.capabilities.pluginVersion, '0.7.5');
+  assert.equal(snap.capabilities.pluginVersion, '0.8.0');
   assert.equal(snap.capabilities.features['scene.states'].available, true);
   assert.equal(snap.capabilities.features['scene.states'].status, 'preview');
   assert.deepEqual(snap.capabilities.features['scene.states'].limits, {
