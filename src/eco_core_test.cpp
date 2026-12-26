@@ -13,6 +13,14 @@
 #include <sstream>
 #include <stdexcept>
 
+// R081-F1: the reference hashes were recorded with MSVC (x64 Release). Another compiler (GCC, Clang, clang-cl) may
+// round differently, so only MSVC compares them; every other check runs on every compiler.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define VERB_ECO_REFERENCE_HASHES 1
+#else
+#define VERB_ECO_REFERENCE_HASHES 0
+#endif
+
 namespace {
 thread_local bool countAudioAllocations = false;
 thread_local unsigned audioAllocations = 0;
@@ -289,14 +297,21 @@ int main(int argc, char** argv) try {
                         (unsigned long long)a.hash, (unsigned long long)expectedHash, a.taps, a.energy, delta, relL2, corr);
             if (a.hash != b.hash || a.taps != b.taps || a.energy != b.energy)
                 throw std::runtime_error("Non-deterministic IR");
-            if (a.hash != expectedHash || a.taps != pr.expectedTaps)
-                throw std::runtime_error("CI reference hash or tap count mismatch");
+            if (a.taps != pr.expectedTaps)
+                throw std::runtime_error("CI reference tap count mismatch");
+#if VERB_ECO_REFERENCE_HASHES
+            if (a.hash != expectedHash)
+                throw std::runtime_error("CI reference hash mismatch");
+#else
+            std::printf("profile=%s reference hash not compared: recorded with MSVC, this build uses another compiler\n", pr.name);
+#endif
             if (std::abs(delta) >= 0.5)
                 throw std::runtime_error("Energy difference reaches 0.5 dB");
             varyingBlocks(cfg);
             if (cfg.ecoMode) switchProfile(cfg);
         }
-        std::printf("ALL r080_eco_core CI checks passed (off_vs_disabled_ulp=%u)\n", offUlp);
+        std::printf("ALL r080_eco_core CI checks passed (off_vs_disabled_ulp=%u, reference_hashes=%s)\n", offUlp,
+                    VERB_ECO_REFERENCE_HASHES ? "compared" : "skipped (not MSVC)");
         return 0;
     }
 

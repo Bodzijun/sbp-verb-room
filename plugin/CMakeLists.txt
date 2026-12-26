@@ -118,6 +118,9 @@ set_tests_properties(source_stems PROPERTIES
 add_test(NAME stem_buses COMMAND VerbPluginTest)
 set_tests_properties(stem_buses PROPERTIES
     ENVIRONMENT "VERB_ONLY_ST_S4=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 900)
+add_test(NAME r081_engine_lock COMMAND VerbPluginTest)
+set_tests_properties(r081_engine_lock PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R081_F1=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
 add_test(NAME dry_fold_down COMMAND VerbPluginTest)
 set_tests_properties(dry_fold_down PROPERTIES
     ENVIRONMENT "VERB_ONLY_ST_S5=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)

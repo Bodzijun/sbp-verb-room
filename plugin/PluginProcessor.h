@@ -612,7 +612,24 @@ private:
     std::atomic<int> webLastBlockSize{256};
     std::atomic<uint64_t> webGeometrySerial{0};
     std::unique_ptr<Bundle> bundle;
+    // engineLock: the audio thread holds it for the whole callback. Since R081-F1 only the scene worker contends
+    // with it (a Bundle publish and a stem routing commit), and processBlock waits a bounded share of the block.
     mutable juce::SpinLock engineLock;
+    // R081-F1: what control threads read of the published Bundle, without engineLock. Built off the lock and
+    // exchanged by the scene worker inside the same engineLock section that swaps the Bundle, so a reader that sees
+    // a new loadSerial also sees its engine. The audio thread never touches it (no reference count traffic there).
+    struct LiveBundleView {
+        std::shared_ptr<verb::Engine> engine;
+        std::vector<verbp::SourceCfg> cfg;
+    };
+    std::shared_ptr<const LiveBundleView> liveView; // std::atomic_load / std::atomic_exchange only
+    // R081-F1 diagnostics (relaxed; written by the audio thread only when its first try-lock fails).
+    std::atomic<uint64_t> audioLockWaits{0}, audioLockMisses{0};
+    std::atomic<uint32_t> audioLockLongestWaitUs{0};
+    // Longest scene-worker engineLock section (us): [0] Bundle publish, [1] stem routing commit. Worker thread only.
+    std::array<std::atomic<uint32_t>, 2> workerLockLongestHoldUs{};
+    std::shared_ptr<const LiveBundleView> makeLiveView(const Bundle&) const;
+    std::shared_ptr<verb::Engine> liveEngine() const;
     juce::CriticalSection reqLock;
     Request req;
     bool hasReq = false;
@@ -693,6 +710,7 @@ private:
     friend struct P1Access;
     friend struct E9bAccess;
     friend struct R080F7Access;
+    friend struct R081F1Access;
     // R080-F7: EngineConfig::motionGraphBank for the plugin tests only (R080F7Access). Not a parameter, not saved, no UI.
     std::atomic<bool> motionGraphBankForTest{false};
     mutable juce::CriticalSection pathLock;

@@ -168,6 +168,7 @@ static juce::File repoFile(const juce::String& relative) {
 #include "C1Test.h"
 #include "SourceStemsTest.h"
 #include "StemBusesTest.h"
+#include "EngineLockTest.h"
 #include "DryFoldDownTest.h"
 #include "E23Test.h"
 #include "E21Test.h"
@@ -682,6 +683,7 @@ int main() {
     static const EnvSuite suites[] = {
         {"VERB_ONLY_ST_S1", testSourceStems},
         {"VERB_ONLY_ST_S4", testStemBuses},
+        {"VERB_ONLY_R081_F1", r081f1test::run},
         {"VERB_ONLY_ST_S6B_METERS", +[]() {
             stembustest::testStemPeaks(2);
             stembustest::testStemPeaks(4);

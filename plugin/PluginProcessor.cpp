@@ -10,6 +10,11 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#elif defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#endif
 
 #include "EditorSession.h"
 #include "InputOrder.h"
@@ -630,6 +635,76 @@ void VerbProcessor::emitRouteMidi(const verbp::ModRouteSet& set, const float* ra
     midiGen->process(in.data(), count, periodStart, len, sampleRate, [&](const verbp::ModMidiEvent& ev) noexcept { addMidiEvent(midi, ev); });
 }
 
+namespace {
+inline void cpuRelax() noexcept {
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+    _mm_pause();
+#elif defined(_M_ARM64)
+    __yield();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+// R081-F1: engineLock for the audio callback. The first attempt is the former try-lock, so an uncontended block
+// renders exactly as before. Only the scene worker can hold the lock now (a Bundle publish or a stem routing
+// commit: pointer swaps and copies into storage allocated before the lock), so instead of dropping the block the
+// audio thread spins for at most `budget` (no system call, no allocation, no yield). If the worker is preempted
+// inside its section for longer, the block is still cleared as before: bounded, never an unbounded wait.
+struct AudioEngineLock {
+    juce::SpinLock& lock;
+    bool locked;
+    AudioEngineLock(juce::SpinLock& l, std::chrono::steady_clock::duration budget, std::atomic<uint64_t>& waits,
+                    std::atomic<uint64_t>& misses, std::atomic<uint32_t>& longestUs) noexcept : lock(l), locked(l.tryEnter()) {
+        if (locked) return;
+        const auto start = std::chrono::steady_clock::now();
+        const auto deadline = start + budget;
+        for (unsigned spin = 1; !(locked = lock.tryEnter()); ++spin) {
+            cpuRelax();
+            if ((spin & 15u) == 0 && std::chrono::steady_clock::now() >= deadline) break;
+        }
+        waits.fetch_add(1, std::memory_order_relaxed);
+        if (!locked) misses.fetch_add(1, std::memory_order_relaxed);
+        const auto us = (uint32_t)std::min<int64_t>(std::numeric_limits<uint32_t>::max(),
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+        if (us > longestUs.load(std::memory_order_relaxed)) longestUs.store(us, std::memory_order_relaxed);
+    }
+    ~AudioEngineLock() { if (locked) lock.exit(); }
+    AudioEngineLock(const AudioEngineLock&) = delete;
+    AudioEngineLock& operator=(const AudioEngineLock&) = delete;
+};
+
+// Scene worker: records how long one engineLock section lasted (destroyed before the lock it measures).
+struct WorkerLockHoldTimer {
+    std::atomic<uint32_t>& longestUs;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~WorkerLockHoldTimer() {
+        const auto us = (uint32_t)std::min<int64_t>(std::numeric_limits<uint32_t>::max(),
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+        if (us > longestUs.load(std::memory_order_relaxed)) longestUs.store(us, std::memory_order_relaxed);
+    }
+};
+
+std::chrono::steady_clock::duration audioLockBudget(int samples, double sampleRate) noexcept {
+    // A quarter of the block, between 50 us and 1 ms: the rest of the block stays available for rendering it.
+    const double blockSec = sampleRate > 0.0 ? (double)std::max(1, samples) / sampleRate : 0.0;
+    const double seconds = std::clamp(0.25 * blockSec, 50e-6, 1e-3);
+    return std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(seconds));
+}
+} // namespace
+
+std::shared_ptr<const VerbProcessor::LiveBundleView> VerbProcessor::makeLiveView(const Bundle& b) const {
+    auto view = std::make_shared<LiveBundleView>();
+    view->engine = b.engine;
+    view->cfg = b.cfg;
+    return view;
+}
+
+std::shared_ptr<verb::Engine> VerbProcessor::liveEngine() const {
+    const auto view = std::atomic_load(&liveView);
+    return view ? view->engine : nullptr;
+}
+
 void VerbProcessor::processBlockBypassed(juce::AudioBuffer<float>& buf, juce::MidiBuffer& midi) {
     // Bypass connects the two main buses. Packed aux inputs must not leak into Room or the stems.
     for (int ch = std::min(getMainBusNumOutputChannels(), getMainBusNumInputChannels());
@@ -701,8 +776,8 @@ void VerbProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer
             while (previous < peak && !target.compare_exchange_weak(previous, peak, std::memory_order_relaxed)) {}
         }
     }
-    juce::SpinLock::ScopedTryLockType lk(engineLock);
-    if (!lk.isLocked() || !bundle) {
+    const AudioEngineLock lk(engineLock, audioLockBudget(n, hostSr), audioLockWaits, audioLockMisses, audioLockLongestWaitUs);
+    if (!lk.locked || !bundle) {
         for (int ch = 0; ch < getTotalNumOutputChannels(); ++ch) buf.clear(ch, 0, n);
         return;
     }
@@ -2219,7 +2294,7 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
     st.removeChild(st.getChildWithName("RecordedPass"),nullptr);
     {
         std::shared_ptr<verb::Engine> eng;
-        { juce::SpinLock::ScopedLockType el(engineLock); if (bundle) eng = bundle->engine; }
+        eng = liveEngine();
         verb::Engine::RecordedPassData rp;
         bool useEngine = false;
         { juce::ScopedLock l(dispLock); useEngine = !roomLoadPendingLocked() && eng != nullptr; if (!useEngine) rp = savedRecordedPass; }
@@ -2238,7 +2313,7 @@ void VerbProcessor::getStateInformation(juce::MemoryBlock& dest) {
     st.removeChild(st.getChildWithName("BakeCache"), nullptr);
     {
         std::shared_ptr<verb::Engine> eng;
-        { juce::SpinLock::ScopedLockType el(engineLock); if (bundle) eng = bundle->engine; }
+        eng = liveEngine();
         std::vector<verb::BakedTable> tables;
         bool pending = false;
         { juce::ScopedLock l(dispLock); pending = roomLoadPendingLocked(); if (pending) tables = savedBakeTables; }
@@ -2675,7 +2750,7 @@ void VerbProcessor::queueScene(const juce::String& text, const juce::String& nam
 
 void VerbProcessor::rebuild() {
     std::shared_ptr<verb::Engine> eng;
-    { juce::SpinLock::ScopedLockType el(engineLock); if (bundle) eng = bundle->engine; }
+    eng = liveEngine();
     juce::String t, n;
     uint64_t edits;
     {
@@ -2707,11 +2782,11 @@ void VerbProcessor::requestStemRoutingUpdate() {
     bool canFast = false;
     const int mainOut = std::max(1, getMainBusNumOutputChannels());
     if (!hasPending && !roomPending && builtForHostCh.load() == mainOut && builtSr.load() > 0.0) {
-        juce::SpinLock::ScopedLockType el(engineLock);
-        if (bundle && bundle->engine && bundle->cfg.size() == cfgSnap.size()) {
+        const auto view = std::atomic_load(&liveView); // R081-F1: no engineLock on the message thread
+        if (view && view->engine && view->cfg.size() == cfgSnap.size()) {
             canFast = true;
             for (size_t i = 0; i < cfgSnap.size(); ++i) {
-                const auto& a = bundle->cfg[i];
+                const auto& a = view->cfg[i];
                 const auto& b = cfgSnap[i];
                 if (a.format != b.format || a.channels != b.channels || a.sum != b.sum || a.firstIn != b.firstIn) {
                     canFast = false;
@@ -3388,20 +3463,24 @@ void VerbProcessor::setMotionTailEnabled(bool enabled) {
 }
 
 std::shared_ptr<const verb::TailDiagnostics> VerbProcessor::getTailDiagnostics() const {
-    juce::SpinLock::ScopedLockType lock(engineLock);
-    return bundle ? bundle->engine->tailDiagnostics() : nullptr;
+    const auto engine = liveEngine();
+    return engine ? engine->tailDiagnostics() : nullptr;
 }
 
 bool VerbProcessor::isTailCurrent() const {
-    juce::SpinLock::ScopedLockType lock(engineLock);
-    return state.load()==2 && !geomDirty.load() && !qualityDirty.load() && geometryEpoch.load()==appliedGeometryEpoch.load()
-        && engineAbsorption.load()==absorptionParam->load() && engineSize.load()==sizeParam->load() && bundle && bundle->engine->tailIsCurrent();
+    if (!(state.load()==2 && !geomDirty.load() && !qualityDirty.load() && geometryEpoch.load()==appliedGeometryEpoch.load()
+          && engineAbsorption.load()==absorptionParam->load() && engineSize.load()==sizeParam->load()))
+        return false;
+    // R081-F1: Engine::tailIsCurrent takes irSnapshotMx. Under engineLock that was the reverse of the routing
+    // commit's order (irSnapshotMx -> engineLock); the counted reference needs neither.
+    const auto engine = liveEngine();
+    return engine && engine->tailIsCurrent();
 }
 
 verb::Scene VerbProcessor::targetScene() const {
     auto s = getDisplayScene(); // original, unscaled material data
     std::shared_ptr<const verb::Scene> modeled;
-    {juce::SpinLock::ScopedLockType lock(engineLock);if(bundle)modeled=bundle->engine->sceneSnapshot();}
+    if(const auto engine=liveEngine())modeled=engine->sceneSnapshot();
     // Reproduce the engine's ORIGINAL seeded placement anchors before substituting live
     // excitation. Moving a source must not regenerate a different set of furniture for
     // the assistant. Reconstruct unscaled roughened materials to avoid undoing a clamp.
@@ -3544,7 +3623,7 @@ bool VerbProcessor::startPathBake(int object) {
         if(path.enabled&&path.points.size()>=2&&((path.closed&&path.endless)||(creativeNow&&path.wander.enabled)))return false;
         if(!path.enabled||path.points.size()<2){
             verb::Engine::RecordedPassStats pass;
-            {juce::SpinLock::ScopedLockType el(engineLock);if(bundle&&bundle->engine)pass=bundle->engine->recordedPassStats();}
+            if(const auto engine=liveEngine())pass=engine->recordedPassStats();
             if(!((pass.state==3||pass.state==4)&&pass.samples>=2))return false;
         }
     }else{
@@ -3560,7 +3639,7 @@ bool VerbProcessor::startPathBake(int object) {
         }
         if(anyBypassed&&!anyNonBypassed){
             verb::Engine::RecordedPassStats pass;
-            {juce::SpinLock::ScopedLockType el(engineLock);if(bundle&&bundle->engine)pass=bundle->engine->recordedPassStats();}
+            if(const auto engine=liveEngine())pass=engine->recordedPassStats();
             if(!((pass.state==3||pass.state==4)&&pass.samples>=2))return false;
         }
     }
@@ -3581,7 +3660,7 @@ void VerbProcessor::clearPathBake(){
 void VerbProcessor::recordPathPass(bool stop) {
     if (!stop && sceneStatesPauseBake()) return;
     std::shared_ptr<verb::Engine> engine;
-    { juce::SpinLock::ScopedLockType lock(engineLock); if (bundle) engine = bundle->engine; }
+    engine = liveEngine();
     if (engine) {
         if (stop) engine->stopRecordedPass();
         else engine->armRecordedPass();
@@ -3590,7 +3669,7 @@ void VerbProcessor::recordPathPass(bool stop) {
 }
 void VerbProcessor::clearPathRecording() {
     std::shared_ptr<verb::Engine> engine;
-    { juce::SpinLock::ScopedLockType lock(engineLock); if (bundle) engine = bundle->engine; }
+    engine = liveEngine();
     if (engine) engine->clearRecordedPass();
     {
         juce::ScopedLock lock(dispLock);
@@ -4277,6 +4356,7 @@ void VerbProcessor::run() {
                             std::vector<verbp::SourceCfg> nextCfg = cfg;
                             bundle->engine->commitGroupRouting(upd, [&](const std::function<void()>& applyEngine) {
                                 juce::SpinLock::ScopedLockType el(engineLock);
+                                const WorkerLockHoldTimer held{workerLockLongestHoldUs[1]};
                                 applyEngine();
                                 bundle->groupBus = newGroupBus;
                                 bundle->sourceGroup.swap(newSourceGroup);
@@ -4285,6 +4365,8 @@ void VerbProcessor::run() {
                                 bundle->cfg.swap(nextCfg);
                                 ++stemRoutingRevision;
                             });
+                            // R081-F1: readers see the committed source configuration (allocates, so after the lock).
+                            std::atomic_store(&liveView, makeLiveView(*bundle));
                         }
                     }
                     bool moreWork = stemRoutingDirty.load(std::memory_order_acquire);
@@ -4568,6 +4650,7 @@ void VerbProcessor::run() {
                 juce::ScopedLock wl(wallMailLock);
                 wallMailbox->stage(*preparedBounds.walls);
                 juce::SpinLock::ScopedLockType l(engineLock);
+                const WorkerLockHoldTimer held{workerLockLongestHoldUs[0]};
                 if (reqSerial.load() != myRequest) continue;
                 appliedMotionTailRequest = motionTailRequest.load();
                 nb->engine->setMotionTail(bool(appliedMotionTailRequest & 1));
@@ -4595,6 +4678,13 @@ void VerbProcessor::run() {
                 }
                 ++loadSerial;
             }
+            {
+                // R081-F1: publish the new engine to control-thread readers right after the swap, before the load is
+                // reported ready. Built and exchanged outside engineLock (allocation; the shared_ptr atomics use their
+                // own internal lock). The retired view only drops a reference: `nb` still owns the old engine.
+                auto retired = std::atomic_exchange(&liveView, makeLiveView(*bundle));
+                retired.reset();
+            }
             wake.signal();
             publishWebDiagnostics();
             // P4: install the tables saved with this state AFTER the scene/paths are applied. The engine
@@ -4613,7 +4703,7 @@ void VerbProcessor::run() {
                 }
                 if (!tables.empty()) {
                     std::shared_ptr<verb::Engine> eng;
-                    { juce::SpinLock::ScopedLockType el(engineLock); if (bundle) eng = bundle->engine; }
+                    eng = liveEngine();
                     if (eng && eng->installBakedTables(tables)) publishWebDiagnostics();  // status reflects the restore before ready
                 }
             }
@@ -4674,14 +4764,14 @@ verb::Scene VerbProcessor::getDisplayScene(double* home) const {
     return display;
 }
 
-std::shared_ptr<verb::BakePool> VerbProcessor::getAnalysisPool() const { juce::SpinLock::ScopedLockType lock(engineLock); return bundle ? bundle->engine->analysisPool() : nullptr; }
+std::shared_ptr<verb::BakePool> VerbProcessor::getAnalysisPool() const { const auto engine = liveEngine(); return engine ? engine->analysisPool() : nullptr; }
 verb::Scene VerbProcessor::getEnergyScene(int source, bool webSnapshot) const {
     verb::Scene sc;
     std::vector<verbp::SourceCfg> cfg;
     { juce::ScopedLock l(dispLock); sc = display; cfg = srcCfg; }
     std::shared_ptr<const verb::Scene> modeled;
     if (webSnapshot) modeled = std::atomic_load(&webModeledScene);
-    else { juce::SpinLock::ScopedLockType lock(engineLock); if (bundle) modeled = bundle->engine->sceneSnapshot(); }
+    else if (const auto engine = liveEngine()) modeled = engine->sceneSnapshot();
     if (modeled) {
         sc = *modeled; // copy after releasing the processor's short pointer lock
         sc.clutter.count = 0; sc.roughness = 0; // already present in modeled geometry
@@ -4762,7 +4852,7 @@ verb::Scene VerbProcessor::getEnergyScene(int source, bool webSnapshot) const {
 
 bool VerbProcessor::autoMakeupDb(float& value) const {
     std::shared_ptr<const verb::AutoLevelEnergy> energy;
-    { juce::SpinLock::ScopedLockType lock(engineLock); if(bundle) { if(bundle->engine->autoLevelMoving())return false; energy=bundle->engine->autoLevelEnergy(); } }
+    if(const auto engine=liveEngine()) { if(engine->autoLevelMoving())return false; energy=engine->autoLevelEnergy(); }
     if(!energy) return false;
     const auto cfg=getSources(); const auto points=verbp::buildPoints(cfg);
     if(energy->points.size()!=points.size()) return false;
@@ -5079,8 +5169,7 @@ void VerbProcessor::runExport(juce::File dir, verbp::ExportIrOptions opts) {
         // Rendering a static engine from one source used to change both the shared
         // tail and the listener's orientation, and started before level ramps settled.
         juce::MemoryBlock snapshot;getStateInformation(snapshot);
-        std::shared_ptr<verb::Engine> liveEngine;
-        {juce::SpinLock::ScopedLockType lock(engineLock);if(bundle)liveEngine=bundle->engine;}
+        std::shared_ptr<verb::Engine> liveEngine = this->liveEngine();
         if(!liveEngine)throw std::runtime_error("room is not ready");
         VerbProcessor offline;
         offline.offlineRender=true;
@@ -5309,7 +5398,7 @@ bool VerbProcessor::setMovementPath(int object,const verbp::MovementPath& path) 
     if (bypassChanged) {
         if (nowBypassed) {
             std::shared_ptr<verb::Engine> eng;
-            { juce::SpinLock::ScopedLockType el(engineLock); if (bundle) eng = bundle->engine; }
+            eng = liveEngine();
             if (eng) {
                 const auto snap = eng->bakedTablesSnapshot();
                 if (!snap.empty()) {
