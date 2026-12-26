@@ -156,10 +156,30 @@ void houseMotion(const Scene& house) {
         "#@verbroom-editor-v2 stateSet 1 1 group \"Side\" open\n");
     auto unsupported = parseScene(multiple, "House with two independent holes");
     unsupported.length = .2;
-    Engine fallback(unsupported, setup(true, false, 4000));
+    auto fallbackConfig = setup(true, false, 4000);
+    fallbackConfig.motionGraphBank = false; // 0.8.0: no pose graph
+    Engine fallback(unsupported, fallbackConfig);
     drainMotion(fallback);
     const auto status = fallback.stateTailStatus();
     check(status.phase == StateTailPhase::Unavailable && status.motionAnchorCount == 1 && status.motionAnchorsLimited &&
           std::string_view(status.reasonCode) == "motion-door-topology-single-anchor",
-          "An unsupported opening topology reports the one-photo fallback");
+          "Without the pose graph two openings report the one-photo fallback");
+
+    // 0.8.1: the pose graph (on by default) follows the listener through both openings of the house.
+    Engine walking(unsupported, setup(true, false, 4000));
+    drainMotion(walking);
+    Audio silence(walking, hostBlock);
+    for (int i = 0; i < 64; ++i) {
+        const auto info = walking.motionGraphBankInfo();
+        if (!info.planned || info.built || info.limited) break;
+        walking.runWorkerStep();
+        silence.tick(walking, 8);
+    }
+    const auto info = walking.motionGraphBankInfo();
+    const auto graph = walking.stateTailStatus();
+    std::printf("house two holes graph built=%d nodes=%d phase=%d anchors=%d reason=%s\n", info.built, info.nodes,
+                (int)graph.phase, graph.motionAnchorCount, graph.reasonCode);
+    check(info.built && graph.phase == StateTailPhase::Ready && graph.motionAnchorCount == info.nodes && info.nodes > 1 &&
+          !graph.motionAnchorsLimited && std::string_view(graph.reasonCode).empty(),
+          "With the pose graph two openings of the house are followed (Ready, one anchor per node)");
 }

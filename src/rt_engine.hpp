@@ -72,10 +72,10 @@ struct EngineConfig {
     double ecoPruneEps = 0.01;        // E1: discarded early reflection energy share epsilon
     int ecoKeepFirstN = 8;            // E1: earliest reflections protected per link
     double ecoLinearDelayMs = 12.0;   // E3: delay threshold T (ms) above which early reflections use linear interp
-    // R080-F5, internal/test only (not a parameter, preset field or UI control): build the Motion pose-graph bank
-    // (node x key photos) for scenes with two or more switching openings. Off: no graph is built and every scene
-    // behaves, allocates and reports exactly as before. Nothing on the audio thread reads the bank yet (R080-F6).
-    bool motionGraphBank = false;
+    // R080-F5..F8, on by default since 0.8.1 (not a parameter, preset field or UI control): build and play the
+    // Motion pose-graph bank (node x key photos) for scenes with two or more switching openings. One opening or
+    // none: bit-exact with the switch off. Off (tests only): the 0.8.0 single-anchor fallback of such scenes.
+    bool motionGraphBank = true;
     static constexpr int maxGroups = 4;
     int groups = 1;
     std::vector<int> sourceGroups; // empty = all in group 0; otherwise one group index per source

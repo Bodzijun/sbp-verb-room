@@ -711,8 +711,9 @@ private:
     friend struct E9bAccess;
     friend struct R080F7Access;
     friend struct R081F1Access;
-    // R080-F7: EngineConfig::motionGraphBank for the plugin tests only (R080F7Access). Not a parameter, not saved, no UI.
-    std::atomic<bool> motionGraphBankForTest{false};
+    // EngineConfig::motionGraphBank (on since 0.8.1). The plugin tests may switch it off (R080F7Access) for the
+    // 0.8.0 single-anchor reference. Not a parameter, not saved, no UI.
+    std::atomic<bool> motionGraphBankForTest{true};
     mutable juce::CriticalSection pathLock;
     std::array<verbp::MovementPath, verbp::kMaxSources+1> movementPaths;
     std::array<verbp::PathMailbox, verbp::kMaxSources+1> pathMailboxes;

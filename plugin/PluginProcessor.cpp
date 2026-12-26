@@ -4524,7 +4524,7 @@ void VerbProcessor::run() {
             ec.motionCallbackFrames = maxBlock;
             ec.tailThread = !offlineRender.load();
             ec.motionTail = motionTailEnabled();
-            ec.motionGraphBank = motionGraphBankForTest.load();  // R080-F7: test access only; false in every host
+            ec.motionGraphBank = motionGraphBankForTest.load();  // on in every host since 0.8.1; tests may switch it off
             const auto constructionEcoMode = getEcoMode();
             fillEcoEngineConfig(constructionEcoMode, ec);
             ec.sharedTail = points.size() > 4;  // many sources: one late-field convolver per output channel
