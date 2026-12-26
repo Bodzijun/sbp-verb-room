@@ -47,6 +47,10 @@ struct SceneStatesStatus {
     double extraMemoryMB = 0.0;
     std::string reasonCode;  // optional machine reason code, such as "state-memory-budget"
     std::optional<int> selectedKey;  // authored key index currently sounding, or nullopt when absent/not ready
+    // R081-F2: while the Motion pose graph is still being built the engine is Ready with node 0 only; the bridge then
+    // reports phase Preparing, reasonCode "motion-graph-building" and the progress (0 = no graph being built).
+    int motionGraphNodes = 0;
+    int motionGraphNodesReady = 0;
     std::array<float, 4> values{0.f, 0.f, 0.f, 0.f};     // raw host parameters st1..st4
     std::array<float, 4> effective{0.f, 0.f, 0.f, 0.f};  // modulated effective st1..st4
 };

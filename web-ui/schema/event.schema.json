@@ -1709,6 +1709,18 @@
           "type": "string",
           "pattern": "^[a-z0-9-]+$"
         },
+        "motionGraphNodes": {
+          "description": "R081-F2 (optional): present only while the Motion pose graph is being built (phase preparing, reasonCode motion-graph-building); the nodes of the planned graph. Until it is built Motion plays node 0 (the room pose).",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 8
+        },
+        "motionGraphNodesReady": {
+          "description": "R081-F2 (optional): with motionGraphNodes, the graph nodes traced so far; node 0 (the base set) counts as traced.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
         "selectedKey": {
           "description": "Contract 1.6: authored index of the state key currently sounding in the engine, or null when no states are active or ready.",
           "anyOf": [

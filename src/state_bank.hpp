@@ -71,6 +71,13 @@ struct StateTailStatus {
     int motionAnchorCount = 0; // 1 for the ordinary Motion photo, >1 for spatial interpolation
     bool motionAnchorsLimited = false;
     double motionAnchorMemoryMB = 0.; // extra photos of the active generation
+    // R081-F2: the pose-graph bank of the active Motion generation is planned and still being built; until it is
+    // complete the generation plays node 0, as without the bank. 0 when no bank is being built (none planned, built,
+    // limited or failed); else the nodes of the plan and those traced so far (node 0, the base set, counts as traced).
+    // Display only: the phase does not depend on it, so the offline render, Freeze, the saved state and the IR export
+    // behave as before.
+    int motionGraphNodes = 0;
+    int motionGraphNodesReady = 0;
     struct Key {
         int index = 0;
         double position = 0.;

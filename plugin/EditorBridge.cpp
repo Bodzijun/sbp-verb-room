@@ -168,6 +168,14 @@ verbp::SceneStatesStatus EditorBridge::liveSceneStatesStatus() const {
     }
     if (tail.tailFixedInMotion) waiting = KeyState::Unavailable;
     status.reasonCode = tail.reasonCode;
+    // R081-F2: Ready with node 0 only while the pose graph is still being built: shown as Preparing with the graph
+    // progress. Only the panel status changes; the engine phase (offline render, Freeze, state, IR export) does not.
+    if (tail.phase == verb::StateTailPhase::Ready && tail.motionGraphNodes >= 2) {
+        status.phase = Phase::Preparing;
+        status.reasonCode = "motion-graph-building";
+        status.motionGraphNodes = tail.motionGraphNodes;
+        status.motionGraphNodesReady = std::clamp(tail.motionGraphNodesReady, 1, tail.motionGraphNodes);
+    }
     status.extraMemoryMB = tail.extraMemoryMB;
     status.motionTailFixed = tail.tailFixedInMotion;
     status.bakePaused = tail.bakePaused;
@@ -197,6 +205,10 @@ juce::var EditorBridge::sceneStatesStatusJson() const {
     });
     if (!st.reasonCode.empty())
         out.getDynamicObject()->setProperty("reasonCode", juce::String(st.reasonCode));
+    if (st.motionGraphNodes >= 2) {
+        out.getDynamicObject()->setProperty("motionGraphNodes", st.motionGraphNodes);
+        out.getDynamicObject()->setProperty("motionGraphNodesReady", std::clamp(st.motionGraphNodesReady, 0, st.motionGraphNodes));
+    }
     out.getDynamicObject()->setProperty("selectedKey",
         st.selectedKey && *st.selectedKey >= 0 ? juce::var(*st.selectedKey) : juce::var());
     juce::Array<juce::var> vArr, eArr;

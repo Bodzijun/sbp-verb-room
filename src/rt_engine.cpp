@@ -2593,11 +2593,14 @@ struct Engine::Impl {
     void publishStateStatus(const World& world, StateTailPhase phase, const char* reason,
                             unsigned ready, size_t bytes, bool poseUpdate = false,
                             int motionAnchorCount = 0, bool motionAnchorsLimited = false,
-                            const MotionStateSet* motionSet = nullptr, size_t motionBase = 0) {
+                            const MotionStateSet* motionSet = nullptr, size_t motionBase = 0,
+                            int motionGraphNodes = 0, int motionGraphNodesReady = 0) {
         constexpr double mib = 1024. * 1024.;
         StateTailStatus status;
         status.phase = phase;
         status.reasonCode = reason;
+        status.motionGraphNodes = motionGraphNodes;
+        status.motionGraphNodesReady = motionGraphNodesReady;
         status.extraMemoryMB = (double)bytes / mib;
         status.motionAnchorCount = motionAnchorCount;
         status.motionAnchorsLimited = motionAnchorsLimited;
@@ -2719,10 +2722,21 @@ struct Engine::Impl {
             : phase == StateTailPhase::Stale ? "state-rebuilding" : phase == StateTailPhase::Ready && boundedPhoto ? profileReason : "";
         const int anchors = !havePhoto ? 0 : set && set->anchors ? set->anchors->layout.poseCount
             : set && set->graph ? set->graph->graph.nodeCount : 1;
+        // R081-F2: a planned graph bank that is neither complete nor limited is still being built (one node per worker
+        // step, motionGraphStep). Worker thread, as motionGraphStaging. The phase is not changed by it.
+        int graphNodes = 0, graphNodesReady = 0;
+        if (set && havePhoto && set->graphPlan && !set->graph && !set->graphLimited) {
+            const auto& staging = motionGraphStaging;
+            const bool staged = staging.set == set && staging.bank;
+            graphNodes = staged ? staging.bank->graph.nodeCount : set->graphPlan->graph.nodeCount;
+            graphNodesReady = staged ? std::clamp(staging.node, 1, graphNodes) : 1;
+            if (graphNodes < 2) graphNodes = graphNodesReady = 0;
+        }
         publishStateStatus(world, phase, reason, ready,
                            motionStateBytes() + (stateBankOwner ? stateBankBytes(*stateBankOwner) : 0u),
                            true, anchors, anchorLimited || topologyLimited, havePhoto ? set : nullptr,
-                           havePhoto && set && set->alternate ? motionBaseBytes(motionPhotos[active]) : 0u);
+                           havePhoto && set && set->alternate ? motionBaseBytes(motionPhotos[active]) : 0u,
+                           graphNodes, graphNodesReady);
     }
 
     void updatePreparedStateBank(StateBank& bank, unsigned ready, unsigned all) {

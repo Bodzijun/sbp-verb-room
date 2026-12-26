@@ -154,6 +154,7 @@ export function hasBakedTable(state, telemetry) {
 const REASON_MESSAGES = {
   'engine-not-connected': 'State bank not connected (preview).',
   'state-rebuilding': 'Updating state tails…',
+  'motion-graph-building': 'Building the Motion pose graph…',
   'state-memory-budget': 'State memory limit (256 MB) reached.',
   'state-build-failed': 'Could not update one or more state tails.',
   'state-motion-fixed': 'Motion active: tail stays on Key 0.',
@@ -180,6 +181,7 @@ const REASON_MESSAGES = {
 const REASON_TITLES = {
   'engine-not-connected': 'Engine state bank is not connected yet (UI preview).',
   'state-rebuilding': 'Updating state tails in the background after a room, quality, or state change.',
+  'motion-graph-building': 'Building the Motion pose graph in the background. Until it is ready, Motion plays the tail of the room pose only.',
   'state-memory-budget': 'State memory budget (256 MB) exceeded; using the nearest ready key.',
   'state-build-failed': 'Failed to build one or more state tails. Check room geometry and materials.',
   'state-motion-fixed': 'Motion keeps the late tail on Key 0 while direct sound, early reflections, and diffraction follow Scene State 1.',
@@ -299,10 +301,25 @@ export function mapSceneStatesStatus(state, telemetry) {
     stale: { label: 'Updating', tone: 'warn', note: 'Updating state tails…', title: 'Updating state tails in the background after a room, quality, or state change.' },
     unavailable: { label: 'Unavailable', tone: 'error', note: 'State tails unavailable.', title: 'One or more state tails are unavailable.' }
   };
+  // R081-F2: the engine plays the room pose only until the Motion pose graph is built; show its progress, not Ready.
+  const graphNodes = Number.isInteger(status?.motionGraphNodes) && status.motionGraphNodes >= 2 ? status.motionGraphNodes : 0;
+  const graphBuilding = phase === 'preparing' && (graphNodes > 0 || reasonCode === 'motion-graph-building');
+  if (graphBuilding) {
+    const done = graphNodes ? Math.max(0, Math.min(graphNodes, Number.isInteger(status.motionGraphNodesReady) ? status.motionGraphNodesReady : 0)) : 0;
+    const progress = graphNodes ? ` (${done}/${graphNodes})` : '';
+    phaseMap.preparing = {
+      label: `Building graph${progress}`,
+      tone: 'warn',
+      note: 'Building the Motion pose graph…',
+      title: graphNodes
+        ? `Building the Motion pose graph in the background: ${done} of ${graphNodes} poses ready. Until it is ready, Motion plays the tail of the room pose only.`
+        : REASON_TITLES['motion-graph-building']
+    };
+  }
   const pm = phaseMap[phase] || phaseMap.unavailable;
   const reasonText = humanizeSceneStatesReason(reasonCode);
   const statusNote = reasonText || pm.note;
-  const statusTitle = humanizeSceneStatesReasonTitle(reasonCode) || pm.title;
+  const statusTitle = graphBuilding ? pm.title : humanizeSceneStatesReasonTitle(reasonCode) || pm.title;
 
   const badges = [];
   if (motionTailFixed) {
