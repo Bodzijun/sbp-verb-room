@@ -362,6 +362,51 @@
         return std::min(maxLength, settledTailLength(world, listener, receivers, cancelled, &poses));
     }
 
+    // R081-F3: the per-source tails of a Motion key photo (separate tails). With a state slot buildTail touches no
+    // shared engine state but the spectrum budget (stateBudgetMx); each source fills its own slot and energy rows. So
+    // two coordinators share the pool: a helper thread builds the odd sources while this worker builds the even ones.
+    // The same code computes every tail, so the values are those of the one-by-one loop. Only with a pool, two or more
+    // sources and a bounded transient memory per lane; otherwise the loop is as before.
+    void buildMotionKeySources(const Scene& scene, MotionPhoto& photo, const std::vector<Transducer>& receivers,
+                               uint64_t serial, const std::function<bool()>& cancelled, StateKeyTail& tail, size_t& spectra) {
+        const auto build = [&](int s, const std::function<bool()>& stop) {
+            buildTail(s, scene, photo.sources[(size_t)s], receivers, 0, serial, stop, false, false, true,
+                      &tail.slots[(size_t)s], &spectra, photo.photoWinEnergy.data() + (size_t)s * R, &photo);
+        };
+        const size_t N = photo.sampleLimit ? std::min(photo.sampleLimit, (size_t)std::ceil(scene.length * sr))
+                                           : (size_t)std::ceil(scene.length * sr);
+        const size_t channels = (size_t)photo.tailChannels(R), FN = nextPow2(N + 2047);
+        const size_t lane = channels * NB * N * sizeof(double) + (size_t)NB * FN * sizeof(cd) +
+                            std::min<size_t>(128u << 20, channels * (NB + 1) * FN * sizeof(cd)) + channels * N * sizeof(float);
+        if (S < 2 || rebuildWidth() < 2 || lane > (256u << 20)) {
+            for (int s = 0; s < S; ++s) build(s, cancelled);
+            return;
+        }
+        ensureRebuildPool(rebuildWidth()); // both lanes find the pool in place (it is never replaced while they run)
+        std::atomic<bool> abort{false};
+        std::atomic<int> first{0}; // the lane that failed first (1 this worker, 2 the helper): its error is rethrown
+        const std::function<bool()> stop = [&] { return abort.load(std::memory_order_relaxed) || cancelled(); };
+        std::exception_ptr helperError;
+        std::thread helper;
+        try {
+            helper = std::thread([&] {
+                BakePool::lowerCurrentThread(false); // as the engine worker
+                try { for (int s = 1; s < S; s += 2) build(s, stop); }
+                catch (...) { helperError = std::current_exception(); int none = 0; first.compare_exchange_strong(none, 2); abort.store(true); }
+            });
+        } catch (...) { // no thread: one lane
+            for (int s = 0; s < S; ++s) build(s, cancelled);
+            return;
+        }
+        std::exception_ptr error;
+        try { for (int s = 0; s < S; s += 2) build(s, stop); }
+        catch (...) { error = std::current_exception(); int none = 0; first.compare_exchange_strong(none, 1); abort.store(true); }
+        helper.join();
+        if (first.load() == 2 && helperError) std::rethrow_exception(helperError);
+        if (error) std::rethrow_exception(error);
+        if (helperError) std::rethrow_exception(helperError);
+    }
+
     std::unique_ptr<MotionStateKey> buildMotionStateKey(const World& base, int index, size_t remaining,
                                                         const std::function<bool()>& cancelled, const MotionPhoto& basePhoto,
                                                         const Vec3* anchor = nullptr) {
@@ -397,10 +442,7 @@
         } else {
             Scene sceneAtPhoto = world.sc;
             sceneAtPhoto.length = photo.length;
-            for (int s = 0; s < S; ++s)
-                buildTail(s, sceneAtPhoto, photo.sources[(size_t)s], receivers, 0, world.serial,
-                          cancelled, false, false, true, &key->tail.slots[(size_t)s], &spectra,
-                          photo.photoWinEnergy.data() + (size_t)s * R, &photo);
+            buildMotionKeySources(sceneAtPhoto, photo, receivers, world.serial, cancelled, key->tail, spectra);
         }
         for (const auto& slot : key->tail.slots)
             key->tail.samples = std::max(key->tail.samples, slot.samples);

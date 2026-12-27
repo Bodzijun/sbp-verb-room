@@ -494,7 +494,7 @@ static TailHist traceTailBinned(const Scene& sc,const Transducer& src,const std:
         }catch(...){failed=true;for(auto&f:jobs)if(f.valid())try{f.get();}catch(...){}throw;}
     }
     if(execution.stats)for(double ms:work)execution.stats->workMs+=ms;
-    if(finalize)finalizeTail(out);return out;
+    if(finalize)finalizeTail(out,true,execution);return out;
 }
 
 TailHist traceTail(const Scene& sc,const Transducer& src,const std::vector<Transducer>& rcv,int order,int rays,int seed,bool finalize,const std::function<bool()>& cancelled,const TailExecution& execution,double minDetectRadius) {
@@ -958,7 +958,39 @@ static void smoothTailTransition(TailHist& out, const std::vector<std::array<std
     }
 }
 
-void finalizeTail(TailHist& out, bool smoothTransition) {
+static void checkTailExecution(const TailExecution& e) {
+    if(e.cancelled&&e.cancelled())throw std::runtime_error("Tail rebuild cancelled");
+}
+template<class F> static void tailFor(const TailExecution& e,size_t n,F fn){
+    auto checked=[&](size_t i){checkTailExecution(e);fn(i);};
+    if(e.pool)e.pool->parallelFor(n,e.workers,checked);
+    else for(size_t i=0;i<n;++i)checked(i);
+    checkTailExecution(e);
+}
+
+// R081-F3: smoothTailTransition on the pool, one job per band. Each band of it reads and writes only that band (the
+// rt60 of a band comes from that band alone), so the unchanged function runs on a copy that holds band b and zero
+// bands elsewhere (a silent band has no rt60 and is skipped); band b is then moved back. Same code, same values.
+static void smoothTailTransitionBands(TailHist& out, const std::vector<std::array<std::vector<double>,NB>>& raw, const TailExecution& execution) {
+    if(out.h.empty()||out.h2.size()!=out.h.size())return;
+    const size_t R=out.h.size();
+    tailFor(execution,NB,[&](size_t job){
+        const int b=(int)job;
+        TailHist band;
+        band.nBins=out.nBins;band.binDur=out.binDur;
+        band.h.resize(R);band.h2.resize(R);
+        std::vector<std::array<std::vector<double>,NB>> bandRaw(R);
+        for(size_t r=0;r<R;++r){
+            for(int c=0;c<NB;++c)if(c!=b)band.h[r][c].assign(out.nBins,0.);
+            band.h[r][b]=out.h[r][b];band.h2[r][b]=out.h2[r][b];
+            if(r<raw.size())bandRaw[r][b]=raw[r][b];
+        }
+        smoothTailTransition(band,bandRaw);
+        for(size_t r=0;r<R;++r)out.h[r][b]=std::move(band.h[r][b]);
+    });
+}
+
+void finalizeTail(TailHist& out, bool smoothTransition, const TailExecution& execution) {
     const int R = (int)out.h.size();
     const auto measured = out.h;
     out.reliableEnd.resize(R);
@@ -1059,7 +1091,12 @@ void finalizeTail(TailHist& out, bool smoothTransition) {
             }
         }
     }
-    if(smoothTransition)smoothTailTransition(out,measured);
+    if(smoothTransition){
+        // Without a pool (offline and legacy callers) exactly as before.
+        const TailExecution work{execution.pool,execution.pool?execution.workers:1u,{}}; // never cancelled, as before
+        if(work.pool&&work.workers>1)smoothTailTransitionBands(out,measured,work);
+        else smoothTailTransition(out,measured);
+    }
 }
 
 bool tailNeedsMoreRays(const TailHist& raw, const TailHist& finalized) {
@@ -1090,7 +1127,7 @@ TailHist traceTailAdaptive(const Scene& sc, const Transducer& src, const std::ve
     for (;;) {
         auto raw = traceTail(sc, src, rc, order, raysUsed, seed, false, cancelled, execution, minDetectRadius);
         auto h = raw;
-        finalizeTail(h);
+        finalizeTail(h, true, execution);
         const bool sparse = tailNeedsMoreRays(raw, h);
         if (needsMore) *needsMore = sparse;
         if (raysUsed == 0 || raysUsed >= maxRays || !sparse) {if(retainedRaw)*retainedRaw=std::move(raw);return h;}
@@ -1518,15 +1555,6 @@ void fadeTailEnd(std::vector<std::vector<float>>& ir, size_t n, double sr) {
     }
 }
 
-static void checkTailExecution(const TailExecution& e) {
-    if(e.cancelled&&e.cancelled())throw std::runtime_error("Tail rebuild cancelled");
-}
-template<class F> static void tailFor(const TailExecution& e,size_t n,F fn){
-    auto checked=[&](size_t i){checkTailExecution(e);fn(i);};
-    if(e.pool)e.pool->parallelFor(n,e.workers,checked);
-    else for(size_t i=0;i<n;++i)checked(i);
-    checkTailExecution(e);
-}
 void addTailNoise(const Scene& sc, const TailHist& hist, int seed, BandBuf& buf, const TailExecution& execution) {
     const int smoothK = 3;
     const double binSamples = hist.binDur * sc.sr;
@@ -1570,36 +1598,55 @@ std::vector<std::vector<float>> combineBands(const BandBuf& buf, double sr, cons
     auto bands = makeBandFilters(sr, taps);
     size_t FN = nextPow2(N + taps);
     const TailExecution runExec = FN < 65536 ? TailExecution{nullptr, 1, execution.cancelled} : execution;
-    std::vector<std::vector<cd>> Hf(NB, std::vector<cd>(FN));
-    tailFor(runExec,NB,[&](size_t b){
-        for (int n = 0; n < taps; ++n) Hf[b][n] = bands[b][n];
-        fft(Hf[b], false);
-    });
+    std::vector<std::vector<cd>> Hf(NB);
     std::vector<std::vector<float>> out(R, std::vector<float>(N));
-    const size_t budget=128u*1024u*1024u;
-    const unsigned width=(unsigned)std::max<size_t>(1,std::min<size_t>(NB,
-        std::min<size_t>(runExec.workers,budget/std::max<size_t>(1,FN*sizeof(cd)))));
-    std::vector<cd> acc(FN,cd(0));
-    std::vector<std::vector<cd>> tmp(width,std::vector<cd>(FN));
-    for (size_t r = 0; r < R; ++r) {
-        // FFTs are independent. Merge bands in the ORIGINAL b/i order;
-        // partial histogram or band sums would change the legacy low bits.
-        std::fill(acc.begin(),acc.end(),cd(0));
-        for(int first=0;first<NB;first+=(int)width){
-            const size_t count=std::min<size_t>(width,NB-first);
-            tailFor(runExec,count,[&](size_t j){
-                auto& v=tmp[j];std::fill(v.begin(),v.end(),cd(0));
-                for(size_t i=0;i<N;++i)v[i]=buf[r][first+j][i];
+    const size_t budget=128u*1024u*1024u,bytes=std::max<size_t>(1,FN*sizeof(cd));
+    // R081-F3: receivers are combined in passes; the band spectra and sums of a pass fit the budget together. Every
+    // FFT is independent and the merge keeps the ORIGINAL order per output value (acc = 0, then bands b = 0..6), so
+    // the result is bit-identical to the one-receiver-at-a-time merge for any pool width; partial histogram or band
+    // sums would change the legacy low bits. Without a pool, or when only one receiver fits, the widths are as before.
+    const size_t pass=runExec.pool?std::clamp<size_t>(budget/(bytes*(NB+1)),1,R):1;
+    const size_t width=pass>1?pass*NB:std::max<size_t>(1,std::min<size_t>(NB,std::min<size_t>(runExec.workers,budget/bytes)));
+    const size_t mergeChunks=runExec.pool?std::max<size_t>(1,std::min<size_t>(runExec.workers,FN/16384)):1;
+    std::vector<std::vector<cd>> acc(pass,std::vector<cd>(FN));
+    std::vector<std::vector<cd>> tmp(width);
+    bool filters=false;
+    for (size_t r0 = 0; r0 < R; r0 += pass) {
+        const size_t rows=std::min(pass,R-r0),pairs=rows*NB;
+        for(int first=0;first<(int)pairs;first+=(int)width){
+            const size_t count=std::min<size_t>(width,pairs-first),extra=filters?0:NB;
+            // The band filter spectra are computed with the first spectra of the signal.
+            tailFor(runExec,count+extra,[&](size_t j){
+                if(j>=count){
+                    const size_t b=j-count;
+                    Hf[b].assign(FN,cd(0));
+                    for (int n = 0; n < taps; ++n) Hf[b][n] = bands[b][n];
+                    fft(Hf[b], false);
+                    return;
+                }
+                const size_t pair=first+j,r=r0+pair/NB,b=pair%NB;
+                auto& v=tmp[j];v.assign(FN,cd(0));
+                for(size_t i=0;i<N;++i)v[i]=buf[r][b][i];
                 fft(v,false);
             });
-            for(size_t j=0;j<count;++j){const size_t b=first+j;
-                for(size_t i=0;i<FN;++i)acc[i]+=tmp[j][i]*Hf[b][i];
-            }
+            filters=true;
+            tailFor(runExec,mergeChunks,[&](size_t chunk){
+                const size_t lo=FN*chunk/mergeChunks,hi=FN*(chunk+1)/mergeChunks;
+                for(size_t j=0;j<count;++j){const size_t pair=first+j,b=pair%NB;
+                    auto& sum=acc[pair/NB];
+                    if(b==0)std::fill(sum.begin()+lo,sum.begin()+hi,cd(0));
+                    for(size_t i=lo;i<hi;++i)sum[i]+=tmp[j][i]*Hf[b][i];
+                }
+            });
             checkTailExecution(runExec);
         }
-        fft(acc, true);
-        checkTailExecution(execution);
-        for (size_t i = 0; i + delay < FN && i < N; ++i) out[r][i] = (float)acc[i + delay].real();
+        tailFor(runExec,rows,[&](size_t j){
+            auto& sum=acc[j];
+            fft(sum, true);
+            checkTailExecution(execution);
+            const size_t r=r0+j;
+            for (size_t i = 0; i + delay < FN && i < N; ++i) out[r][i] = (float)sum[i + delay].real();
+        });
     }
     return out;
 }

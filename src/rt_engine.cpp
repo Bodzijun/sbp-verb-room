@@ -479,6 +479,7 @@ static double cachedTailSeconds(Scene s, int order, double absorption, const std
 
 struct Engine::Impl {
     std::mutex irSnapshotMx; // worker/control only; never acquired by process()
+    std::mutex stateBudgetMx; // R081-F3: the spectrum budget of a Motion key photo whose sources build on two lanes
     std::atomic<uint64_t> publishedDiffractionMisses{0};
     Scene sc;
     EngineConfig cfg;
@@ -1742,7 +1743,10 @@ struct Engine::Impl {
         size_t N = cfg.decayMultipliers == std::array<double,3>{{1,1,1}} ? (size_t)std::ceil(scn.length * sr) : (size_t)std::ceil(h.nBins*h.binDur*sr);
         if (bound && bound->sampleLimit) N = std::min(N, bound->sampleLimit);
         const int channels = bound ? bound->tailChannels(R) : R;
-        if (stateBudget) reserveStateSpectra(*stateBudget, N, (size_t)R);
+        if (stateBudget) {
+            std::lock_guard<std::mutex> budgetLock(stateBudgetMx);
+            reserveStateSpectra(*stateBudget, N, (size_t)R);
+        }
         if (!stateSlot) {
             sourceSeconds[s] = N/sr;
             renderedSeconds.store(*std::max_element(sourceSeconds.begin(),sourceSeconds.end()));
@@ -2056,7 +2060,7 @@ struct Engine::Impl {
                         }
                     }
                 TailHist raw = avg;
-                finalizeTail(avg);
+                finalizeTail(avg, true, execution); // R081-F3: on the pool, bit-identical
                 sparse = tailNeedsMoreRays(raw, avg);
                 if (!sparse || targetRays >= rayLimit(rays)) break;
                 targetRays = std::min(rayLimit(rays), targetRays * 2);

@@ -248,6 +248,11 @@ add_test(NAME r075_tail_length_cache COMMAND tail_length_cache_test)
 add_executable(tail_chunk_test src/tail_chunk_test.cpp)
 target_link_libraries(tail_chunk_test PRIVATE verbcore)
 add_test(NAME r075_tail_chunks COMMAND tail_chunk_test)
+# R081-F3: the work after the tail trace on the pool is byte-identical for any width.
+add_executable(r081_post_parallel_test src/r081_post_parallel_test.cpp)
+target_link_libraries(r081_post_parallel_test PRIVATE verbcore)
+add_test(NAME r081_post_parallel COMMAND r081_post_parallel_test)
+set_tests_properties(r081_post_parallel PROPERTIES TIMEOUT 300)
 
 add_executable(eco_core_test src/eco_core_test.cpp)
 target_link_libraries(eco_core_test PRIVATE verbcore)

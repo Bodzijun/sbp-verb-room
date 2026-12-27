@@ -247,17 +247,19 @@ jobs:
       # threads hold the lock while the processor renders and while control-thread readers run).
       # r081_graph_ready_status (R081-F2, target VerbPluginTest): the Scene States status shows the Motion pose graph
       # build ("motion-graph-building", nodes N of M) and not Ready until the graph bank is complete.
+      # r081_post_parallel (R081-F3, target r081_post_parallel_test): finalizeTail and combineBands on the pool are
+      # byte-identical to one thread for any width.
       # r080_idle_restore* need the Windows web editor and are not registered here.
       - name: Build the 0.8 CPU Mode and hand-over hash tests
         continue-on-error: true
-        run: cmake --build build --target eco_core_test motion_handover_hash_test --parallel 2
+        run: cmake --build build --target eco_core_test motion_handover_hash_test r081_post_parallel_test --parallel 2
 
       - name: 0.8 CPU Mode, state-restore, hand-over and engine-lock suites (informational)
         continue-on-error: true
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
-          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(r080_(eco_core|eco_plumbing|defaults_message_thread|motion_handover_hash)|r081_(engine_lock|graph_ready_status))$'
+          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(r080_(eco_core|eco_plumbing|defaults_message_thread|motion_handover_hash)|r081_(engine_lock|graph_ready_status|post_parallel))$'
 
       - name: Upload test report
         if: always()

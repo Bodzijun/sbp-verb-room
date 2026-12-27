@@ -74,7 +74,9 @@ std::vector<std::array<double, NB>> traceLateReciprocal(const Scene&, Vec3 origi
     std::vector<std::array<double, NB>>* sumSq = nullptr);
 // Production tails regularize the diffuse transition using raw h2.
 // Length probes use raw Schroeder EDC, without this extrapolation.
-void finalizeTail(TailHist& hist, bool smoothTransition = true);
+// R081-F3: with an execution pool the independent (receiver, band) and band steps run on the pool; the result is
+// bit-identical for any width (same operations in the same order). Never cancelled by execution.cancelled.
+void finalizeTail(TailHist& hist, bool smoothTransition = true, const TailExecution& execution = {});
 
 // Immutable UI snapshot, generated off the audio thread from the modeled tail.
 struct TailDiagnostics {
