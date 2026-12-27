@@ -92,6 +92,20 @@ export function effectiveValue(state, id) {
   return values[id];
 }
 export const motionEnabled = state => state?.document?.motionTail === true;
-export const motionStatusText = (state, loadEvent) => !motionEnabled(state) ? ''
-  : (loadEvent?.motionTail ?? state.load?.motionTail) === 'ready' ? 'Motion: ready' : 'Motion: preparing tail…';
+// R081-F3: the Motion tail is ready, but the pose graph is still being built (Scene States status of the same load
+// event, R081-F2 fields). Display only: { ready, nodes } (nodes 0 when the bridge sent no counts), or null.
+export function motionGraphBuild(sceneStates) {
+  if (sceneStates?.phase !== 'preparing') return null;
+  const nodes = Number.isInteger(sceneStates.motionGraphNodes) && sceneStates.motionGraphNodes >= 2 ? sceneStates.motionGraphNodes : 0;
+  if (!nodes && sceneStates.reasonCode !== 'motion-graph-building') return null;
+  const ready = nodes && Number.isInteger(sceneStates.motionGraphNodesReady) ? Math.max(0, Math.min(nodes, sceneStates.motionGraphNodesReady)) : 0;
+  return { ready, nodes };
+}
+export function motionStatusText(state, loadEvent) {
+  if (!motionEnabled(state)) return '';
+  if ((loadEvent?.motionTail ?? state.load?.motionTail) !== 'ready') return 'Motion: preparing tail…';
+  const graph = motionGraphBuild(loadEvent ? loadEvent.sceneStates : state.load?.sceneStates);
+  if (!graph) return 'Motion: ready';
+  return graph.nodes ? `Motion: building graph (${graph.ready}/${graph.nodes})…` : 'Motion: building graph…';
+}
 
