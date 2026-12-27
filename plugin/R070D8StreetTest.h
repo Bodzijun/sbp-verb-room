@@ -65,7 +65,7 @@ static int run() {
             if (loaded) original.setSources(routing);
         }
     }
-    const bool prepared = loaded && waitReady(original, 240.) && r070d5test::ready(original, inputs);
+    const bool prepared = loaded && waitReady(original, 240.) && r070d5test::ready(original, inputs, 240.);
     check(prepared, "Street preset prepares four poses and both keys");
     if (!prepared) return 1;
     const auto sources = original.getSources();
@@ -83,7 +83,7 @@ static int run() {
     VerbProcessor restored;
     prepare(restored);
     const bool reopened = restored.loadRoomPresetText(preset, error) && waitReady(restored, 240.) &&
-        r070d5test::ready(restored, inputs);
+        r070d5test::ready(restored, inputs, 240.);
     check(reopened && restored.motionTailEnabled() && restored.getDisplayScene().stateAxes == axes &&
           restored.numPoints() == original.numPoints(), "Street reload preserves Motion, both keys and all acoustic points");
     if (!reopened) return 1;
@@ -111,7 +111,7 @@ static int run() {
 
     restored.setKeepRoutingEnabled(true);
     const bool kept = restored.loadRoomPresetText(preset, error) && waitReady(restored, 240.) &&
-        r070d5test::ready(restored, inputs);
+        r070d5test::ready(restored, inputs, 240.);
     const auto local = restored.getSources();
     if (kept) r070d5test::tailOnly(restored);
     const double restoredCar = kept && local.size() == sources.size() ?

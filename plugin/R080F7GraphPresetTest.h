@@ -115,6 +115,8 @@ static bool graphReady(VerbProcessor& p, int inputs, int nodes, double seconds =
 }
 
 // Physics (Motion off): Ready after the listener moved (the static tail is traced at the listener).
+// The status may still read Ready from the previous position while the worker has not run yet (seen on a loaded CI
+// runner), so the tail must also be current: the audio blocks register the move as a jump until it is rebuilt.
 static bool physicsReady(VerbProcessor& p, int inputs, double seconds = 240.) {
     const auto deadline = juce::Time::getMillisecondCounterHiRes() + seconds * 1000.;
     juce::AudioBuffer<float> audio(inputs, frames);
@@ -124,7 +126,7 @@ static bool physicsReady(VerbProcessor& p, int inputs, double seconds = 240.) {
         audio.clear();
         stage2Process(p, audio, midi);
         const auto s = p.sceneStateTailStatus();
-        stable = p.getLoadState() == 2 && s.phase == verb::StateTailPhase::Ready && s.keys[0].ready && s.keys[1].ready
+        stable = p.isTailCurrent() && p.getLoadState() == 2 && s.phase == verb::StateTailPhase::Ready && s.keys[0].ready && s.keys[1].ready
             ? stable + 1 : 0;
         if (stable > 400) return true;
         juce::MessageManager::getInstance()->runDispatchLoopUntil(2);

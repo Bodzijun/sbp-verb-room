@@ -9,8 +9,8 @@ static void prepare(VerbProcessor& p, int inputs) {
     p.setKeepRoutingEnabled(false);
 }
 
-static bool ready(VerbProcessor& p, int inputs) {
-    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 90000.;
+static bool ready(VerbProcessor& p, int inputs, double seconds = 90.) {
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + seconds * 1000.;
     juce::AudioBuffer<float> buffer(inputs, 128);
     juce::MidiBuffer midi;
     while (juce::Time::getMillisecondCounterHiRes() < deadline) {
@@ -23,6 +23,9 @@ static bool ready(VerbProcessor& p, int inputs) {
         }
         juce::MessageManager::getInstance()->runDispatchLoopUntil(3);
     }
+    const auto s = p.sceneStateTailStatus();
+    std::printf("wait timed out after %.0f s: load=%d phase=%d reason=%s anchors=%d keys=%d\n", seconds, p.getLoadState(),
+                (int)s.phase, s.reasonCode, s.motionAnchorCount, s.keyCount);
     return false;
 }
 

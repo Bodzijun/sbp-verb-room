@@ -182,6 +182,8 @@ jobs:
             ctest --test-dir build --output-on-failure --timeout 600 --output-log build/ctest-Test.log -R '^(tail_regression|cathedral_tail|vsl_hall_tail|quality_test|energy_map|scene_states|state_bank|r080_freeze_fit_offthread|state_mix|state_mix_cpu|state_early|portable_presets|spatial_editor|energy_editor|vsl_hall_presets|tail_transition|stage2_engine|stage2_processor)$' -E '^(stage2_fixes|stage2_processor)$'
           fi
 
+      # The test steps below run even after an earlier test step failed (if: !cancelled()), so one failure does not
+      # hide the later suites.
       # Suites added in 0.2.0/0.2.1 (C1, P4, E16..E23: source colours, bake persistence, paths, bake, Ambisonics, keep-alive).
       # They have not been verified on the CI platforms yet, so a failure is reported but does not fail the job.
       # E9/E19/E28/P5/P6/P7 (long path bakes or local fixture scenes) are skipped when fixtures are absent and run locally.
@@ -199,6 +201,7 @@ jobs:
       # up to 1.5e-3 and the 10x-noise check failed now and then (macOS R080-CI1, Windows R070-C2). The test now exports
       # without Wind; green on Linux and macOS in R080-CI4 (3555fd7), blocking since then.
       - name: FX portal plug-in suite
+        if: ${{ !cancelled() }}
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
@@ -206,12 +209,14 @@ jobs:
 
       # Green on Linux and macOS in every recorded run (R080-CI1, R080-CI2); blocking since R080-E1.
       - name: FX portal modules, 0.6.2 orientation undo, transition, 0.7 Scene States and 0.7.5 tail/Listener-link suites
+        if: ${{ !cancelled() }}
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
           "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(fx_portal_modules|r062_orientation_undo|r062b_transitions|r070_c3a_params|r070_c1_state_tail|r070_c1b_state_mix|r070_c2_state_early|r070_c3b_contract|r070_c5b_demo_room|r075_tail_length_cache|r075_tail_chunks|r075_l1_listener_links)$'
 
       - name: 0.7 moving listener, Motion key tails and scene state presets
+        if: ${{ !cancelled() }}
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
@@ -230,6 +235,7 @@ jobs:
       # R080-CI5 (d540386): Linux handover p99.9 2.5 ms thread CPU; macOS arm64 had one block at 5.68 ms (budget 5.33 ms)
       # when the keyed generation was swapped, and 5.09 ms in R080-CI2. Informational on macOS until that block is explained.
       - name: 0.7 AmbiX rotation timing
+        if: ${{ !cancelled() }}
         continue-on-error: ${{ runner.os == 'macOS' }}
         env:
           # Phase timers of the handover blocks (R080-D5): printed by -V when the engine of the test is built with them.
@@ -251,10 +257,12 @@ jobs:
       # byte-identical to one thread for any width.
       # r080_idle_restore* need the Windows web editor and are not registered here.
       - name: Build the 0.8 CPU Mode and hand-over hash tests
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: cmake --build build --target eco_core_test motion_handover_hash_test r081_post_parallel_test --parallel 2
 
       - name: 0.8 CPU Mode, state-restore, hand-over and engine-lock suites (informational)
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: |
           runner=()
