@@ -50,7 +50,7 @@ need testers.
 
 ## Where we are
 
-**Latest release: [0.8.0](Release_0.8.0_en.md)**, with the Windows x64 package verified locally. The macOS Universal and Linux x86_64 packages require CI. Previous release: [0.7.5](Release_0.7.5_en.md). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
+**Latest release: [0.8.1](Release_0.8.1_en.md)**, with the Windows x64 package verified locally. The macOS Universal and Linux x86_64 packages require CI. Previous release: [0.8.0](Release_0.8.0_en.md). Downloads are posted on the project's [Ko-fi page](https://ko-fi.com/s/405ebacfcc).
 
 - **A new interface:** resizable, with a 3D room editor, material inspector, dimensions and scale, outliner, decay
   curves, energy map, timeline azimuth keys, interactive modulation editor, collapsible inspector sections, About dialog with built-in update notifications, **Rows | Strips** Sources mixer with L/R peak meters, session-only header **A/B compare**, **Per-Stem IR Export**, and a CPU load meter. The classic interface stays available. On macOS the web UI was first released in 0.2.0 and needs testers on 0.2.1–0.7.0.
@@ -69,6 +69,7 @@ need testers.
 - **Scene States (Preview, 0.7.0):** real-time room material transitions along **Scene State 1** (`st1`, up to 3 keys, up to 32 group or material overrides per key, Linear/Smooth interpolation, `Min transition` slew, correlation-compensated tail blending with 100 ms collapse back to 1× CPU, live direct/early/diffraction blending, shared 256 MB memory budget), built-in demo room **Studio door (Scene States, Preview)**, opaque wall curtain presets and **Open aperture**, **Scene State 1–4** host parameters, global Creative modulation target **Scene state Δ**, and WebView contract 1.6.
 - **Done in 0.7.5:** **Link to path** can now follow the **Listener** (first person): a source follows the Listener's path with its own Forward / Left / Up offset, with **Forward** taken from the direction of travel or from the Listener's view (Yaw); WebView contract 1.7. The tail is also traced faster (up to 1.7× on our machine for the trace itself, rebuilds after edits are quicker). The tail's bit-for-bit hashes changed (the sound did not).
 - **Done in 0.8.0:** **CPU Mode** (**Full** / **Eco 1** / **Eco 2**) for slower computers; cheaper early reflections in **Full** with identical output on our regression scenes; a lighter audio block when a room change is taken over and during Motion tail hand-overs; touching door segments count as one opening in Motion; a restored state is no longer overwritten by room defaults.
+- **Done in 0.8.1:** Motion follows a listener walking through two openings (a corridor, a chain of three rooms, two doors to the outside, a door and a window) with a pose graph built in the background and its progress shown; the work after ray tracing runs in parallel; an occasional silent audio block is fixed.
 - **Ambisonics:** AmbiX output in 1st, 2nd and 3rd order.
 - **Source directivity** from user-supplied data files, profile folders and aiming.
 - **New creative controls:** Size, Pre-delay, Stereo width, Ducking, and a Freeze that really holds the tail.
@@ -92,7 +93,6 @@ need testers.
 
 No dates. The order may change.
 
-- **0.8.1:** Motion for a listener walking through two openings, for example from one hall through a corridor into another.
 - **0.9:** more general room layouts for Motion (longer chains and loops of rooms), several Scene State axes, multi-anchor Motion and the Listener zone (variant 1).
 
 Under consideration (not promised, not in the plug-in yet):

@@ -12,13 +12,13 @@ export const PLUGIN_INFO = {
   license: 'AGPLv3 \u00b7 Built with JUCE',
 };
 
-export const WHATS_NEW_VERSION = '0.8.0';
+export const WHATS_NEW_VERSION = '0.8.1';
 
 export const WHATS_NEW = [
-  'New CPU Mode in Settings \u2192 Tail: Eco 1 and Eco 2 drop the weakest early reflections for slower computers. Full is the default; in our tests Eco 1 used about 15\u201320% less CPU.',
-  'Full mode got lighter too: cheaper early reflections and lighter audio blocks on room changes and Motion tail hand-overs, with identical output on our regression scenes.',
-  'Motion now treats touching door segments, such as two leaves or a transom, as one opening.',
-  'Fixed: a project or preset state restored while the host was not processing audio could lose the saved source and listener positions to room defaults.',
+  'Motion now follows a listener walking through two openings, such as a corridor with two doors, a chain of three rooms or two doors to the outside.',
+  'Scene States and the status line show the progress while the Motion pose graph is being built; Ready appears when it is complete.',
+  'Faster pose graph build: about 9\u201318% shorter in our tests, with byte-identical output.',
+  'Fixed: an audio block could occasionally come out silent while the interface or a room change was using the engine.',
 ];
 
 export const TIPS = [
