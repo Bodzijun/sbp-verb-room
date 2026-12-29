@@ -1,10 +1,11 @@
 {
-  "version": "0.8.0",
+  "version": "0.8.1",
   "url": "https://bodzijun.github.io/sbp-verb-room/#download",
   "notes": [
-    "CPU Mode: Eco 1 and Eco 2 drop the weakest early reflections for slower computers; Full is the default.",
-    "Lighter processing in Full mode with identical output on our regression scenes.",
-    "Motion: door segments that touch now count as one opening.",
-    "Fixed: a restored state could be overwritten by default source and listener positions."
+    "Motion follows a listener walking through two openings, for example hall, corridor, hall.",
+    "The progress of building the Motion pose graph is shown; Ready appears when it is complete.",
+    "Faster pose graph build with byte-identical output.",
+    "Fixed: an audio block could occasionally come out silent.",
+    "Fixed: a short stutter after a Motion room rebuild in scenes with Scene States."
   ]
 }

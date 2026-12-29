@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Verb Room is a physically based VST3 room reverb. Draw a room, then use Motion to update the late tail in real time as sources and the listener move.">
-  <title>Verb Room 0.8.0 – Physically based room reverb with Scene States, Echo Portals, Motion and stem buses</title>
+  <title>Verb Room 0.8.1 – Physically based room reverb with Scene States, Echo Portals, Motion and stem buses</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230a121b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2318b0ca%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%209%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%272.2%27 opacity=%27.7%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2713.5%27 fill=%27none%27 stroke=%27%2318b0ca%27 stroke-width=%271.6%27 opacity=%27.4%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <link rel="alternate" hreflang="uk" href="uk/index.html">
@@ -31,7 +31,7 @@
     <section class="hero" aria-labelledby="title">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="release">VST3 · 0.8.0 alpha</p>
+          <p class="release">VST3 · 0.8.1 alpha</p>
           <h1 id="title">Draw the room.<br><em>Hear it move.</em></h1>
           <p class="lead">A physically based room reverb. Build a space from walls and materials, then move sound sources and the listener through it. With Motion, the late reverb follows that movement in real time without Bake.</p>
           <div class="hero-actions">
@@ -468,23 +468,23 @@
     <section class="section" id="whats-new" aria-labelledby="whats-new-title">
       <div class="wrap">
         <svg class="divider-wave" viewBox="0 0 128 28" aria-hidden="true"><path d="M0 14h24l5-5 5 10 6-15 6 20 7-13 7 7 6-7 5 6 5-3h52"/></svg>
-        <h2 id="whats-new-title">What’s new in 0.8.0</h2>
+        <h2 id="whats-new-title">What’s new in 0.8.1</h2>
         <div class="features">
           <div>
-            <h3>CPU Mode for slower computers</h3>
-            <p><strong>Full</strong> (default), <strong>Eco 1</strong> and <strong>Eco 2</strong> in <strong>Settings → Tail · convolution</strong> (Classic UI: <strong>Decay</strong>). Eco drops the weakest early reflections. On our 27-group, 54-point test scene (48 kHz, 256 samples, i7-14700KF performance cores) mean block time was about 16–19 % lower. Results depend on the CPU and the scene.</p>
+            <h3>Walk through two openings</h3>
+            <p>In Motion, the late tail now follows a listener through two openings: a corridor with two doors, a chain of three rooms, or a door and an exterior window. The engine prepares the graph in the background; no new switch or setting.</p>
           </div>
           <div>
-            <h3>Lighter processing, same output</h3>
-            <p>In <strong>Full</strong>, early reflections are cheaper to compute (about 6–10 % lower mean block time on performance cores for Decca and ORTF on the same scene), and room changes and Motion tail hand-overs have lighter audio blocks. Output matched the 0.7.5 reference hashes bit-for-bit on our regression scenes.</p>
+            <h3>See the graph being built</h3>
+            <p>Scene States shows <strong>Building graph (N/M)</strong>, and <strong>Ready</strong> appears only when the graph is complete. Building takes from about 5 s to tens of seconds in our measurements, and longer on a busy computer.</p>
           </div>
           <div>
-            <h3>Doors made of several leaves</h3>
-            <p>In Motion, touching segments such as two leaves, glass or a transom now count as one opening. Several separate openings are still not followed; a walk through two openings is planned for 0.8.1.</p>
+            <h3>Shorter graph build</h3>
+            <p>Work after ray tracing now runs in parallel: 9–18 % less build time across our runs on one test scene (i7-14700KF, Windows), with byte-identical output.</p>
           </div>
           <div>
-            <h3>Fixed: restored state</h3>
-            <p>A restored project or preset state could be overwritten by the default source and listener positions. It no longer is. No new host parameters; projects saved before 0.8.0 open in <strong>Full</strong>.</p>
+            <h3>Fixed: stutter and silent blocks</h3>
+            <p>A short stutter could play right after a Motion room rebuild in scenes with Scene States while a non-base state (for example an open door) was sounding. An audio block could also occasionally come out silent. Both are fixed.</p>
           </div>
         </div>
       </div>
@@ -585,7 +585,7 @@
 
     <section class="section" id="download" aria-labelledby="download-title">
       <div class="wrap">
-        <h2 id="download-title">Download Verb Room 0.8.0</h2>
+        <h2 id="download-title">Download Verb Room 0.8.1</h2>
         <p class="narrow">Windows x64, macOS Universal and Linux x86_64. Pay what you want, including zero. Payments support development.</p>
         <div class="download-actions">
           <a class="cta" href="https://ko-fi.com/s/405ebacfcc">Get Verb Room on Ko-fi</a>
@@ -625,16 +625,16 @@
         <h3 class="checksum-title">Package SHA-256</h3>
         <dl class="hashes">
           <div>
-            <dt>VerbRoom-0.8.0-win64.zip</dt>
-            <dd><code>ecc7a6e5ce91501e418c0868aa58b2ccf5a0834c4bf49bf701306dfccb426570</code></dd>
+            <dt>VerbRoom-0.8.1-win64.zip</dt>
+            <dd><code>be624204381e1a9896e5b7e5218ba5651cee574ad9ea6a92468b6391779e03fc</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.8.0-macos-universal.zip</dt>
-            <dd><code>d30dbadaea0ceaeceba7d0d36c4495593c3f1145b96e93cf9d1d941161f37565</code></dd>
+            <dt>VerbRoom-0.8.1-macos-universal.zip</dt>
+            <dd><code>e7f92e96c86c3e2fed00fe235bbcfb7d63b209066a196da4bd20120cecc5198c</code></dd>
           </div>
           <div>
-            <dt>VerbRoom-0.8.0-linux-x86_64.tar.gz</dt>
-            <dd><code>9170b37d1988fc7e8680f32053392e99d10e21be830bbbeba34690d086f5075d</code></dd>
+            <dt>VerbRoom-0.8.1-linux-x86_64.tar.gz</dt>
+            <dd><code>2b40e1f0a702ea963837033a37a9a41cf4869747bb35b4b071af5d2e9adb14d7</code></dd>
           </div>
         </dl>
       </div>
@@ -667,11 +667,11 @@
         <h2 id="limits">Known limitations</h2>
         <ul>
           <li>Verb Room is alpha software. Windows is the platform tested in REAPER. Automated performance checks cover multi-source scenes. Live listening and performance on older four-core systems remain open.</li>
-          <li>Version 0.2.0 was tested on a real Mac by a community tester; 0.2.1 through 0.8.0 have yet to be tested on a Mac. When the macOS editor has focus, click outside it to use host shortcuts the editor does not handle. The Linux build has the classic interface only and has not been tried in a real host yet.</li>
+          <li>Version 0.2.0 was tested on a real Mac by a community tester; 0.2.1 through 0.8.1 have yet to be tested on a Mac. When the macOS editor has focus, click outside it to use host shortcuts the editor does not handle. The Linux build has the classic interface only and has not been tried in a real host yet.</li>
           <li>Allow for Motion’s start-up and shared decay with five or more sources. Linked followers use the live tail. MIDI out in Creative during playback, returning to a sampler that feeds Verb Room, was tested in REAPER on Windows. See <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.4.0_en.md">the 0.4.0 details</a> for routing and Bake options.</li>
           <li>VST3 multi-out routing (<code>Out 1–4</code> and <code>Sources</code> to <code>Sources 32</code>) depends on host support. In REAPER, enable auxiliary inputs and outputs in Pin Connector and set <code>Plug-in bus size = 2</code>. Hosts that ignore auxiliary effect outputs can still render stems one after another with Source <strong>Solo</strong>.</li>
           <li><strong>FX portal</strong> is a Preview. At narrow, high bands the Dispersion section budget limits the sweep length (the panel shows the effective value); changing a long sweep can take up to about 0.3 s to become audible. Version 0.6.0 reads an FX portal as Echo, even with Echo off.</li>
-          <li><strong>Scene States</strong> is a Preview: 1 active axis, up to 3 keys, up to 32 overrides per key, materials only, and a shared 256 MB resident memory budget. Material overrides pause Bake (<strong>Bake paused: Scene States</strong>; saved tables are kept), and <strong>Freeze</strong> RT60 uses Key 0. <strong>Motion</strong> follows the states only for one door between two adjacent rooms or one sealed room with a roof and a single exit; other layouts show <strong>Unavailable</strong> and play the base key. At 88.2 kHz and above, use a 512-sample buffer or larger. At 96 kHz / 128 samples with heavy multichannel scenes (for example 64 points with AmbiX3), active tail blending approaches the block budget until it collapses after 100 ms; NUPC and a hybrid tail are planned for a later release. The classic editor has no Scene States controls. Older builds play Key 0 from 0.7.0 presets and drop Scene States if the preset is saved again. In hosts that bind automation by parameter index (for example REAPER), re-check Bypass envelopes in projects saved with 0.6.x: Bypass moved from index 299 to 303.</li>
+          <li><strong>Scene States</strong> is a Preview: 1 active axis, up to 3 keys, up to 32 overrides per key, materials only, and a shared 256 MB resident memory budget. Material overrides pause Bake (<strong>Bake paused: Scene States</strong>; saved tables are kept), and <strong>Freeze</strong> RT60 uses Key 0. <strong>Motion</strong> follows the states for one door between two adjacent rooms, one sealed room with a roof and a single exit, or through up to 3 openings and 8 listener positions (for example two doors in a row). Rings of rooms and larger layouts are not followed. At 88.2 kHz and above, use a 512-sample buffer or larger. At 96 kHz / 128 samples with heavy multichannel scenes (for example 64 points with AmbiX3), active tail blending approaches the block budget until it collapses after 100 ms; NUPC and a hybrid tail are planned for a later release. The classic editor has no Scene States controls. Older builds play Key 0 from 0.7.0 presets and drop Scene States if the preset is saved again. In hosts that bind automation by parameter index (for example REAPER), re-check Bypass envelopes in projects saved with 0.6.x: Bypass moved from index 299 to 303.</li>
           <li><strong>Slower CPUs.</strong> Big scenes (for example a 32-group hall) can still crackle on older processors at small buffers while the host processes the track live (open MIDI editor, armed or recording track). Try <strong>CPU Mode</strong> Eco 1 or Eco 2, Anticipative FX, a 512–1,024-sample buffer while mixing, fewer sources and groups, or a simpler room. See the Manual section on slower CPUs.</li>
           <li><strong>Direct occlusion</strong> typically lags by one or two processing segments and covers only the direct sound; at 100% diffracted sound can still be audible. <strong>Doppler amount</strong> modulation is deferred. In a scene with 32 sources, 64 points and AmbiX3 output, disabling routes or switching stem buses used to produce single blocks of about 25–43 ms; since 0.6.2 these switches are made in place, and our Windows measurements show about 6–9 ms. At 96 kHz the steady load of a heavy 4-group AmbiX3 scene can still exceed the block budget; a lighter tail is planned for a later release.</li>
           <li>Geometry is 2.5D: vertical walls and horizontal floors, ceilings, and plates. The model covers geometric acoustics without low-frequency room modes. The tail is a statistical estimate.</li>
@@ -683,17 +683,17 @@
 
     <section class="section" aria-labelledby="changes">
       <div class="wrap split">
-        <h2 id="changes">What changed in 0.8.0</h2>
+        <h2 id="changes">What changed in 0.8.1</h2>
         <div>
           <ul>
-            <li><strong>CPU Mode.</strong> Full, Eco 1 and Eco 2, saved in the DAW project; switches during playback without restarting the tail.</li>
-            <li><strong>Performance.</strong> Cheaper early reflections in Full, the Freeze room-decay fit off the audio thread, and a lighter Motion hand-over.</li>
-            <li><strong>Motion.</strong> Touching door segments count as one opening.</li>
-            <li><strong>Fix.</strong> Default positions no longer overwrite a restored state.</li>
+            <li><strong>Motion.</strong> Pose graph on by default: up to 3 openings and 8 listener positions.</li>
+            <li><strong>Status.</strong> Graph build progress in Scene States and in the status line.</li>
+            <li><strong>Performance.</strong> Parallel processing after ray tracing.</li>
+            <li><strong>Fixes.</strong> Stutter after a Motion rebuild (present since 0.7.0) and an occasional silent audio block.</li>
             <li><strong>Compatibility.</strong> No new host parameters (<strong>Bypass</strong> at index 303); the <code>.verbroom</code> format and WebView contract 1.7 are unchanged.</li>
           </ul>
-          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.8.0_en.md">Read the 0.8.0 release notes</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_en.md">See the roadmap to 1.0</a> · <a href="#video-070">Watch the 0.7.0 demo</a></p>
-          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_en.md">Read the user manual</a>, including <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_en.md#slow-cpu">performance on slower CPUs</a>. Previous: <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.7.5_en.md">0.7.5 release notes</a>.</p>
+          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.8.1_en.md">Read the 0.8.1 release notes</a> · <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Roadmap_1.0_en.md">See the roadmap to 1.0</a> · <a href="#video-070">Watch the 0.7.0 demo</a></p>
+          <p><a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_en.md">Read the user manual</a>, including <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Manual_en.md#motion-openings">Motion through two openings</a>. Previous: <a href="https://github.com/Bodzijun/sbp-verb-room/blob/main/docs/Release_0.8.0_en.md">0.8.0 release notes</a>.</p>
         </div>
       </div>
     </section>
@@ -710,7 +710,7 @@
       </div>
     </section>
   </main>
-  <footer class="footer"><div class="wrap"><p>Verb Room 0.8.0 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Support the project</a><a lang="uk" hreflang="uk" href="uk/index.html">Українська версія</a></div></div></footer>
+  <footer class="footer"><div class="wrap"><p>Verb Room 0.8.1 · SBP</p><div class="footer-links"><a href="#support" data-support-open>Support the project</a><a lang="uk" hreflang="uk" href="uk/index.html">Українська версія</a></div></div></footer>
   <dialog class="support-dialog" id="support-dialog" aria-labelledby="support-dialog-title">
     <div class="support-dialog-panel">
       <div class="support-dialog-head">
