@@ -8,6 +8,7 @@
 - **You can see the graph being built.** Scene States shows **Building graph (N/M)** and the status line shows **Motion: building graph (N/M)…**. **Ready** appears only when the graph is complete.
 - **Shorter graph build.** The work after ray tracing now runs in parallel. On our two-halls-and-corridor test scene (i7-14700KF, Windows) the graph was ready in about 21 s instead of 23–25 s, and in about 33 s instead of 39 s with the process in the background (9–18 % less across our runs). The result is byte-identical.
 - **Fixed: an occasional silent audio block.** If the interface, a project save or a room change held the engine at the moment of an audio block, that whole block, dry signal included, could come out silent.
+- **Fixed: a stutter after a room rebuild in Motion.** In scenes with Scene States and up to four acoustic points, a buzz of about 0.3 s could play right after a rebuild while a non-base state (for example an open door) was sounding. The defect dates back to 0.7.0.
 
 ## Compatibility
 

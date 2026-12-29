@@ -255,6 +255,8 @@ jobs:
       # build ("motion-graph-building", nodes N of M) and not Ready until the graph bank is complete.
       # r081_post_parallel (R081-F3, target r081_post_parallel_test): finalizeTail and combineBands on the pool are
       # byte-identical to one thread for any width.
+      # r081_g1_motion_stutter (R081-G1, target VerbPluginTest): after a Motion handover the Scene State key lanes must
+      # not repeat the pre-accumulated sum of an older block (consecutive blocks of the noise response stay uncorrelated).
       # r080_idle_restore* need the Windows web editor and are not registered here.
       - name: Build the 0.8 CPU Mode and hand-over hash tests
         if: ${{ !cancelled() }}
@@ -267,7 +269,7 @@ jobs:
         run: |
           runner=()
           if [[ "$RUNNER_OS" == "Linux" ]]; then runner=(xvfb-run -a); fi
-          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(r080_(eco_core|eco_plumbing|defaults_message_thread|motion_handover_hash)|r081_(engine_lock|graph_ready_status|post_parallel))$'
+          "${runner[@]}" ctest --test-dir build --output-on-failure --timeout 600 -R '^(r080_(eco_core|eco_plumbing|defaults_message_thread|motion_handover_hash)|r081_(engine_lock|graph_ready_status|post_parallel|g1_motion_stutter))$'
 
       - name: Upload test report
         if: always()

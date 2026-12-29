@@ -6870,6 +6870,17 @@ struct Engine::Impl {
             }
         }
         t.motionSlices = t.motionIncomingSlices = 0;
+        if (stateMotion) {
+            // R081-G1: the pre-accumulated partitions of a key lane (its slices) belong to this block only, the FDL head
+            // moves with the next one. Consume them like t.motionSlices above. Otherwise a block in which
+            // motionStateSlice() skips the lanes (after a Motion handover the clean input history of a source convolver
+            // is synced for up to P/64 = 30 blocks) renders the stale sums of the last sliced block again in every block.
+            const auto consume = [&](MotionStateKey& key) {
+                if ((size_t)motionRow < key.lanes.size()) key.lanes[(size_t)motionRow].slices = 0;
+            };
+            forMotionStateKeys(motionActive, consume);
+            forMotionStateKeys(motionIncoming, consume);
+        }
         if (fade) {
             t.curAtomic.store(t.cur);
             t.appliedRevision.store(t.slot[t.cur].revision,std::memory_order_release);

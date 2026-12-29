@@ -93,6 +93,11 @@ need testers.
 
 No dates. The order may change.
 
+- **0.8.2 — doors done properly:** making and setting up doors and windows without extra steps.
+  - A **Door / Window** tool: click a wall and set the width (by dragging or as a number). The wall splits into segments, pieces below and above the opening are added from the heights for windows and doors, the opening gets its material at once (**Open aperture**, wood, glass, curtain), and the same step can create an open / closed Scene State.
+  - A door state block in **Selected**: the **Closed** and **Open** materials side by side, with no switching between tabs; by default a change applies to the selected door only, and everything it affects is highlighted in the view. Every door gets its own state label, not one label per material.
+  - Protection from small misalignments when a room is rebuilt by hand: nearly aligned corners are straightened (or the opening tolerance gets wider), and the **Unavailable** status says what to fix and where.
+  - Renaming constructions, groups and single objects right in the **Room outliner** (double-click or F2); doors and windows are marked there as doors and windows, not as plain walls.
 - **0.9:** more general room layouts for Motion (longer chains and loops of rooms), several Scene State axes, multi-anchor Motion and the Listener zone (variant 1).
 
 Under consideration (not promised, not in the plug-in yet):

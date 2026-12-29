@@ -182,6 +182,9 @@ set_tests_properties(r080_f7_graph_preset PROPERTIES
 add_test(NAME r081_graph_ready_status COMMAND VerbPluginTest)
 set_tests_properties(r081_graph_ready_status PROPERTIES
     ENVIRONMENT "VERB_ONLY_R081_F2=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
+add_test(NAME r081_g1_motion_stutter COMMAND VerbPluginTest)
+set_tests_properties(r081_g1_motion_stutter PROPERTIES
+    ENVIRONMENT "VERB_ONLY_R081_G1_STUTTER=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600)
 add_test(NAME r075_l1_listener_links COMMAND VerbPluginTest)
 set_tests_properties(r075_l1_listener_links PROPERTIES
     ENVIRONMENT "VERB_ONLY_R075_L1=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
